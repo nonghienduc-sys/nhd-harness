@@ -90,21 +90,32 @@ export class ProjectRagService {
     if (text.length > 480000) throw new Error("Text source exceeds 480k characters; split the file.");
     return [{ text }];
   }
-  private run(args: string[], input?: unknown, timeoutMs = 120000): Promise<any> {
+  private run(args: string[], input?: unknown, timeoutMs = 120000, maxStdoutBytes = 250000): Promise<any> {
     if (!existsSync(this.python) || !existsSync(this.script)) throw new Error("RAG Python venv or script unavailable.");
     return new Promise((done, fail) => {
       const child = spawn(this.python, [this.script, ...args], {
         cwd: resolve(this.script, "..", ".."), windowsHide: true,
         env: { ...process.env, NHD_RAG_MODEL_CACHE: this.modelCache }, stdio: ["pipe", "pipe", "pipe"] });
       let stdout = "", stderr = "", finished = false;
+      let stdoutBytes = 0, stdoutExceeded = false;
       const timer = setTimeout(() => { child.kill(); }, timeoutMs);
       child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
-      child.stdout.on("data", data => { stdout += data; if (stdout.length > 250000) child.kill(); });
+      child.stdout.on("data", data => {
+        if (stdoutExceeded) return;
+        stdoutBytes += Buffer.byteLength(data, "utf8");
+        if (stdoutBytes > maxStdoutBytes) {
+          stdoutExceeded = true;
+          child.kill();
+          return;
+        }
+        stdout += data;
+      });
       child.stderr.on("data", data => { stderr += data; if (stderr.length > 16000) child.kill(); });
       child.on("error", err => { if (!finished) { finished = true; clearTimeout(timer); fail(err); } });
       child.on("close", code => {
         if (finished) return;
         finished = true; clearTimeout(timer);
+        if (stdoutExceeded) return fail(new Error(`RAG worker output exceeds ${maxStdoutBytes} bytes`));
         if (code !== 0) return fail(new Error("RAG engine failed: " + stderr.slice(-900)));
         try { done(JSON.parse(stdout.trim())); }
         catch { fail(new Error("Malformed RAG worker result.")); }
@@ -196,7 +207,7 @@ export class ProjectRagService {
   async indexedSources(rootInput: string): Promise<Array<{ source: string; sha256: string; size_bytes: number; modified_ms: number; chunks: number }>> {
     const root = this.project(rootInput), db = this.dbPath(root);
     if (!existsSync(db)) return [];
-    const data = await this.run(["sources", "--db", db], undefined, 60000);
+    const data = await this.run(["sources", "--db", db], undefined, 60000, 64 * 1024 * 1024);
     return Array.isArray(data.sources) ? data.sources : [];
   }
   /** Remove one source's chunks (used when a watched file is deleted). */

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, statSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { ProjectRagService } from "../dist/project-rag.js";
 import { capabilityPermission, capabilityRisk, capabilityIsMutation } from "../dist/capability-registry.js";
@@ -89,4 +90,69 @@ test("RAG ingestion is governed as an explicit write mutation", () => {
   assert.equal(capabilityRisk("project_rag_ingest", { readOnlyHint: false, destructiveHint: false }), "mutation");
   assert.equal(capabilityPermission("project_rag_query"), "read");
   assert.equal(capabilityPermission("project_rag_status"), "read");
+});
+
+const ragPython = join(process.cwd(), "runtime", "semantic-memory-venv", "Scripts", "python.exe");
+const runPython = (code, args = []) => {
+  const result = spawnSync(ragPython, ["-X", "utf8", "-c", code, ...args], { encoding: "utf8", windowsHide: true });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+};
+
+test("indexedSources trả đủ manifest lớn hơn 250000 ký tự", { timeout: 60000, skip: RAG_PY_SKIP }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "nhd-large-manifest-"));
+  const root = join(dir, "project");
+  const db = join(root, ".nhd", "rag", "semantic.db");
+  mkdirSync(join(root, ".nhd", "rag"), { recursive: true });
+  try {
+    runPython(
+      "import sqlite3,sys\n" +
+      "con=sqlite3.connect(sys.argv[1])\n" +
+      "con.execute('CREATE TABLE indexed_sources (source TEXT PRIMARY KEY, sha256 TEXT, size_bytes INTEGER, modified_ms REAL, chunks INTEGER, indexed_at TEXT)')\n" +
+      "con.executemany('INSERT INTO indexed_sources VALUES (?,?,?,?,?,?)', [(sys.argv[2] + '/' + 'fixture_' + 'x'*190 + str(i) + '.md', 'a'*64, i, 1700000000000+i, 1, 'fixed') for i in range(3000)])\n" +
+      "con.commit(); con.close()\n", [db, root]);
+    const rag = new ProjectRagService({ projectWorkspaceRoot: dir }, { resolvePath: p => resolve(p) }, {});
+    const manifest = await rag.indexedSources(root);
+    assert.equal(manifest.length, 3000);
+    assert.equal(new Set(manifest.map(row => row.source)).size, 3000);
+    assert.ok(JSON.stringify(manifest).length > 600000);
+    assert.ok(manifest.some(row => row.size_bytes === 2999 && row.source.endsWith("2999.md")));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("ingest unchanged cập nhật modified_ms nhưng giữ indexed_at", { timeout: 60000, skip: RAG_PY_SKIP }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "nhd-unchanged-"));
+  const db = join(dir, "semantic.db");
+  const source = join(dir, "fixture.md");
+  const worker = join(process.cwd(), "skills", "local-semantic-search", "scripts", "project_rag.py");
+  try {
+    runPython([
+      "import importlib.util, json, sqlite3, sys, types",
+      "db, source, script = sys.argv[1:]",
+      "con = sqlite3.connect(db)",
+      "con.execute('CREATE TABLE indexed_sources (source TEXT PRIMARY KEY, sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL, modified_ms REAL NOT NULL, chunks INTEGER NOT NULL, indexed_at TEXT NOT NULL)')",
+      "con.execute('CREATE TABLE chunks (id INTEGER PRIMARY KEY, source TEXT, metadata_json TEXT)')",
+      "con.execute('INSERT INTO indexed_sources VALUES (?,?,?,?,?,?)', (source, 'same-hash', 10, 1000, 1, 'original-time'))",
+      "con.execute('INSERT INTO chunks VALUES (?,?,?)', (7, source, json.dumps({'source_sha256':'same-hash','size_bytes':10,'modified_ms':1000})))",
+      "con.commit(); con.close()",
+      "class FakeModel:",
+      "    def embed(self, *args): raise AssertionError('unchanged source must not be embedded')",
+      "base = types.ModuleType('semantic_store')",
+      "base.DEFAULT_MODEL = 'fake'",
+      "base.TextEmbedding = FakeModel",
+      "base.open_db = lambda *args: (sqlite3.connect(db), FakeModel(), 1)",
+      "sys.modules['semantic_store'] = base",
+      "sys.modules['sqlite_vec'] = types.ModuleType('sqlite_vec')",
+      "spec = importlib.util.spec_from_file_location('project_rag', script)",
+      "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)",
+      "result = mod.add_source(db, {'source':source,'sha256':'same-hash','size_bytes':11,'modified_ms':2000,'chunks':[{'text':'fixture'}]})",
+      "assert result['ok'] and result['unchanged'] and result['chunks'] == 1, result",
+      "with sqlite3.connect(db) as con:",
+      "    assert con.execute('SELECT size_bytes,modified_ms,chunks,indexed_at FROM indexed_sources WHERE source=?',(source,)).fetchone() == (11,2000,1,'original-time')",
+      "    row = con.execute('SELECT id,metadata_json FROM chunks WHERE source=?',(source,)).fetchone()",
+      "    assert row[0] == 7 and json.loads(row[1]) == {'source_sha256':'same-hash','size_bytes':11,'modified_ms':2000}",
+      "    assert con.execute('SELECT COUNT(*) FROM chunks').fetchone()[0] == 1",
+    ].join("\n"), [db, source, worker]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

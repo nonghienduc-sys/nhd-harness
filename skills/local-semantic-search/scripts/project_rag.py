@@ -46,9 +46,17 @@ def add_source(db_path: str, payload: dict) -> dict:
             source TEXT PRIMARY KEY, sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL,
             modified_ms REAL NOT NULL, chunks INTEGER NOT NULL, indexed_at TEXT NOT NULL
         )""")
-        old = con.execute("SELECT sha256 FROM indexed_sources WHERE source=?", (source,)).fetchone()
+        old = con.execute("SELECT sha256,size_bytes,modified_ms FROM indexed_sources WHERE source=?", (source,)).fetchone()
         sha = str(payload["sha256"])
         if old and old[0] == sha:
+            size, modified = payload["size_bytes"], payload["modified_ms"]
+            if old[1] != size or old[2] != modified:
+                with con:
+                    con.execute("UPDATE indexed_sources SET size_bytes=?,modified_ms=? WHERE source=?",
+                                (size, modified, source))
+                    # Keep retrieval provenance fresh without replacing chunks or embeddings.
+                    con.execute("""UPDATE chunks SET metadata_json=json_set(metadata_json,
+                        '$.size_bytes', ?, '$.modified_ms', ?) WHERE source=?""", (size, modified, source))
             return {"ok": True, "unchanged": True, "source": source,
                     "chunks": con.execute("SELECT COUNT(*) FROM chunks WHERE source=?", (source,)).fetchone()[0]}
         # Generate embeddings before changing any existing data.
