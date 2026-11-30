@@ -63,6 +63,7 @@ import { registerCodeRunTool } from "./mcp-registries/code-run-tools.js";
 import { registerLessonTools } from "./mcp-registries/lesson-tools.js";
 import { registerPlaybookTools } from "./mcp-registries/playbook-tools.js";
 import { ResultPayloadGatewayService } from "./result-payload-gateway.js";
+import { makeChannelProbe, writeChannelProbeLog, writePayloadLedger } from "./payload-ledger.js";
 import { TOOL_FACADES, buildFacade, facadeOwnedNames, hideToolsFromList, toolFacadesEnabled, type CapturedTool } from "./tool-facades.js";
 import { brainOnlyAllows, brainOnlyDenied, brainSelfDenied, isBrainOnlyActive, isDelegationBlocked,
   isBrainDetached, brainDetachedAllows, brainDetachedDenied } from "./brain-only.js";
@@ -143,52 +144,75 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
   const capturedTools = new Map<string, CapturedTool>();
   (server as any).registerTool = (name: string, definition: any, handler: any) => {
     const wrapped = async (...args: any[]) => {
-      try { assertPaymentTool(name, args[0]); } catch (error) { return failure(error); }
-      if (isBrainOnlyActive() && !brainOnlyAllows(name)) return brainOnlyDenied(name);
-      if (isBrainDetached() && !brainDetachedAllows(name)) return brainDetachedDenied(name);
-      if (name === "delegate_task" && isDelegationBlocked()) {
-        const action = args[0] && typeof args[0] === "object" ? (args[0] as Record<string, unknown>).action : undefined;
-        if (action === "submit" || action === "run") return brainSelfDenied(name);
-      }
-      const started = performance.now();
-      const rawInput = args[0] && typeof args[0] === "object" ? args[0] as Record<string, unknown> : null;
-      const taskRunId = typeof rawInput?.task_run_id === "string" && rawInput.task_run_id.trim()
-        ? rawInput.task_run_id.trim()
-        : typeof rawInput?.taskRunId === "string" && rawInput.taskRunId.trim()
-          ? rawInput.taskRunId.trim()
-          : null;
-      const lane = rawInput?.lane === "isolated" || name.startsWith("isolated_") ? "isolated" : "background";
-      const invokeHandler = () => taskRunId && typeof store?.withTaskContext === "function"
-        ? store.withTaskContext(taskRunId, () => handler(...args), lane)
-        : handler(...args);
-      const output = shapeToolOutput(name, args[0], await governor.intercept(name, args[0], definition?.annotations, invokeHandler));
-      try { selfEvolution?.observeToolFailure(name, output, taskRunId); } catch { /* Metadata telemetry never breaks a work action. */ }
-      const telemetryEntry = resultTelemetry?.observe(name, output, performance.now() - started, args[0]);
-      // v0.24.46: lượt gọi từ bên trong code_run nhận output gốc (không nén payload, không chèn context header);
-      // code_run tự giới hạn kết quả trả về model.
-      if (isCodeRunInnerExtra(args[1])) return output;
-      const gatewayDecision = resultPayloadGateway.process(name, output, args[0], definition?.annotations);
-      resultTelemetry?.recordGatewayDecision(telemetryEntry?.spanId, gatewayDecision);
-      let finalOutput: unknown = gatewayDecision.output;
-      const connectionKey = requestContext.connectionKey ?? null;
-      const agent = requestContext.agent ?? "unknown-client";
-      if (connectionKey && workspaceMemory) {
-        try {
-          sharedContextHandshake ??= new ContextHandshakeService((who) => buildContextHeader((workspaceMemory as any).bootstrap(undefined, { maxChars: 6000, recentLimit: 1, activate: false, mode: "progressive" }), who));
-          if (name === "context_bootstrap") sharedContextHandshake.markSeen(connectionKey);
-          else {
-            const header = sharedContextHandshake.take(connectionKey, agent);
-            if (header) { finalOutput = prependText(finalOutput, header); (workspaceMemory as any).recordAgentEvent?.(agent, "agent_connected", `${agent} connected; first tool ${name}`, { tool: name }); }
-          }
-          if (["context_checkpoint", "task_run_checkpoint", "task_run_step"].includes(name)) (workspaceMemory as any).recordAgentEvent?.(agent, "agent_action", `${agent}: ${name}`, { tool: name, taskRunId });
-        } catch { /* Context handshake is best-effort and never breaks a tool call. */ }
-      }
-      const localClient = server.server.getClientVersion();
+      const inner = isCodeRunInnerExtra(args[1]);
+      const ts = new Date().toISOString();
+      const callStarted = performance.now();
       const identityKey = requestContext.clientIdentityKey ?? null;
+      const localClient = server.server.getClientVersion();
       if (identityKey && localClient) rememberMcpClient(identityKey, localClient);
-      const clientName = localClient?.name ?? getMcpClient(identityKey)?.name;
-      if (finalOutput == null) return finalOutput;
-      return formatForClient(name, finalOutput, clientName, config.structuredOnlyClients ?? []);
+      const client = localClient ?? getMcpClient(identityKey);
+      const callInfo = () => ({ ts, tool: name, ms: performance.now() - callStarted, client, args: args[0] });
+      const run = async () => {
+        try { assertPaymentTool(name, args[0]); } catch (error) { return failure(error); }
+        if (isBrainOnlyActive() && !brainOnlyAllows(name)) return brainOnlyDenied(name);
+        if (isBrainDetached() && !brainDetachedAllows(name)) return brainDetachedDenied(name);
+        if (name === "delegate_task" && isDelegationBlocked()) {
+          const action = args[0] && typeof args[0] === "object" ? (args[0] as Record<string, unknown>).action : undefined;
+          if (action === "submit" || action === "run") return brainSelfDenied(name);
+        }
+        const started = performance.now();
+        const rawInput = args[0] && typeof args[0] === "object" ? args[0] as Record<string, unknown> : null;
+        const taskRunId = typeof rawInput?.task_run_id === "string" && rawInput.task_run_id.trim()
+          ? rawInput.task_run_id.trim()
+          : typeof rawInput?.taskRunId === "string" && rawInput.taskRunId.trim()
+            ? rawInput.taskRunId.trim()
+            : null;
+        const lane = rawInput?.lane === "isolated" || name.startsWith("isolated_") ? "isolated" : "background";
+        const invokeHandler = () => taskRunId && typeof store?.withTaskContext === "function"
+          ? store.withTaskContext(taskRunId, () => handler(...args), lane)
+          : handler(...args);
+        if (name === "channel_probe") {
+          const rawOutput = await governor.intercept(name, args[0], definition?.annotations, invokeHandler);
+          if ((rawOutput as any)?.structuredContent?.probe === "nhd-channel-probe-v1") {
+            writeChannelProbeLog(config.dataDir, callInfo(), rawOutput as ReturnType<typeof makeChannelProbe>);
+          }
+          resultTelemetry?.observe(name, rawOutput, performance.now() - started, args[0]);
+          return rawOutput;
+        }
+        const output = shapeToolOutput(name, args[0], await governor.intercept(name, args[0], definition?.annotations, invokeHandler));
+        try { selfEvolution?.observeToolFailure(name, output, taskRunId); } catch { /* Metadata telemetry never breaks a work action. */ }
+        const telemetryEntry = resultTelemetry?.observe(name, output, performance.now() - started, args[0]);
+        // v0.24.46: lượt gọi từ bên trong code_run nhận output gốc (không nén payload, không chèn context header);
+        // code_run tự giới hạn kết quả trả về model.
+        if (isCodeRunInnerExtra(args[1])) return output;
+        const gatewayDecision = resultPayloadGateway.process(name, output, args[0], definition?.annotations);
+        resultTelemetry?.recordGatewayDecision(telemetryEntry?.spanId, gatewayDecision);
+        let finalOutput: unknown = gatewayDecision.output;
+        const connectionKey = requestContext.connectionKey ?? null;
+        const agent = requestContext.agent ?? "unknown-client";
+        if (connectionKey && workspaceMemory) {
+          try {
+            sharedContextHandshake ??= new ContextHandshakeService((who) => buildContextHeader((workspaceMemory as any).bootstrap(undefined, { maxChars: 6000, recentLimit: 1, activate: false, mode: "progressive" }), who));
+            if (name === "context_bootstrap") sharedContextHandshake.markSeen(connectionKey);
+            else {
+              const header = sharedContextHandshake.take(connectionKey, agent);
+              if (header) { finalOutput = prependText(finalOutput, header); (workspaceMemory as any).recordAgentEvent?.(agent, "agent_connected", `${agent} connected; first tool ${name}`, { tool: name }); }
+            }
+            if (["context_checkpoint", "task_run_checkpoint", "task_run_step"].includes(name)) (workspaceMemory as any).recordAgentEvent?.(agent, "agent_action", `${agent}: ${name}`, { tool: name, taskRunId });
+          } catch { /* Context handshake is best-effort and never breaks a tool call. */ }
+        }
+        const clientName = client?.name;
+        if (finalOutput == null) return finalOutput;
+        return formatForClient(name, finalOutput, clientName, config.structuredOnlyClients ?? []);
+      };
+      try {
+        const output = await run();
+        if (!inner) writePayloadLedger(config.dataDir, callInfo(), output);
+        return output;
+      } catch (error) {
+        if (!inner) writePayloadLedger(config.dataDir, { ...callInfo(), threw: true }, null);
+        throw error;
+      }
     };
     capturedTools.set(name, { definition, handler: wrapped });
     // v0.24.15: tên do facade chiếm sẽ được đăng ký lại dưới dạng facade (op mặc định = tool cũ).

@@ -1,5 +1,12 @@
 ## Unreleased
 
+## 0.24.56
+
+- Record final external MCP tool payload dimensions in a rotating UTC JSONL ledger.
+- Add a channel probe with separate random codes and hash-only diagnostic records.
+- Add reporting and safe client-list configuration utilities with regression coverage.
+
+
 ### 0.24.54 - 2026-11-27
 
 - Release the Cốc Cốc new-tab creation lock immediately after the transport returns, and retain task ownership of the actual tab until normal task-resource cleanup.

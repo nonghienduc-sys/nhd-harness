@@ -2,8 +2,8 @@
 
 > GENERATED FILE. Do not maintain tool counts or capability policy by hand. Regenerate with `npm run docs:architecture` and verify with `npm run docs:architecture:check`.
 
-- Version: 0.24.55
-- Registered tools: 167
+- Version: 0.24.56
+- Registered tools: 168
 - Registration source: `src/mcp-registries/*.ts`
 - Capability policy source: `src/capability-registry.ts`
 - Runtime truth: `/api/tools` and `tool_governor action=capabilities`
@@ -30,7 +30,7 @@
 | Task | 7 |
 | Terminal | 6 |
 | Video | 9 |
-| Workstation | 16 |
+| Workstation | 17 |
 
 ## Tools
 
@@ -191,6 +191,7 @@
 | `background_dag` | Execution | Workstation | read | background | read-only | no | no | none | Run a bounded dependency DAG of read-only/pure Background Turbo operations. Independent nodes execute concurrently. |
 | `background_micro_batch` | Execution | Workstation | read | background | read-only | no | no | none | Run bounded read-only/pure micro operations through warm Background workers in parallel. PowerShell is allowlisted read-only; Python is AST-sandboxed. |
 | `background_turbo_status` | Execution | Workstation | read | background | read-only | no | no | none | Report Background Turbo persistent workers, hot-cache metrics, dynamic concurrency and zero-copy capability. Read-only. |
+| `channel_probe` | Execution | Workstation | read | background | read-only | no | no | none | Call this tool, then copy both structured_code and text_code exactly as you see them. |
 | `delegate_task` | Delegation | Workstation | read | background | read-only | no | no | none | Brain-to-worker delegation (SBCE). Prefer action "run" to submit and wait in one call, returning a compact receipt to save Brain round-trips. Default route for hands-on work: reading/summarizing, drafting, code, tests, docs. Brain writes the work order with machine-checkable acceptance, then reviews. Sandbox proposals need machine verification and Brain review. Never authorizes release, commit or workstation actions. |
 | `executor_admin` | Delegation | Workstation | read | background | read-only | no | no | none | Read-only SBCE worker health, budget and enabled model catalog. No API keys, prompts, or private outputs are returned. |
 | `harness_mode` | Execution | Workstation | read | background | read-only | no | no | none | Inspect, select, and verify the shared NHD operating mode. harness=Mode 1 Brain+worker, self=Mode 2 Brain+Harness directly (no model worker), direct=Mode 3 Brain detached from workstation. Select requires a running task, moderate task authorization and confirmed=true. The mode applies to remote/local MCP sessions through one persisted state file, but never overrides tool-specific safety gates. |

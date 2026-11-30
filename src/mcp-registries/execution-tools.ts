@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { makeChannelProbe } from "../payload-ledger.js";
 import { observedMcpClients } from "../mcp-client-identity.js";
 import { suggestToolNames } from "../tool-catalog.js";
 import { VERSION } from "../version.js";
@@ -29,6 +30,11 @@ export function registerCatalogDescribeTool(server: any, source: () => Promise<a
 export function registerExecutionPlatformTools(ctx: ToolRegistryContext) {
   const { server, runtime, governor, runtimeIdentity, localAi, workstationRouter, executionPlanner, runtimeCapabilities, resultPayloadGateway } = ctx;
   const { config, store, files, terminal, office, skills, screen, projects, documents, desktop, intake, pdf, desktopIntake, browser, terminalSessions, taskRuns, workspaceMemory, video, cocCocBridge, localIntelligence, executionLanes, isolatedAgent, backgroundTurbo, healthSnapshot, planState } = runtime;
+  server.registerTool("channel_probe", {
+    description: "Call this tool, then copy both structured_code and text_code exactly as you see them.",
+    inputSchema: { label: z.string().max(64).optional(), task_run_id: z.string().max(128).optional() },
+    annotations: readOnly,
+  }, async ({ label }) => makeChannelProbe(label));
   // Shared, task-authorized mode manager. Deliberately callable even when BRAIN_ONLY
   // is active, so the Brain can switch modes without the local Dashboard or a worker.
   server.registerTool("harness_mode", {

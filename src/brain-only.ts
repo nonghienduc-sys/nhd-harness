@@ -7,6 +7,7 @@ const BRAIN_ONLY_MESSAGE = (name: string): string =>
 
 export const BRAIN_ONLY_ALLOWED: readonly string[] = [
   "harness_mode",
+  "channel_probe",
   "delegate_task",
   "review_pack",
   "sbce_artifact_handoff",
@@ -98,7 +99,7 @@ export const brainSelfDenied = (name: string) => ({
 /** Chế độ 3: không thực hiện thao tác workstation qua MCP, ngoại trừ khôi phục chế độ và chẩn đoán tối thiểu. */
 export const isBrainDetached = (file?: string): boolean => readBrainMode(file) === "direct";
 export const brainDetachedAllows = (name: string): boolean =>
-  name === "harness_mode" || name === "runtime_identity" || name === "workstation_health";
+  name === "harness_mode" || name === "channel_probe" || name === "runtime_identity" || name === "workstation_health";
 export const brainDetachedDenied = (name: string) => ({
   content: [{ type: "text" as const, text: `BRAIN_DETACHED: chế độ 3 không dùng Harness để thực thi ${name}. Dùng harness_mode để chuyển chế độ sau khi được cấp quyền.` }],
   isError: true,

@@ -81,3 +81,5 @@ __pycache__/
 
 # Downloaded third-party slide templates: redistribution rights unclear
 /skills/scientific-research-slide-style/assets/
+!/scripts/payload-report.mjs
+!/scripts/structured-only-clients.mjs
