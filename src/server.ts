@@ -837,14 +837,15 @@ const failListenerStartup = (error: unknown) => {
   process.exit(1);
 };
 
-const httpServer = app.listen(config.port, config.host, (error?: Error) => {
-  if (error) {
-    failListenerStartup(error);
-    return;
-  }
+// v0.24.57: EADDRINUSE thường là tiến trình cũ chưa kịp nhả cổng sau restart; thử lại vài lần trước khi thoát.
+const BIND_RETRY_LIMIT = 4;
+const BIND_RETRY_DELAY_MS = 1500;
+let bindRetries = 0;
+let bindRetryPending = false;
+const onListening = () => {
   listenerOwned = true;
   if(!config.emergencyStop)try { sbceExecutor.start(); } catch (error) { store.audit("sbce", "startup_degraded", { error: error instanceof Error ? error.message : String(error) }); }
-  httpServer.off("error", failListenerStartup);
+  httpServer.off("error", onBindError);
   console.log(`ChatGPT Workstation MCP Bridge listening at http://${config.host}:${config.port}`);
   startLocalHarnessListener();
   if(config.openAiSecureTunnelEnabled) void openAiTunnel.ensureStarted().catch((error)=>store.audit("openai_secure_tunnel","startup_degraded",{error:error instanceof Error?error.message:String(error)}));
@@ -854,8 +855,22 @@ const httpServer = app.listen(config.port, config.host, (error?: Error) => {
   catch (watchError) { store.audit("index_watch_start", "degraded", { root: config.projectWorkspaceRoot, error: watchError instanceof Error ? watchError.message : String(watchError) }); }
   store.audit("runtime", "started", runtimeLifecycle.status());
   if (config.tunnelEnabled && !config.emergencyStop) void tunnel.start().catch((error) => store.audit("tunnel_supervisor", "start_failed", { error: error instanceof Error ? error.message : String(error) }));
-});
-httpServer.on("error", failListenerStartup);
+};
+const onBindError = (error: unknown) => {
+  if (listenerOwned || bindRetryPending) return;
+  if ((error as NodeJS.ErrnoException)?.code === "EADDRINUSE" && bindRetries < BIND_RETRY_LIMIT) {
+    bindRetries += 1;
+    bindRetryPending = true;
+    try { store.audit("runtime", "listener_bind_retry", { attempt: bindRetries, port: config.port }); } catch {}
+    setTimeout(() => { bindRetryPending = false; httpServer.listen(config.port, config.host); }, BIND_RETRY_DELAY_MS);
+    return;
+  }
+  failListenerStartup(error);
+};
+// Không truyền callback vào listen(): mỗi lần listen() lại sẽ cộng thêm một listener "listening" và onListening chạy nhiều lần.
+const httpServer = app.listen(config.port, config.host);
+httpServer.once("listening", onListening);
+httpServer.on("error", onBindError);
 
 const stopBackendOnly = (reason: "SIGINT" | "SIGTERM") => {
   runtimeLifecycle.markExit(reason);

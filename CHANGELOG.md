@@ -1,5 +1,12 @@
 ## Unreleased
 
+## 0.24.57
+
+- Retry listener bind on EADDRINUSE (4 attempts, 1.5 s apart) with a single startup listener, then fail closed as before.
+- Wait up to 15 s for the tunnel supervisor to become ready.
+- Decode PowerShell CLIXML stderr into plain error text (generic _xHHHH_ escapes, numeric entities, truncated XML preserved).
+- Release the terminal slot 5 s after a timeout even if taskkill fails; handle taskkill spawn errors; never audit a timed-out run as success.
+
 ## 0.24.56
 
 - Record final external MCP tool payload dimensions in a rotating UTC JSONL ledger.

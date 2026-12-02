@@ -108,14 +108,14 @@ export class TunnelSupervisorClient {
         },
       });
       child.unref();
-      for (let attempt = 0; attempt < 40; attempt += 1) {
+      for (let attempt = 0; attempt < 120; attempt += 1) {
         await sleep(125);
         if (await this.reachable()) {
           this.store.audit("tunnel_supervisor", "attached", { supervisorPid: this.cache.supervisor?.pid ?? null, controlPort: this.controlPort });
           return;
         }
       }
-      throw new Error("Tunnel supervisor did not become ready within 5 seconds.");
+      throw new Error("Tunnel supervisor did not become ready within 15 seconds.");
     })().finally(() => { this.ensurePromise = null; });
     return this.ensurePromise;
   }

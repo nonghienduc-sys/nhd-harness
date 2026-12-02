@@ -41,6 +41,35 @@ export function isReadOnlyFileInspection(command: string): boolean {
   return sawRead;
 }
 
+/**
+ * v0.24.57: PowerShell -NonInteractive bọc stderr dạng CLIXML ("#< CLIXML <Objs ...>"), rất khó đọc và tốn token.
+ * Giải mã thành văn bản lỗi thuần; bỏ các bản ghi progress. Văn bản không phải CLIXML được giữ nguyên.
+ */
+export function cleanPowerShellStderr(raw: string): string {
+  if (!raw || !raw.includes("#< CLIXML")) return raw;
+  // Giải mã thực thể XML trước, sau đó mới giải mã escape _xHHHH_ của CLIXML (kể cả _x005F_ = "_").
+  const decode = (value: string) => value
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)))
+    .replace(/&#(\d+);/g, (_m, dec: string) => String.fromCodePoint(Math.min(parseInt(dec, 10), 0x10ffff)))
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&")
+    .replace(/_x([0-9a-f]{4})_/gi, (_m, hex: string) => (hex.toLowerCase() === "000d" ? "" : String.fromCharCode(parseInt(hex, 16))));
+  const parts: string[] = [];
+  let rest = raw;
+  while (rest.length) {
+    const at = rest.indexOf("#< CLIXML");
+    if (at === -1) { parts.push(rest); break; }
+    if (at > 0) parts.push(rest.slice(0, at));
+    const after = rest.slice(at + "#< CLIXML".length);
+    const close = after.indexOf("</Objs>");
+    const block = close === -1 ? after : after.slice(0, close + "</Objs>".length);
+    rest = close === -1 ? "" : after.slice(close + "</Objs>".length);
+    const texts = [...block.matchAll(/<S\s+S=["'](?:Error|Warning)["'][^>]*>([\s\S]*?)<\/S>/gi)].map((m) => decode(m[1]));
+    if (texts.length) parts.push(texts.join(""));
+    else if (close === -1 || !/<Obj S="progress"|<Objs /.test(block)) parts.push(decode(block.replace(/<[^>]+>/g, "")).trim()); // XML cắt dở: giữ nội dung thay vì làm mất lỗi
+  }
+  return parts.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 export class TerminalService {
   private readonly running = new Map<string, { pid: number; startedAt: string }>();
   private readonly maxConcurrentRuns: number;
@@ -181,7 +210,7 @@ export class TerminalService {
     if (turboEligible) {
       const turbo = await this.backgroundTurbo!.execPowerShellQuery(command, cwd);
       const result = { runId: id, pid: turbo.workerPid, startedAt, completedAt: nowIso(), timedOut: false, truncated: false, stdout: redact(turbo.stdout), stderr: redact(turbo.stderr), code: turbo.code, signal: null, turbo: true, workerElapsedMs: turbo.elapsedMs };
-      this.store.audit("terminal_execute", Number(result.code) === 0 ? "success" : "error", { actionId, cwd, taskRunId: taskRunId || null, command: redact(command), ...result });
+      this.store.audit("terminal_execute", Number(result.code) === 0 && !result.timedOut ? "success" : "error", { actionId, cwd, taskRunId: taskRunId || null, command: redact(command), ...result });
       return result;
     }
     const result = await new Promise<Record<string, unknown>>((resolvePromise) => {
@@ -200,6 +229,7 @@ export class TerminalService {
       let settled = false;
       let exitGraceTimer: ReturnType<typeof setTimeout> | null = null;
       let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+      let forceTimer: ReturnType<typeof setTimeout> | null = null;
       const maxOutput = 1_000_000;
       const append = (current: string, chunk: Buffer) => {
         const next = current + chunk.toString("utf8");
@@ -215,18 +245,21 @@ export class TerminalService {
         settled = true;
         if (timeoutTimer) clearTimeout(timeoutTimer);
         if (exitGraceTimer) clearTimeout(exitGraceTimer);
+        if (forceTimer) clearTimeout(forceTimer);
         this.running.delete(id);
         // Descendants started by PowerShell may inherit the launcher's pipe handles.
         // Once PowerShell itself has exited, keeping those handles open must not occupy
         // a terminal concurrency slot indefinitely.
         try { child.stdout.destroy(); } catch {}
         try { child.stderr.destroy(); } catch {}
-        resolvePromise({ runId: id, pid: child.pid, startedAt, completedAt: nowIso(), timedOut, truncated, stdout: redact(stdout), stderr: redact(stderr), ...payload });
+        resolvePromise({ runId: id, pid: child.pid, startedAt, completedAt: nowIso(), timedOut, truncated, stdout: redact(stdout), stderr: redact(cleanPowerShellStderr(stderr)), ...payload });
       };
 
       timeoutTimer = setTimeout(() => {
         timedOut = true;
-        if (child.pid) spawn("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
+        if (child.pid) { const killer = spawn("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }); killer.on("error", () => {}); }
+        // v0.24.57: nếu taskkill thất bại hoặc tiến trình không phát sự kiện exit, vẫn giải phóng slot sau 5 giây.
+        forceTimer = setTimeout(() => finish({ code: -1, signal: null, forcedFinish: true, terminationConfirmed: false }), 5000);
       }, timeoutSeconds * 1000);
 
       child.once("exit", (code, signal) => {
