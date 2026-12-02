@@ -599,8 +599,8 @@ export class CocCocBridgeService {
     }
   }
 
-  async fill(selectorId: string, text: string, taskRunId?: string) {
-    if (text.length > 500) throw new Error("Cốc Cốc fill text is limited to 500 characters.");
+  async fill(selectorId: string, text: string, taskRunId?: string, mode: "replace" | "paste" = "replace", clearFirst = true) {
+    if (text.length > 5000) throw new Error("Cốc Cốc fill text is limited to 5000 characters.");
     const cached = this.resolveSelector(selectorId);
     const description = `${cached.meta.type} ${cached.meta.name} ${cached.meta.text}`;
     assertPaymentAction(description);
@@ -608,14 +608,18 @@ export class CocCocBridgeService {
     const tabUrl = this.tabs.get(cached.tabId)?.url ?? "";
     const canvaSemanticText = /^https:\/\/(?:[^/]+\.)?canva\.com\//i.test(tabUrl) && cached.meta.role === "group" && Boolean(cached.meta.text || cached.meta.name);
     const semanticText = cached.meta.contentEditable || canvaSemanticText;
+    if (mode === "paste" && !semanticText) throw new Error("Paste mode requires a contenteditable control.");
     if (!(["input", "textarea", "select"].includes(cached.meta.tag) || cached.meta.role === "textbox" || semanticText)) throw new Error("Cốc Cốc fill is limited to editable text controls (plus semantic Canva text elements).");
     const effectiveTaskRunId = resolveTaskRunId(taskRunId);
     const capabilityPresence = this.checkTabComposeCapabilityIfApplicable(cached.tabId, effectiveTaskRunId);
     const tabGuard = this.guardTabMutation(cached.tabId, effectiveTaskRunId, "coc_coc_fill");
     try {
-      const response = await this.issue(cached.tabId, semanticText ? "edit_text" : "fill", { selectorId, text }, 8000);
-      if (!response.ok) throw new Error(response.error || "Cốc Cốc fill failed.");
-      this.store.audit("coc_coc_fill", "success", {
+      const response = await this.issue(cached.tabId, semanticText ? "edit_text" : "fill", { selectorId, text, mode, clear_first: clearFirst }, 8000);
+      const baseResult = response.result && typeof response.result === "object"
+        ? response.result as Record<string, unknown>
+        : { ok: true, selectorId, characters: text.length } as Record<string, unknown>;
+      const verified = baseResult.verified === true && (mode !== "paste" || baseResult.strategy === "contenteditable-paste-v1");
+      this.store.audit("coc_coc_fill", response.ok && (!semanticText || verified) ? "success" : "failure", {
         tabId: cached.tabId,
         selectorId,
         characters: text.length,
@@ -623,11 +627,13 @@ export class CocCocBridgeService {
         capabilityLeaseId: capabilityPresence?.id ?? null,
         control: { tag: cached.meta.tag, name: cached.meta.name },
         semantic: semanticText,
+        mode,
+        pasteMethod: baseResult.pasteMethod ?? null,
+        verified,
       });
-      const baseResult = response.result && typeof response.result === "object"
-        ? response.result as Record<string, unknown>
-        : { ok: true, selectorId, characters: text.length };
-      if (semanticText && baseResult.verified !== true) throw new Error("Cốc Cốc semantic text edit executed exactly once but exact text verification failed; it was not replayed.");
+      if (!response.ok) throw new Error(response.error || "Cốc Cốc fill failed.");
+      if (mode === "paste" && !verified) throw new Error("paste_mismatch: paste verification failed; it was not replayed.");
+      if (semanticText && !verified) throw new Error("Cốc Cốc semantic text edit executed exactly once but exact text verification failed; it was not replayed.");
       return capabilityPresence
         ? {
             ...baseResult,
@@ -649,20 +655,23 @@ export class CocCocBridgeService {
     }
   }
 
-  async editText(selectorId: string, text: string, taskRunId?: string) {
-    if (text.length > 2000) throw new Error("Cốc Cốc semantic text edit is limited to 2000 characters.");
+  async editText(selectorId: string, text: string, taskRunId?: string, mode: "replace" | "paste" = "replace", clearFirst = true) {
+    if (text.length > 5000) throw new Error("Cốc Cốc semantic text edit is limited to 5000 characters.");
     const cached = this.resolveSelector(selectorId);
     const tabUrl = this.tabs.get(cached.tabId)?.url ?? "";
     const allowed = cached.meta.contentEditable || (/^https:\/\/(?:[^/]+\.)?canva\.com\//i.test(tabUrl) && cached.meta.role === "group" && Boolean(cached.meta.text || cached.meta.name));
     if (!allowed) throw new Error("Semantic text edit requires a contenteditable control or a semantic Canva text element.");
     const effectiveTaskRunId = resolveTaskRunId(taskRunId);
+    const capabilityPresence = this.checkTabComposeCapabilityIfApplicable(cached.tabId, effectiveTaskRunId);
     const tabGuard = this.guardTabMutation(cached.tabId, effectiveTaskRunId, "coc_coc_edit_text");
     try {
-      const response = await this.issue(cached.tabId, "edit_text", { selectorId, text }, 10000);
-      if (!response.ok) throw new Error(response.error || "Cốc Cốc semantic text edit failed.");
+      const response = await this.issue(cached.tabId, "edit_text", { selectorId, text, mode, clear_first: clearFirst }, 10000);
       const result = response.result && typeof response.result === "object" ? response.result as Record<string, unknown> : {};
-      if (result.verified !== true) throw new Error("Cốc Cốc semantic text edit executed exactly once but exact text verification failed; it was not replayed.");
-      this.store.audit("coc_coc_edit_text", "success", { tabId: cached.tabId, selectorId, characters: text.length, taskRunId: effectiveTaskRunId ?? null, strategy: result.strategy ?? null });
+      const verified = result.verified === true && (mode !== "paste" || result.strategy === "contenteditable-paste-v1");
+      this.store.audit("coc_coc_edit_text", response.ok && verified ? "success" : "failure", { tabId: cached.tabId, selectorId, characters: text.length, taskRunId: effectiveTaskRunId ?? null, capabilityLeaseId: capabilityPresence?.id ?? null, strategy: result.strategy ?? null, mode, pasteMethod: result.pasteMethod ?? null, verified });
+      if (!response.ok) throw new Error(response.error || "Cốc Cốc semantic text edit failed.");
+      if (mode === "paste" && !verified) throw new Error("paste_mismatch: paste verification failed; it was not replayed.");
+      if (!verified) throw new Error("Cốc Cốc semantic text edit executed exactly once but exact text verification failed; it was not replayed.");
       return result;
     } finally { tabGuard.releaseEphemeral(); }
   }

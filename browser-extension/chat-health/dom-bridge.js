@@ -1,7 +1,7 @@
 (() => {
   // Retain the legacy pulse protocol version; the script revision is separate.
   const BRIDGE_VERSION = '0.4.1';
-  const SCRIPT_VERSION = '0.4.3';
+  const SCRIPT_VERSION = '0.4.6';
   if ((location.hostname === '127.0.0.1' || location.hostname === 'localhost') && location.port === '39100') return;
   const root = document.documentElement;
   if (!root || globalThis.__nhdCocCocDomBridgeVersion === SCRIPT_VERSION) return;
@@ -75,23 +75,156 @@
     try{target.dispatchEvent(new Event('change',{bubbles:true}));}catch{}
     return editableText(target);
   }
+  function boundedEditText(value) {
+    const original=String(value??'');
+    // UTF-16 transport limit; do not leave a split surrogate at the boundary.
+    let text=original.slice(0,5000);
+    if (original.length>5000 && /[\uD800-\uDBFF]$/.test(text)) text=text.slice(0,-1);
+    return text;
+  }
+  function normalizePasteText(value) {
+    // Compare LF, ordinary spaces, no trailing line whitespace, at most
+    // one blank line (Lexical can split empty paragraphs), and trimmed edges.
+    return String(value??'').replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ')
+      .split('\n').map(line=>line.trimEnd()).join('\n').replace(/\n{3,}/g,'\n\n').trim();
+  }
+  function readPasteText(node) {
+    if (node.nodeType===3) return node.nodeValue??'';
+    const children=Array.from(node.childNodes||[]);
+    const tag=child=>String(child.tagName||'').toUpperCase();
+    if (children.length===1 && tag(children[0])==='BR') return '';
+    let value='', previousBlock=false;
+    for (let i=0;i<children.length;i+=1) {
+      const child=children[i], block=/^(P|DIV)$/.test(tag(child));
+      if (i>0 && (block||previousBlock)) value+='\n';
+      value+=tag(child)==='BR'?'\n':readPasteText(child);
+      previousBlock=block;
+    }
+    return value;
+  }
+  function escapeSuggestions(target) {
+    const doc=target.ownerDocument||document, view=doc.defaultView||window;
+    const active=doc.activeElement;
+    const receivers=active&&active!==target?[target,active]:[target];
+    for (const receiver of receivers) {
+      for (const type of ['keydown','keyup']) receiver.dispatchEvent(new view.KeyboardEvent(type,{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true}));
+    }
+  }
+  function hasVisibleSuggestions(doc) {
+    return Array.from(doc.querySelectorAll('[role="listbox"], [role="option"]')).some(el=>el.offsetParent!=null);
+  }
+  function selectPasteContents(target, collapse=false) {
+    const doc=target.ownerDocument||document, selection=doc.getSelection(), range=doc.createRange();
+    range.selectNodeContents(target);
+    if (collapse) range.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  async function pasteEditableText(target,value,clearFirst=true) {
+    const doc=target.ownerDocument||document, view=doc.defaultView||window;
+    const strategy='contenteditable-paste-v1';
+    target.focus?.();
+    escapeSuggestions(target);
+    const shouldClear=clearFirst||value==='';
+    const original=readPasteText(target);
+    const expected=normalizePasteText((shouldClear?'':original)+value);
+    let clearMethod=null, editorHandledPaste=false;
+    const clearFailed=()=>({ok:false,error:'clear_failed',verified:false,strategy,clearMethod,pasteMethod:null,editorHandledPaste,suggestionsClosed:!hasVisibleSuggestions(doc)});
+    if (shouldClear) {
+      // Give Draft.js time to synchronize its selection with its own EditorState.
+      selectPasteContents(target);
+      await sleep(200);
+      const down=new view.KeyboardEvent('keydown',{key:'Backspace',code:'Backspace',keyCode:8,which:8,bubbles:true,cancelable:true});
+      target.dispatchEvent(down);
+      target.dispatchEvent(new view.KeyboardEvent('keyup',{key:'Backspace',code:'Backspace',keyCode:8,which:8,bubbles:true,cancelable:true}));
+      clearMethod='backspace-key';
+      await sleep(250);
+      if (down.defaultPrevented) {
+        // A consumed key may update the editor model before React renders the DOM.
+        for (let i=0;i<20&&normalizePasteText(readPasteText(target));i+=1) await sleep(100);
+        // Never hide a failed model-aware clear behind a DOM-only deletion.
+        if (normalizePasteText(readPasteText(target))) return clearFailed();
+      } else if (normalizePasteText(readPasteText(target))) {
+        selectPasteContents(target);
+        doc.execCommand('delete',false);
+        clearMethod='exec-delete';
+        await sleep(250);
+      }
+      if (normalizePasteText(readPasteText(target))) return clearFailed();
+    }
+    selectPasteContents(target,true);
+    await sleep(200);
+    // A DOM-only fallback can be undone by a later controlled-editor render.
+    if (shouldClear&&normalizePasteText(readPasteText(target))) return clearFailed();
+    const baseline=readPasteText(target);
+    let pasteMethod='clipboard-event';
+    if (value!=='') {
+      let event=null;
+      try {
+        const data=new view.DataTransfer();
+        data.setData('text/plain',value);
+        event=new view.ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true});
+        target.dispatchEvent(event);
+      } catch { /* Some editors cannot handle a synthetic paste. */ }
+      editorHandledPaste=event?.defaultPrevented===true;
+      if (editorHandledPaste) {
+        // The editor owns the paste; wait for its asynchronous render, never fall back.
+        for (let i=0;i<20&&normalizePasteText(readPasteText(target))!==expected;i+=1) await sleep(100);
+      } else {
+        await sleep(150);
+        if (readPasteText(target)===baseline) {
+          // One whole-string insertion only, never retype or replay a consumed paste.
+          selectPasteContents(target,true);
+          doc.execCommand('insertText',false,value);
+          pasteMethod='insert-text';
+        }
+      }
+    }
+    await sleep(250);
+    escapeSuggestions(target);
+    // Allow asynchronous menu updates, then retry Escape at most three times.
+    await sleep(150);
+    for (let retry=0;retry<3&&hasVisibleSuggestions(doc);retry+=1) {
+      escapeSuggestions(target);
+      await sleep(150);
+    }
+    const suggestionsClosed=!hasVisibleSuggestions(doc);
+    const actual=normalizePasteText(readPasteText(target));
+    let firstDiffIndex=null;
+    if(expected!==actual){
+      firstDiffIndex=0;
+      while(firstDiffIndex<expected.length && firstDiffIndex<actual.length && expected[firstDiffIndex]===actual[firstDiffIndex]) firstDiffIndex+=1;
+    }
+    const verified=firstDiffIndex===null;
+    const comparison={ok:verified,verified,expected,actual,firstDiffIndex,strategy,clearMethod,pasteMethod,editorHandledPaste,suggestionsClosed};
+    if(!verified){
+      const start=Math.max(0,firstDiffIndex-40),end=firstDiffIndex+40;
+      const diff={expected:expected.slice(start,end),actual:actual.slice(start,end)};
+      return {...comparison,diff,error:'paste_mismatch: firstDiffIndex='+firstDiffIndex+' expected='+JSON.stringify(diff.expected)+' actual='+JSON.stringify(diff.actual)};
+    }
+    return comparison;
+  }
   async function editText(payload={}) {
-    const selectorId=String(payload.selectorId||''),value=String(payload.text||'').slice(0,2000),el=resolveSelector(selectorId);
+    const selectorId=String(payload.selectorId||''),value=boundedEditText(payload.text),el=resolveSelector(selectorId);
+    const type=String(('type'in el?el.type:el.getAttribute?.('type'))||'').toLowerCase();
+    if(type==='password'||type==='file')throw new Error('Sensitive field is blocked by the Cốc Cốc bridge.');
     if(!el.isContentEditable&&!/(^|\.)canva\.com$/i.test(location.hostname))throw new Error('Semantic text editing is currently limited to contenteditable controls and Canva.');
     const before=editableText(el); const target=el.isContentEditable?el:await enterCanvaTextEditor(el,before);
     if(!target)throw new Error('Canva text element was selected but text-edit mode could not be entered without visual fallback.');
+    if(payload.mode==='paste')return {selectorId,characters:value.length,semantic:true,...await pasteEditableText(target,value,payload.clear_first!==false)};
     let current=replaceEditableText(target,value); await sleep(40);
     const refreshed=findSemanticEditable(el,value); if(refreshed)current=editableText(refreshed);
     const verified=current===value || editableText(el)===value;
     return {ok:true,selectorId,characters:value.length,value:current,semantic:true,verified,strategy:'contenteditable-semantic-v2'};
   }
   async function fill(payload={}) {
-    const selectorId=String(payload.selectorId||''),value=String(payload.text||'').slice(0,2000),el=resolveSelector(selectorId),type=String(('type'in el?el.type:el.getAttribute?.('type'))||'').toLowerCase(),tag=String(el.tagName||'').toLowerCase();
+    const selectorId=String(payload.selectorId||''),value=boundedEditText(payload.text),el=resolveSelector(selectorId),type=String(('type'in el?el.type:el.getAttribute?.('type'))||'').toLowerCase(),tag=String(el.tagName||'').toLowerCase();
     if(type==='password'||type==='file')throw new Error('Sensitive field is blocked by the Cốc Cốc bridge.');
-    if(el.isContentEditable||!['input','textarea','select'].includes(tag))return editText({selectorId,text:value});
+    if(el.isContentEditable||!['input','textarea','select'].includes(tag))return editText({...payload,selectorId,text:value});
+    if(payload.mode==='paste')throw new Error('Paste mode requires a contenteditable control.');
     el.focus?.(); if(tag==='select'){el.value=value;}else{const proto=Object.getPrototypeOf(el),descriptor=Object.getOwnPropertyDescriptor(proto,'value');if(descriptor?.set)descriptor.set.call(el,value);else el.value=value;}
     try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:value}));}catch{el.dispatchEvent(new Event('input',{bubbles:true}));} el.dispatchEvent(new Event('change',{bubbles:true}));
-    return {ok:true,selectorId,characters:value.length,value:String(el.value??'').slice(0,2000),semantic:false,verified:String(el.value??'')===value};
+    return {ok:true,selectorId,characters:value.length,value:boundedEditText(el.value),semantic:false,verified:String(el.value??'')===value};
   }
   function pageInfo(){return{title:document.title,url:location.href,readyState:document.readyState,visibilityState:document.visibilityState,focused:document.hasFocus(),viewport:{width:innerWidth,height:innerHeight},scroll:{x:scrollX,y:scrollY,maxY:Math.max(0,document.documentElement.scrollHeight-innerHeight)}};}
   function snapshot(payload={}) { const maxChars=Math.max(1000,Math.min(Number(payload.maxChars||50000),100000)), opened=openRoots(); const chunks=[]; for(const [i,doc] of opened.docs.entries()){try{const text=String(doc.body?.innerText||'').replace(/\n{3,}/g,'\n\n').trim(); if(text)chunks.push(`${i?`[frame ${i}]\n`:''}${text}`);}catch{}} const joined=chunks.join('\n\n').slice(0,maxChars); const headings=deepQueryAll('h1,h2,h3,h4,h5,h6').filter(visible).slice(0,200).map(el=>({level:String(el.tagName||'').toLowerCase(),text:safeText(el.innerText||el.textContent,1000)})); const links=deepQueryAll('a[href]').filter(visible).slice(0,300).map(el=>({text:safeText(el.innerText||el.textContent,500),href:safeText(el.href,5000)})); return{page:pageInfo(),text:joined,textChars:joined.length,headings,links,documents:opened.docs.length}; }
@@ -103,7 +236,7 @@
   function pressAction(payload={}) { const key=String(payload.key||'').toUpperCase(),selectorId=String(payload.selectorId||''),el=selectorId?resolveSelector(selectorId):document.activeElement; const map={ESCAPE:'Escape',ENTER:'Enter',TAB:'Tab',SHIFT_TAB:'Tab',ARROW_UP:'ArrowUp',ARROW_DOWN:'ArrowDown',ARROW_LEFT:'ArrowLeft',ARROW_RIGHT:'ArrowRight',PAGE_UP:'PageUp',PAGE_DOWN:'PageDown',HOME:'Home',END:'End',SPACE:' '}; const domKey=map[key];if(!domKey)throw new Error(`Unsupported key ${key}`); if(key==='TAB'||key==='SHIFT_TAB'){focusTraversal(key==='SHIFT_TAB');return{ok:true,key,focusedTag:String(document.activeElement?.tagName||'').toLowerCase()};} if(key==='PAGE_DOWN'){window.scrollBy(0,Math.max(200,innerHeight*.8));return{ok:true,key,page:pageInfo()};} if(key==='PAGE_UP'){window.scrollBy(0,-Math.max(200,innerHeight*.8));return{ok:true,key,page:pageInfo()};} if(key==='HOME'&&!selectorId){window.scrollTo(0,0);return{ok:true,key,page:pageInfo()};} if(key==='END'&&!selectorId){window.scrollTo(0,document.documentElement.scrollHeight);return{ok:true,key,page:pageInfo()};} if(!el)throw new Error('No focused/selected element for key action.'); el.focus?.(); const tag=String(el.tagName||'').toLowerCase(),type=String(el.type||'').toLowerCase(); if(key==='ENTER'&&(tag==='button'||tag==='a'))el.click(); else if(key==='ENTER'&&tag==='input'&&el.form)el.form.requestSubmit?.(); else if(key==='SPACE'&&(tag==='button'||type==='checkbox'||type==='radio'))el.click(); else {el.dispatchEvent(new KeyboardEvent('keydown',{key:domKey,bubbles:true,shiftKey:key==='SHIFT_TAB'}));el.dispatchEvent(new KeyboardEvent('keyup',{key:domKey,bubbles:true,shiftKey:key==='SHIFT_TAB'}));} return{ok:true,key,selectorId:selectorId||null,page:pageInfo()}; }
   function conditionMatches(condition={}) { const kind=String(condition.kind||''); if(kind==='url'){return(!condition.equals||location.href===condition.equals)&&(!condition.contains||location.href.includes(condition.contains));} if(kind==='title'){return(!condition.equals||document.title===condition.equals)&&(!condition.contains||document.title.includes(condition.contains));} if(kind==='text'){const needle=String(condition.contains||'');return openRoots().docs.some(doc=>String(doc.body?.innerText||'').includes(needle));} if(kind==='value'){const el=resolveSelector(String(condition.selectorId||''));return String(el.value??el.innerText??el.textContent??'')===String(condition.equals??'');} if(kind==='ready')return condition.state==='interactive'?(document.readyState==='interactive'||document.readyState==='complete'):document.readyState==='complete'; if(kind==='no-navigation')return location.href===String(condition.url||''); throw new Error(`Unsupported wait condition: ${kind}`); }
   async function waitFor(payload={}) { const condition=payload.condition||{},timeoutMs=Math.max(100,Math.min(Number(payload.timeoutMs||5000),15000)),started=Date.now();let lastError='';while(Date.now()-started<=timeoutMs){try{if(conditionMatches(condition))return{ok:true,condition,page:pageInfo(),waitedMs:Date.now()-started};}catch(error){lastError=String(error?.message||error);}await sleep(100);}throw new Error(`Condition not met within ${timeoutMs} ms${lastError?`: ${lastError}`:''}`); }
-  async function execute(command){try{let result;if(command.type==='inspect')result=inspect(command.payload);else if(command.type==='click')result=click(command.payload);else if(command.type==='fill')result=await fill(command.payload);else if(command.type==='edit_text')result=await editText(command.payload);else if(command.type==='page_info')result=pageInfo();else if(command.type==='snapshot')result=snapshot(command.payload);else if(command.type==='scroll')result=scrollAction(command.payload);else if(command.type==='focus')result=focusAction(command.payload);else if(command.type==='hover')result=hoverAction(command.payload);else if(command.type==='select')result=selectAction(command.payload);else if(command.type==='press')result=pressAction(command.payload);else if(command.type==='wait_for')result=await waitFor(command.payload);else throw new Error(`Unsupported Cốc Cốc bridge command: ${command.type}`);return {id:command.id,ok:true,result};}catch(error){return {id:command.id,ok:false,error:String(error?.message||error)};}}
+  async function execute(command){try{let result;if(command.type==='inspect')result=inspect(command.payload);else if(command.type==='click')result=click(command.payload);else if(command.type==='fill')result=await fill(command.payload);else if(command.type==='edit_text')result=await editText(command.payload);else if(command.type==='page_info')result=pageInfo();else if(command.type==='snapshot')result=snapshot(command.payload);else if(command.type==='scroll')result=scrollAction(command.payload);else if(command.type==='focus')result=focusAction(command.payload);else if(command.type==='hover')result=hoverAction(command.payload);else if(command.type==='select')result=selectAction(command.payload);else if(command.type==='press')result=pressAction(command.payload);else if(command.type==='wait_for')result=await waitFor(command.payload);else throw new Error(`Unsupported Cốc Cốc bridge command: ${command.type}`);if(result?.ok===false)return {id:command.id,ok:false,error:result.error||'DOM edit failed',result};return {id:command.id,ok:true,result};}catch(error){return {id:command.id,ok:false,error:String(error?.message||error)};}}
   const executed = new Map();
   function executeOnce(command) {
     if (!command || typeof command.id !== 'string') return Promise.resolve({id:command?.id,ok:false,error:'bridge_missing: invalid command'});

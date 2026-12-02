@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.24.59",
+  "version": "0.24.60",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
@@ -368,7 +368,7 @@
         "coc-coc-extension"
       ],
       "annotation": "webNavigation",
-      "description": "Replace the text of a semantic contenteditable/Canva text element exactly once without screenshots. Enters Canva text-edit mode through DOM events, verifies the exact resulting text in the bridge, and never auto-replays ambiguous edits."
+      "description": "Edit inspected contenteditable/Canva text once; verify, never replay. Paste clears by default."
     },
     {
       "name": "coc_coc_fill",
@@ -385,7 +385,7 @@
         "coc-coc-extension"
       ],
       "annotation": "webNavigation",
-      "description": "Fill one previously inspected editable DOM control in the user's logged-in Cốc Cốc tab. When task_run_id is provided with an active capability lease, compose presence is verified without consuming the lease. Password, file-upload and payment-sensitive fields are blocked."
+      "description": "Fill inspected editable control; task lease presence only, no consumption. Password, file-upload and payment-sensitive fields are blocked."
     },
     {
       "name": "coc_coc_fill_verified",
