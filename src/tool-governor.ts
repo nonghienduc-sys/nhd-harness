@@ -110,7 +110,7 @@ const META_CACHE_TTL_MS: Record<string, number> = {
 
 const NEVER_CACHE = new Set([
   "office_live_read", "office_status", "workstation_health", "browser_status", "browser_inspect", "browser_wait_for",
-  "coc_coc_status", "coc_coc_tabs", "coc_coc_inspect", "coc_coc_page", "coc_coc_snapshot", "coc_coc_wait_for", "coc_coc_screenshot", "coc_coc_observe", "desktop_windows", "desktop_inspect",
+  "coc_coc_status", "coc_coc_browsers", "coc_coc_tabs", "coc_coc_inspect", "coc_coc_page", "coc_coc_snapshot", "coc_coc_wait_for", "coc_coc_screenshot", "coc_coc_observe", "desktop_windows", "desktop_inspect",
   "fs_stat", "fs_read", "fs_list", "project_status", "context_bootstrap", "context_recall", "context_working_state",
 ]);
 

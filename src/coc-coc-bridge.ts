@@ -4,8 +4,33 @@ import { Store } from "./db.js";
 import { canonicalizeBrowserResource, createEphemeralOwnerId, resolveEphemeralOwnerId, resolveTaskRunId, runWithIndependentResourceContext } from "./resource-guard.js";
 import { HARD_DENY_CAPABILITIES, isHardDeniedCapability, TaskAuthorizationService, TaskCapabilityAction, TaskCapabilityLeaseView, TaskCapabilityUse } from "./task-authorization.js";
 
+export const BROWSER_SLOT_BASE = 1_000_000_000;
+// Chromium tab IDs are signed 32-bit integers, and can exceed 1 billion.
+// Reserve three billion-wide slots per identity so the requested offset
+// formula remains injective even for native IDs above BROWSER_SLOT_BASE.
+const MAX_NATIVE_TAB_ID = 0x7fffffff;
+const BROWSER_SLOT_STRIDE = 3;
+function validNativeTabId(id: number) {
+  return Number.isInteger(id) && id >= 0 && id <= MAX_NATIVE_TAB_ID;
+}
+
+export type BrowserIdentity = {
+  browserId: string;
+  brand: string;
+  label: string;
+  slot: number;
+  userAgent: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+};
+
 export type CocCocTabReport = {
+  /** Server-wide unique tab id = browser slot * BROWSER_SLOT_BASE + nativeTabId. Slot 0 (legacy extension) keeps the native id. */
   tabId: number;
+  nativeTabId: number;
+  browserId: string;
+  browser: string;
+  browserLabel: string;
   windowId: number | null;
   url: string;
   title: string;
@@ -42,6 +67,8 @@ type SelectorCache = {
 type BridgeCommand = {
   id: string;
   tabId: number;
+  nativeTabId: number;
+  browserId: string;
   type: "inspect" | "click" | "fill" | "edit_text" | "page_info" | "snapshot" | "scroll" | "focus" | "hover" | "select" | "press" | "wait_for" | "browser_command" | "screenshot";
   payload: Record<string, unknown>;
   createdAt: number;
@@ -96,9 +123,29 @@ function boundedString(value: unknown, max: number) {
   return String(value ?? "").slice(0, max);
 }
 
+function normalizeBrowserName(value: unknown) {
+  return String(value ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/gi, "d").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+const BRAND_ALIASES: Record<string, string> = {
+  coccoc: "coccoc", coccocbrowser: "coccoc",
+  chrome: "chrome", googlechrome: "chrome",
+  edge: "edge", msedge: "edge", microsoftedge: "edge",
+  brave: "brave", opera: "opera", firefox: "firefox", vivaldi: "vivaldi",
+};
+const BRAND_DISPLAY: Record<string, string> = { coccoc: "Cốc Cốc", chrome: "Chrome", edge: "Edge", brave: "Brave", opera: "Opera", firefox: "Firefox", vivaldi: "Vivaldi" };
+
+function normalizeBrand(value: unknown) {
+  const key = normalizeBrowserName(value);
+  return Object.hasOwn(BRAND_ALIASES, key) ? BRAND_ALIASES[key] : (key.slice(0, 24) || "unknown");
+}
+
 export class CocCocBridgeService {
   private readonly tabs = new Map<number, CocCocTabReport>();
-  private readonly syncedTabs = new Set<number>();
+  private readonly syncedTabs = new Map<string, Set<number>>();
+  private readonly browsers = new Map<string, BrowserIdentity>();
+  private nextBrowserSlot = BROWSER_SLOT_STRIDE;
+  private defaultBrowserId: string | null = null;
   private readonly nextWaiters = new Set<() => void>();
   private readonly commands = new Map<string, BridgeCommand>();
   private readonly waiters = new Map<string, { resolve: (value: BridgeResult) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
@@ -155,13 +202,150 @@ export class CocCocBridgeService {
     };
   }
 
+  // ---- Browser identity -------------------------------------------------
+  // Every extension install reports a stable browserId (+ brand/label). Tab ids
+  // are only unique inside one browser, so the server maps (browser, nativeTabId)
+  // to a server-wide tabId. The legacy extension (no browserId) is slot 0 and
+  // keeps native ids unchanged.
+  private identify(input: Record<string, unknown>): BrowserIdentity {
+    const rawId = String(input.browserId ?? "");
+    if (rawId && !/^[A-Za-z0-9_-]{8,80}$/.test(rawId)) throw new Error("Invalid browserId.");
+    const browserId = rawId;
+    const now = new Date().toISOString();
+    let identity = this.browsers.get(browserId);
+    if (!identity) {
+      identity = {
+        browserId,
+        brand: browserId ? normalizeBrand(input.browser) : "unknown",
+        label: "",
+        slot: browserId ? this.nextBrowserSlot : 0,
+        userAgent: "",
+        firstSeenAt: now,
+        lastSeenAt: now,
+      };
+      if (browserId) this.nextBrowserSlot += BROWSER_SLOT_STRIDE;
+      this.browsers.set(browserId, identity);
+    }
+    if (browserId) {
+      if (input.browser) identity.brand = normalizeBrand(input.browser);
+      if (input.userAgent) identity.userAgent = boundedString(input.userAgent, 300);
+    }
+    const label = boundedString(input.browserLabel, 60).trim();
+    identity.label = label || (input.browserLabel === undefined ? identity.label : "") || (browserId ? (BRAND_DISPLAY[identity.brand] ?? identity.brand) : "Legacy");
+    identity.lastSeenAt = now;
+    return identity;
+  }
+
+  private browserFresh(identity: BrowserIdentity) {
+    return Date.now() - Date.parse(identity.lastSeenAt) < 60_000
+      || [...this.tabs.values()].some(tab => tab.browserId === identity.browserId);
+  }
+
+  liveBrowsers() {
+    this.prune();
+    return [...this.browsers.values()].filter(item => this.browserFresh(item)).sort((a, b) => a.slot - b.slot);
+  }
+
+  listBrowsers() {
+    return this.liveBrowsers().map(item => ({
+      browserId: item.browserId || "legacy",
+      browser: item.brand,
+      label: item.label,
+      slot: item.slot,
+      tabIdOffset: item.slot * BROWSER_SLOT_BASE,
+      userAgent: item.userAgent,
+      connectedTabs: [...this.tabs.values()].filter(tab => tab.browserId === item.browserId).length,
+      lastSeenAt: item.lastSeenAt,
+      default: this.defaultBrowserId === item.browserId,
+    }));
+  }
+
+  private browserSummary(list = this.liveBrowsers()) {
+    return list.map(item => `${item.brand}${item.label && item.label !== (BRAND_DISPLAY[item.brand] ?? "") ? ` "${item.label}"` : ""} (browserId=${item.browserId || "legacy"})`).join(", ");
+  }
+
+  /** Resolve a user-supplied browser hint (brand, label or browserId) to one live browser. */
+  findBrowser(hint: string): BrowserIdentity {
+    const live = this.liveBrowsers();
+    const raw = String(hint ?? "").trim();
+    const norm = normalizeBrowserName(raw);
+    const brand = Object.hasOwn(BRAND_ALIASES, norm) ? BRAND_ALIASES[norm] : norm;
+    let matches = live.filter(item => (item.browserId || "legacy") === raw);
+    if (!matches.length && brand) matches = live.filter(item => item.brand === brand);
+    if (!matches.length) matches = live.filter(item => normalizeBrowserName(item.label) === norm);
+    if (!matches.length) throw new Error(`browser_not_connected: Không có trình duyệt '${raw}' đang kết nối với NHD. Đang kết nối: ${this.browserSummary(live) || "không có"}.`);
+    if (matches.length > 1) throw new Error(`browser_ambiguous: '${raw}' khớp ${matches.length} trình duyệt (${this.browserSummary(matches)}). Hãy truyền browserId cụ thể.`);
+    return matches[0];
+  }
+
+  /** Pick the single live browser, the configured default, or fail so commands never go to a guessed browser. */
+  private pickBrowser(hint?: string): BrowserIdentity {
+    if (hint) return this.findBrowser(hint);
+    const live = this.liveBrowsers();
+    if (live.length === 0) throw new Error("bridge_missing: No Cốc Cốc/Chrome extension is currently connected to the NHD DOM bridge.");
+    if (live.length === 1) return live[0];
+    const preferred = this.defaultBrowserId != null ? live.find(item => item.browserId === this.defaultBrowserId) : undefined;
+    if (preferred) return preferred;
+    throw new Error(`browser_ambiguous: Nhiều trình duyệt đang kết nối (${this.browserSummary(live)}). Truyền tham số browser ("coccoc", "chrome", nhãn hoặc browserId) để chọn trình duyệt đích, hoặc đặt trình duyệt mặc định.`);
+  }
+
+  setDefaultBrowser(hint: string | null) {
+    this.defaultBrowserId = hint ? this.findBrowser(hint).browserId : null;
+    return { ok: true, defaultBrowserId: this.defaultBrowserId === null ? null : this.defaultBrowserId || "legacy" };
+  }
+
+  /** Map a caller tab id (+ optional browser hint) to the owning browser and its native tab id. */
+  private resolveTarget(tabId: number, hint?: string): { browser: BrowserIdentity; native: number; global: number } {
+    if (!Number.isSafeInteger(tabId) || tabId < 0) throw new Error("Invalid tab_id.");
+    const explicit = hint ? this.findBrowser(hint) : undefined;
+    if (validNativeTabId(tabId)) {
+      // Native IDs are also the global IDs of slot-0 legacy tabs.
+      const legacy = this.browsers.get("");
+      const browser = explicit ?? (legacy && this.browserFresh(legacy) && this.tabs.has(tabId) ? legacy : this.pickBrowser());
+      return { browser, native: tabId, global: browser.slot * BROWSER_SLOT_BASE + tabId };
+    }
+    const owner = [...this.browsers.values()].find(item => item.slot > 0 && validNativeTabId(tabId - item.slot * BROWSER_SLOT_BASE));
+    if (!owner || !this.browserFresh(owner)) throw new Error(`browser_not_connected: Cốc Cốc tab ${tabId} is not connected.`);
+    if (explicit && explicit.browserId !== owner.browserId) throw new Error(`browser_mismatch: tab ${tabId} không thuộc trình duyệt '${hint}'.`);
+    return { browser: owner, native: tabId - owner.slot * BROWSER_SLOT_BASE, global: tabId };
+  }
+
+  /** Resolve the same target used by commands for background-mode checks. */
+  targetTab(tabId?: number, hint?: string): CocCocTabReport | undefined {
+    this.prune();
+    if (tabId === undefined) return this.chooseSpecificTab(undefined, hint);
+    return this.tabs.get(this.resolveTarget(tabId, hint).global);
+  }
+
+  private annotateTab(browser: BrowserIdentity, tab: unknown) {
+    if (!tab || typeof tab !== "object") return tab;
+    const raw = tab as Record<string, unknown>;
+    const native = Number(raw.tabId);
+    if (!validNativeTabId(native)) return tab;
+    return { ...raw, tabId: browser.slot * BROWSER_SLOT_BASE + native, nativeTabId: native, browser: browser.brand, browserId: browser.browserId || "legacy", browserLabel: browser.label };
+  }
+
+  private annotateResult(browser: BrowserIdentity, result: unknown) {
+    if (!result || typeof result !== "object") return result;
+    const raw = { ...(result as Record<string, unknown>) };
+    if (Array.isArray(raw.tabs)) raw.tabs = raw.tabs.map(tab => this.annotateTab(browser, tab));
+    if (raw.tab) raw.tab = this.annotateTab(browser, raw.tab);
+    if (typeof raw.tabId === "number" && validNativeTabId(raw.tabId)) {
+      raw.nativeTabId = raw.tabId;
+      raw.tabId += browser.slot * BROWSER_SLOT_BASE;
+    }
+    return raw;
+  }
+
   status() {
     this.prune();
     const tabs = this.listTabs();
     return {
       connected: tabs.length > 0,
       connectedTabs: tabs.length,
-      activeTab: this.chooseTab(false),
+      browsers: this.listBrowsers(),
+      defaultBrowser: this.defaultBrowserId === null ? null : this.defaultBrowserId || "legacy",
+      activeTab: this.chooseTab(false, undefined, false),
       pendingCommands: [...this.commands.values()].filter((item) => !item.deliveredAt).length,
       bridge: "coc-coc-extension",
       safetyPolicy: "risk-based-task-scoped-v2",
@@ -177,9 +361,10 @@ export class CocCocBridgeService {
     };
   }
 
-  listTabs() {
+  listTabs(browserHint?: string) {
     this.prune();
-    return [...this.tabs.values()].sort((a, b) => {
+    const only = browserHint ? this.findBrowser(browserHint).browserId : null;
+    return [...this.tabs.values()].filter(tab => only === null || tab.browserId === only).sort((a, b) => {
       if (a.active !== b.active) return a.active ? -1 : 1;
       return b.lastSeenAt.localeCompare(a.lastSeenAt);
     });
@@ -189,53 +374,55 @@ export class CocCocBridgeService {
   // Legacy pulse-only tabs are left alone until their normal expiry.
   syncTabs(input: Record<string, unknown>) {
     if (!Array.isArray(input.tabs)) throw new Error("Cốc Cốc sync-tabs requires a tabs array.");
+    const browser = this.identify(input);
     const current = new Set<number>();
     const now = new Date().toISOString();
     for (const value of input.tabs) {
       if (!value || typeof value !== "object") continue;
       const item = value as Record<string, unknown>;
-      const tabId = Number(item.tabId);
+      const nativeTabId = Number(item.tabId);
       const url = boundedString(item.url, 5000);
-      if (!Number.isInteger(tabId) || tabId < 0 || !/^https?:\/\//i.test(url)) continue;
+      if (!validNativeTabId(nativeTabId) || !/^https?:\/\//i.test(url)) continue;
+      const tabId = browser.slot * BROWSER_SLOT_BASE + nativeTabId;
       const previous = this.tabs.get(tabId);
       if (previous && previous.url !== url) this.clearTabSelectors(tabId);
       current.add(tabId);
       this.tabs.set(tabId, {
-        tabId, windowId: Number.isInteger(Number(item.windowId)) ? Number(item.windowId) : null,
+        tabId, nativeTabId, browserId: browser.browserId, browser: browser.brand, browserLabel: browser.label, windowId: Number.isInteger(Number(item.windowId)) ? Number(item.windowId) : null,
         url, title: boundedString(item.title, 1000), active: Boolean(item.active),
         focused: previous?.focused === true && item.active === true,
         visible: Boolean(item.active), bridgeVersion: previous?.bridgeVersion ?? "",
         lastSeenAt: now, discarded: Boolean(item.discarded),
       });
     }
-    for (const tabId of this.syncedTabs) if (!current.has(tabId)) this.closeTab(tabId);
-    this.syncedTabs.clear();
-    for (const tabId of current) this.syncedTabs.add(tabId);
+    for (const tabId of [...(this.syncedTabs.get(browser.browserId) ?? [])]) if (!current.has(tabId)) this.closeTab(tabId);
+    this.syncedTabs.set(browser.browserId, current);
     this.prune();
-    return { ok: true, connectedTabs: this.tabs.size };
+    return { ok: true, connectedTabs: [...this.tabs.values()].filter(tab => tab.browserId === browser.browserId).length, browserId: browser.browserId || "legacy", browser: browser.brand };
   }
 
-  private takeNextCommands() {
+  private takeNextCommands(browserId = "") {
     this.prune();
     const now = Date.now();
     return [...this.commands.values()]
-      .filter(item => item.expiresAt > now && item.deliveredAt == null)
+      .filter(item => item.browserId === browserId && item.expiresAt > now && item.deliveredAt == null)
       .sort((a, b) => a.createdAt - b.createdAt)
       .slice(0, 4)
       .map(item => {
         item.deliveredAt = now;
-        return { id: item.id, tabId: item.tabId, type: item.type, payload: item.payload, expiresAt: item.expiresAt };
+        return { id: item.id, tabId: item.nativeTabId, type: item.type, payload: item.payload, expiresAt: item.expiresAt };
       });
   }
 
   nextCommands(input: Record<string, unknown> = {}) {
     const requested = Number(input.timeoutMs ?? 25_000);
     const timeout = Number.isFinite(requested) ? Math.max(0, Math.min(25_000, requested)) : 25_000;
-    const commands = this.takeNextCommands();
+    const browser = this.identify(input);
+    const commands = this.takeNextCommands(browser.browserId);
     if (commands.length || timeout === 0) return Promise.resolve({ commands });
     return new Promise<{ commands: ReturnType<CocCocBridgeService["takeNextCommands"]> }>(resolve => {
       const wake = () => {
-        const available = this.takeNextCommands();
+        const available = this.takeNextCommands(browser.browserId);
         if (available.length) {
           clearTimeout(timer);
           this.nextWaiters.delete(wake);
@@ -257,10 +444,12 @@ export class CocCocBridgeService {
   }
 
   pulse(input: Record<string, unknown>) {
-    const tabId = Number(input.tabId);
-    if (!Number.isInteger(tabId) || tabId < 0) throw new Error("Cốc Cốc bridge pulse requires a valid tabId.");
+    const nativeTabId = Number(input.tabId);
+    if (!validNativeTabId(nativeTabId)) throw new Error("Cốc Cốc bridge pulse requires a valid tabId.");
+    const browser = this.identify(input);
+    const tabId = browser.slot * BROWSER_SLOT_BASE + nativeTabId;
     const report: CocCocTabReport = {
-      tabId,
+      tabId, nativeTabId, browserId: browser.browserId, browser: browser.brand, browserLabel: browser.label,
       windowId: Number.isInteger(Number(input.windowId)) ? Number(input.windowId) : null,
       url: boundedString(input.url, 5000),
       title: boundedString(input.title, 1000),
@@ -272,11 +461,12 @@ export class CocCocBridgeService {
       discarded: false,
     };
     if (!/^https?:\/\//i.test(report.url)) throw new Error("Cốc Cốc DOM bridge accepts HTTP/HTTPS pages only.");
+    if (this.tabs.get(tabId)?.url !== report.url) this.clearTabSelectors(tabId);
     this.tabs.set(tabId, report);
     this.prune();
     const now = Date.now();
     const commands = [...this.commands.values()]
-      .filter((item) => item.tabId === tabId && item.expiresAt > now && item.deliveredAt == null)
+      .filter((item) => item.tabId === tabId && item.browserId === browser.browserId && item.expiresAt > now && item.deliveredAt == null)
       .sort((a, b) => a.createdAt - b.createdAt)
       .slice(0, 4)
       .map((item) => {
@@ -286,11 +476,17 @@ export class CocCocBridgeService {
     return { ok: true, commands };
   }
 
+  closeNativeTab(tabIdInput: unknown, browserInput: Record<string, unknown> = {}) {
+    const native = Number(tabIdInput);
+    if (!validNativeTabId(native)) return { ok: false };
+    return this.closeTab(this.identify(browserInput).slot * BROWSER_SLOT_BASE + native);
+  }
+
   closeTab(tabIdInput: unknown) {
     const tabId = Number(tabIdInput);
-    if (!Number.isInteger(tabId)) return { ok: false };
+    if (!Number.isSafeInteger(tabId) || tabId < 0) return { ok: false };
     this.tabs.delete(tabId);
-    this.syncedTabs.delete(tabId);
+    for (const set of this.syncedTabs.values()) set.delete(tabId);
     this.sensorSmokeTabs.delete(tabId);
     for (const [key, selector] of this.selectors) if (selector.tabId === tabId) this.selectors.delete(key);
     for (const command of this.commands.values()) {
@@ -309,7 +505,7 @@ export class CocCocBridgeService {
   resolveResult(input: Record<string, unknown>) {
     const id = boundedString(input.id, 200);
     const command = this.commands.get(id);
-    if (!command) return { ok: false, ignored: true };
+    if (!command || command.browserId !== String(input.browserId ?? "")) return { ok: false, ignored: true };
     const waiter = this.waiters.get(id);
     const bridgeResult: BridgeResult = {
       id,
@@ -329,8 +525,8 @@ export class CocCocBridgeService {
     return { ok: true };
   }
 
-  async inspect(query = "", limit = 200, tabId?: number) {
-    const tab = this.chooseSpecificTab(tabId);
+  async inspect(query = "", limit = 200, tabId?: number, browser?: string) {
+    const tab = this.chooseSpecificTab(tabId, browser);
     const response = await this.issue(tab.tabId, "inspect", { query: query.slice(0, 500), limit: Math.max(1, Math.min(limit, 500)) }, 8000);
     if (!response.ok) throw new Error(response.error || "Cốc Cốc DOM inspection failed.");
     const raw = response.result as { page?: Record<string, unknown>; controls?: Array<Record<string, unknown>>; total?: number; truncated?: boolean } | undefined;
@@ -471,15 +667,15 @@ export class CocCocBridgeService {
     } finally { tabGuard.releaseEphemeral(); }
   }
 
-  async pageInfo(tabId?: number) {
-    const tab = this.chooseSpecificTab(tabId);
+  async pageInfo(tabId?: number, browser?: string) {
+    const tab = this.chooseSpecificTab(tabId, browser);
     const response = await this.issue(tab.tabId, "page_info", {}, 5000);
     if (!response.ok) throw new Error(response.error || "Cốc Cốc page inspection failed.");
     return response.result;
   }
 
-  async snapshot(tabId?: number, maxChars = 50_000) {
-    const tab = this.chooseSpecificTab(tabId);
+  async snapshot(tabId?: number, maxChars = 50_000, browser?: string) {
+    const tab = this.chooseSpecificTab(tabId, browser);
     const boundedMax = Math.max(1_000, Math.min(maxChars, 100_000));
     const response = await this.issue(tab.tabId, "snapshot", { maxChars: boundedMax }, 10_000);
     if (!response.ok) throw new Error(response.error || "Cốc Cốc page snapshot failed.");
@@ -491,6 +687,7 @@ export class CocCocBridgeService {
     action: "scroll" | "focus" | "hover" | "select" | "press";
     selectorId?: string;
     tabId?: number;
+    browser?: string;
     deltaX?: number;
     deltaY?: number;
     value?: string;
@@ -498,7 +695,8 @@ export class CocCocBridgeService {
     taskRunId?: string;
   }) {
     const selector = input.selectorId ? this.resolveSelector(input.selectorId) : null;
-    const tab = selector ? this.chooseSpecificTab(selector.tabId) : this.chooseSpecificTab(input.tabId);
+    const tab = selector ? this.chooseSpecificTab(selector.tabId, input.browser) : this.chooseSpecificTab(input.tabId, input.browser);
+    if (selector && input.tabId !== undefined && this.resolveTarget(input.tabId, input.browser).global !== selector.tabId) throw new Error("Cốc Cốc selector belongs to a different tab.");
     if (selector) assertPaymentAction(`${selector.meta.type} ${selector.meta.name} ${selector.meta.text} ${selector.meta.href}`);
     if (selector && selector.tabId !== tab.tabId) throw new Error("Cốc Cốc selector belongs to a different tab.");
     if (input.action === "focus" || input.action === "hover") {
@@ -535,8 +733,8 @@ export class CocCocBridgeService {
     }
   }
 
-  async waitFor(condition: CocCocWaitCondition, tabId?: number, timeoutMs = 5_000) {
-    const tab = this.chooseSpecificTab(tabId);
+  async waitFor(condition: CocCocWaitCondition, tabId?: number, timeoutMs = 5_000, browser?: string) {
+    const tab = this.chooseSpecificTab(tabId, browser);
     const timeout = Math.max(100, Math.min(timeoutMs, 15_000));
     const response = await this.issue(tab.tabId, "wait_for", { condition, timeoutMs: timeout }, timeout + 1_500);
     if (!response.ok) throw new Error(response.error || "Cốc Cốc wait condition failed.");
@@ -547,9 +745,10 @@ export class CocCocBridgeService {
   async clickVerified(selectorId: string, condition: Exclude<CocCocWaitCondition, { kind: "value" }>, taskRunId?: string, timeoutMs = 5_000) {
     const before = this.resolveSelector(selectorId);
     const tabId = before.tabId;
+    const owner = this.tabs.get(tabId)?.browserId || "legacy";
     const action = await this.click(selectorId, taskRunId);
     try {
-      const verification = await this.waitFor(condition, tabId, timeoutMs);
+      const verification = await this.waitFor(condition, tabId, timeoutMs, owner);
       return { ok: true, action, verification, replayed: false };
     } catch (error) {
       throw new Error(`Cốc Cốc click executed exactly once, but post-condition verification was ambiguous/failed; the click was not replayed. ${error instanceof Error ? error.message : String(error)}`);
@@ -559,28 +758,31 @@ export class CocCocBridgeService {
   async fillVerified(selectorId: string, text: string, timeoutMs = 5_000, taskRunId?: string) {
     const cached = this.resolveSelector(selectorId);
     const tabId = cached.tabId;
+    const owner = this.tabs.get(tabId)?.browserId || "legacy";
     const action = await this.fill(selectorId, text, taskRunId);
     try {
       if ((action as Record<string, unknown>).semantic === true) {
         if ((action as Record<string, unknown>).verified !== true) throw new Error("semantic bridge verification was false");
         return { ok: true, selectorId, characters: text.length, verification: { kind: "semantic_text", exact: true }, replayed: false, actionVerified: true };
       }
-      const verification = await this.waitFor({ kind: "value", selectorId, equals: text }, tabId, timeoutMs);
+      const verification = await this.waitFor({ kind: "value", selectorId, equals: text }, tabId, timeoutMs, owner);
       return { ok: true, selectorId, characters: text.length, verification, replayed: false, actionVerified: true };
     } catch (error) {
       throw new Error(`Cốc Cốc fill executed exactly once, but exact value verification failed; the fill was not replayed. ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
-  async openChatHealthSmoke(urlInput:string) {
+  async openChatHealthSmoke(urlInput:string, browserHint?: string) {
     const url=new URL(String(urlInput));
     if (url.protocol !== "https:" || url.hostname.toLowerCase() !== "chatgpt.com") throw new Error("Chat Health smoke tab must target https://chatgpt.com only.");
-    const response = await this.issueTransport("browser_command", { action:"create_tab", url:url.toString(), active:false }, 10_000);
+    const target = this.pickBrowser(browserHint);
+    const response = await this.issueTransport("browser_command", { action:"create_tab", url:url.toString(), active:false }, 10_000, target);
     if (!response.ok) throw new Error(response.error || "Failed to create Chat Health smoke tab.");
     const raw=response.result && typeof response.result === "object" ? response.result as Record<string,unknown> : {};
     const tab=(raw.tab && typeof raw.tab === "object" ? raw.tab : null) as Record<string,unknown>|null;
-    const tabId=Number(tab?.tabId);
-    if (!Number.isInteger(tabId) || tabId < 0) throw new Error("Chat Health smoke tab creation returned no valid tab id.");
+    const nativeId=Number(tab?.tabId);
+    if (!validNativeTabId(nativeId)) throw new Error("Chat Health smoke tab creation returned no valid tab id.");
+    const tabId=target.slot * BROWSER_SLOT_BASE + nativeId;
     this.sensorSmokeTabs.add(tabId);
     this.store.audit("chat_health_sensor_smoke","opened",{tabId,url:url.toString(),active:false});
     return {ok:true,tabId,url:url.toString(),active:false,ownedSmokeTab:true};
@@ -589,21 +791,34 @@ export class CocCocBridgeService {
   async closeChatHealthSmoke(tabIdInput:number) {
     const tabId=Number(tabIdInput);
     if (!Number.isInteger(tabId) || !this.sensorSmokeTabs.has(tabId)) throw new Error("Only a Chat Health smoke tab created by this runtime may be closed through this route.");
-    const response=await this.issueTransport("browser_command",{action:"close_tab",tabId},8_000);
+    const closeTarget = this.resolveTarget(tabId);
+    const response=await this.issueTransport("browser_command",{action:"close_tab",tabId:closeTarget.native},8_000,closeTarget.browser);
     if (!response.ok) throw new Error(response.error || "Failed to close Chat Health smoke tab.");
     this.sensorSmokeTabs.delete(tabId);
     this.store.audit("chat_health_sensor_smoke","closed",{tabId});
     return {ok:true,tabId,closed:true,ownedSmokeTab:true};
   }
 
-  async browserTabs() {
-    const response = await this.issueTransport("browser_command", { action: "list_tabs" }, 6_000);
-    if (!response.ok) throw new Error(response.error || "Cốc Cốc tab listing failed.");
-    return response.result;
+  async browserTabs(browserHint?: string) {
+    const targets = browserHint ? [this.findBrowser(browserHint)] : this.liveBrowsers();
+    if (!targets.length) throw new Error("bridge_missing: No fresh Cốc Cốc extension transport tab is connected.");
+    const tabs: unknown[] = [];
+    const errors: Array<{ browserId: string; error: string }> = [];
+    for (const target of targets) {
+      try {
+        const response = await this.issueTransport("browser_command", { action: "list_tabs" }, 6_000, target);
+        if (!response.ok) throw new Error(response.error || "Cốc Cốc tab listing failed.");
+        tabs.push(...(((this.annotateResult(target, response.result) as Record<string, unknown>)?.tabs as unknown[]) ?? []));
+      } catch (error) {
+        if (browserHint || targets.length === 1) throw error;
+        errors.push({ browserId: target.browserId || "legacy", error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    return { tabs, browsers: this.listBrowsers(), ...(errors.length ? { errors } : {}) };
   }
 
-  async tabAction(input: { action: "list" | "open" | "activate" | "navigate" | "reload" | "back" | "forward" | "close"; tabId?: number; url?: string; active?: boolean; taskRunId?: string }) {
-    if (input.action === "list") return this.browserTabs();
+  async tabAction(input: { action: "list" | "open" | "activate" | "navigate" | "reload" | "back" | "forward" | "close"; tabId?: number; url?: string; active?: boolean; taskRunId?: string; browser?: string }) {
+    if (input.action === "list") return this.browserTabs(input.browser);
     if (["open", "navigate"].includes(input.action)) assertPaymentAction(input.url);
     if (["open", "navigate"].includes(input.action)) {
       if (!input.url || !/^https?:\/\//i.test(input.url)) throw new Error("Cốc Cốc tab URL must be explicit HTTP/HTTPS.");
@@ -615,9 +830,12 @@ export class CocCocBridgeService {
     }
     const effectiveTaskRunId = resolveTaskRunId(input.taskRunId);
     const authorization = this.requireAuthorization(risk, effectiveTaskRunId);
+    // Resolve the target browser BEFORE any side effect so a command can never go to a guessed browser.
+    const existing = input.action !== "open" && Number.isInteger(input.tabId) ? this.resolveTarget(Number(input.tabId), input.browser) : null;
+    const targetBrowser = existing ? existing.browser : this.pickBrowser(input.browser);
     let tabGuard: { releaseEphemeral: () => void } | null = null;
-    if (input.action !== "open" && Number.isInteger(input.tabId)) {
-      tabGuard = this.guardTabMutation(Number(input.tabId), effectiveTaskRunId, `coc_coc_tab_${input.action}`);
+    if (existing) {
+      tabGuard = this.guardTabMutation(existing.global, effectiveTaskRunId, `coc_coc_tab_${input.action}`);
     } else if (input.action === "open") {
       // Validate the task as before, but reserve the creation slot only for
       // this operation, even if the enclosing tool call has a task context.
@@ -636,40 +854,44 @@ export class CocCocBridgeService {
     }
     try {
       const actionMap: Record<string, string> = { open: "create_tab", activate: "activate_tab", navigate: "navigate_tab", reload: "reload_tab", back: "back_tab", forward: "forward_tab", close: "close_tab" };
-      const response = await this.issueTransport("browser_command", { action: actionMap[input.action], tabId: input.tabId, url: input.url, active: input.active === true }, 10_000);
+      const response = await this.issueTransport("browser_command", { action: actionMap[input.action], tabId: existing ? existing.native : undefined, url: input.url, active: input.active === true }, 10_000, targetBrowser);
       if (!response.ok) throw new Error(response.error || `Cốc Cốc tab ${input.action} failed.`);
       // Claim the actual created tab before releasing the creation slot.
       // All subsequent mutations use the existing durable per-tab guard.
       if (input.action === "open") {
         const raw = response.result as { tab?: { tabId?: unknown } } | undefined;
-        const createdTabId = raw?.tab?.tabId;
-        if (typeof createdTabId !== "number" || !Number.isInteger(createdTabId) || createdTabId < 0) {
+        const createdNative = raw?.tab?.tabId;
+        if (typeof createdNative !== "number" || !validNativeTabId(createdNative)) {
           throw new Error("Cốc Cốc tab creation returned no valid tab id.");
         }
         if (effectiveTaskRunId) {
-          this.guardTabMutation(createdTabId, effectiveTaskRunId, "coc_coc_tab_open_owned");
+          this.guardTabMutation(targetBrowser.slot * BROWSER_SLOT_BASE + createdNative, effectiveTaskRunId, "coc_coc_tab_open_owned");
         }
       }
-      this.store.audit("coc_coc_tab", "success", { action: input.action, tabId: input.tabId ?? null, risk, taskRunId: effectiveTaskRunId ?? null, taskAuthorizationId: authorization?.id ?? null });
-      return { ...(response.result && typeof response.result === "object" ? response.result as Record<string, unknown> : { ok: true }), risk };
+      this.store.audit("coc_coc_tab", "success", { action: input.action, tabId: existing?.global ?? null, browser: targetBrowser.brand, browserId: targetBrowser.browserId || "legacy", risk, taskRunId: effectiveTaskRunId ?? null, taskAuthorizationId: authorization?.id ?? null });
+      const tabResult = this.annotateResult(targetBrowser, response.result);
+      return { ...(tabResult && typeof tabResult === "object" ? tabResult as Record<string, unknown> : { ok: true }), browser: targetBrowser.brand, browserId: targetBrowser.browserId || "legacy", risk };
     } finally {
       tabGuard?.releaseEphemeral();
     }
   }
 
-  async screenshot(tabId?: number) {
-    const response = await this.issueTransport("screenshot", { tabId }, 12_000);
+  async screenshot(tabId?: number, browserHint?: string) {
+    const shotTarget = Number.isInteger(tabId) ? this.resolveTarget(Number(tabId), browserHint) : null;
+    const shotBrowser = shotTarget ? shotTarget.browser : this.pickBrowser(browserHint);
+    const response = await this.issueTransport("screenshot", { tabId: shotTarget ? shotTarget.native : undefined }, 12_000, shotBrowser);
     if (!response.ok) throw new Error(response.error || "Cốc Cốc screenshot failed.");
-    const raw = response.result as Record<string, unknown> | undefined;
+    const raw = this.annotateResult(shotBrowser, response.result) as Record<string, unknown> | undefined;
     const dataUrl = boundedString(raw?.dataUrl, 8_000_000);
     const match = dataUrl.match(/^data:(image\/(?:png|jpeg));base64,(.+)$/s);
     if (!match) throw new Error("Cốc Cốc screenshot returned invalid image data.");
     return { page: raw?.page ?? null, tab: raw?.tab ?? null, mimeType: match[1], data: match[2] };
   }
 
-  private issueTransport(type: BridgeCommand["type"], payload: Record<string, unknown>, timeoutMs: number) {
-    const transport = this.chooseTab(true);
-    if (!transport) throw new Error("bridge_missing: No fresh Cốc Cốc extension transport tab is connected.");
+  private issueTransport(type: BridgeCommand["type"], payload: Record<string, unknown>, timeoutMs: number, browser?: BrowserIdentity) {
+    const target = browser ?? this.pickBrowser();
+    const transport = this.chooseTab(true, target.browserId || "legacy", false);
+    if (!transport) throw new Error(`bridge_missing: No fresh ${target.label || target.brand} extension transport tab is connected.`);
     return this.issue(transport.tabId, type, payload, timeoutMs);
   }
 
@@ -753,7 +975,9 @@ export class CocCocBridgeService {
         }
       } catch {}
     }
-    candidates.push("CocCoc", "Cốc Cốc");
+    if (tab?.browserLabel) candidates.push(tab.browserLabel);
+    if (tab?.browserId) candidates.push(tab.browserId, tab.browser);
+    if (!tab?.browserId || tab.browser === "coccoc") candidates.push("CocCoc", "Cốc Cốc");
     return [...new Set(candidates.filter(Boolean))];
   }
 
@@ -819,10 +1043,11 @@ export class CocCocBridgeService {
 
   private issue(tabId: number, type: BridgeCommand["type"], payload: Record<string, unknown>, timeoutMs: number): Promise<BridgeResult> {
     this.prune();
-    if (!this.tabs.has(tabId)) throw new Error("bridge_missing: Cốc Cốc tab is not connected to the DOM bridge.");
+    const owner = this.tabs.get(tabId);
+    if (!owner) throw new Error("bridge_missing: Cốc Cốc tab is not connected to the DOM bridge.");
     const id = `coc-${randomBytes(12).toString("hex")}`;
     const now = Date.now();
-    const command: BridgeCommand = { id, tabId, type, payload, createdAt: now, deliveredAt: null, expiresAt: now + Math.max(1000, timeoutMs) };
+    const command: BridgeCommand = { id, tabId, nativeTabId: owner.nativeTabId, browserId: owner.browserId, type, payload, createdAt: now, deliveredAt: null, expiresAt: now + Math.max(1000, timeoutMs) };
     this.commands.set(id, command);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -835,20 +1060,26 @@ export class CocCocBridgeService {
     });
   }
 
-  private chooseSpecificTab(tabId?: number) {
+  private chooseSpecificTab(tabId?: number, browser?: string) {
     this.prune();
     if (Number.isInteger(tabId)) {
-      const tab = this.tabs.get(Number(tabId));
+      const target = this.resolveTarget(Number(tabId), browser);
+      const tab = this.tabs.get(target.global);
       if (!tab) throw new Error(`bridge_missing: Cốc Cốc tab ${tabId} is not connected.`);
       return tab;
     }
-    const tab = this.chooseTab(true);
+    const tab = this.chooseTab(true, browser);
     if (!tab) throw new Error("bridge_missing: No Cốc Cốc tab is currently connected to the NHD DOM bridge.");
     return tab;
   }
 
-  private chooseTab(requireFresh: boolean): CocCocTabReport | null {
-    const tabs = this.listTabs();
+  private chooseTab(requireFresh: boolean, browserHint?: string, strict = true): CocCocTabReport | null {
+    let tabs: CocCocTabReport[];
+    if (browserHint) tabs = this.listTabs(browserHint);
+    else {
+      tabs = this.listTabs();
+      if (strict && this.liveBrowsers().length) tabs = this.listTabs(this.pickBrowser().browserId || "legacy");
+    }
     const now = Date.now();
     return tabs.find((item) => item.active && (!requireFresh || now - Date.parse(item.lastSeenAt) < 30_000))
       ?? tabs.find((item) => !requireFresh || now - Date.parse(item.lastSeenAt) < 30_000)

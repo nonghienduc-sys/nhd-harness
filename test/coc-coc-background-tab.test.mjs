@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { webcrypto } from 'node:crypto';
 import { CocCocBridgeService } from '../dist/coc-coc-bridge.js';
 
 const bgSource = readFileSync(new URL('../browser-extension/chat-health/background.js', import.meta.url), 'utf8');
@@ -15,8 +16,9 @@ function fixture({ send = (_id, message) => success(message), tab = makeTab() } 
   const calls = [], responses = [], alarms = new Map();
   let nextResponse = null;
   let pulseResponse = [];
+  const saved = {};
   const chrome = {
-    storage: { local: { get: async () => ({}) }, session: { get: async () => ({}), set: async () => {} } },
+    storage: { local: { get: async () => ({ ...saved }), set: async values => { Object.assign(saved, values); } }, session: { get: async () => ({}), set: async () => {} } },
     runtime: { onMessage: event(), onStartup: event(), onInstalled: event() },
     tabs: {
       onRemoved: event(), onUpdated: event(), onActivated: event(), onCreated: event(),
@@ -48,7 +50,7 @@ function fixture({ send = (_id, message) => success(message), tab = makeTab() } 
     if (path.endsWith('/sync-tabs')) calls.push(['syncTabs', body]);
     return { ok: true, json: async () => ({ ok: true }) };
   };
-  const ctx = vm.createContext({ chrome, fetch, setTimeout, clearTimeout, console, Date });
+  const ctx = vm.createContext({ chrome, fetch, setTimeout, clearTimeout, console, Date, crypto: webcrypto, navigator: { userAgent: 'Chrome/123.0' } });
   vm.runInContext(bgSource, ctx);
   const run = code => vm.runInContext(code, ctx);
   const ready = async () => { await run('syncPending'); await new Promise(resolve => setImmediate(resolve)); };
@@ -78,7 +80,11 @@ function fixture({ send = (_id, message) => success(message), tab = makeTab() } 
 test('next result is delivered via tabs.sendMessage to the inactive tab', async () => {
   const f = fixture();
   const result = await f.poll([command()]);
-  assert.deepEqual(result, { id: 'coc-test', ok: true, result: { text: 'ok' } });
+  assert.match(result.browserId, /^b-[0-9a-f]{24}$/);
+  assert.equal(result.browser, 'chrome');
+  assert.equal(result.userAgent, 'Chrome/123.0');
+  assert.equal(f.calls.find(c => c[0] === 'syncTabs')[1].browserId, result.browserId);
+  assert.deepEqual({ id: result.id, ok: result.ok, result: result.result }, { id: 'coc-test', ok: true, result: { text: 'ok' } });
   const sent = f.calls.find(c => c[0] === 'sendMessage');
   assert.equal(sent[1], 41);
   assert.equal(sent[2].type, 'NHD_COC_COC_DOM_EXEC');

@@ -461,7 +461,15 @@ app.get("/api/isolated-agent/status", (_request, response) => response.json(isol
 app.post("/api/isolated-agent/start", async (request, response) => { try { if (config.emergencyStop) return response.status(409).json({ error:"Emergency Stop is active." }); response.json(await isolatedAgent.start({ memoryMb: request.body?.memoryMb, timeoutMs: request.body?.timeoutMs })); } catch(error){ response.status(409).json({ error:error instanceof Error ? error.message : String(error) }); } });
 app.post("/api/isolated-agent/stop", async (_request, response) => { try { response.json(await isolatedAgent.stop()); } catch(error){ response.status(409).json({ error:error instanceof Error ? error.message : String(error) }); } });
 app.get("/api/coc-coc-bridge/status", (_request, response) => response.json(cocCocBridge.status()));
-app.get("/api/coc-coc-bridge/tabs", (_request, response) => response.json({ tabs: cocCocBridge.listTabs() }));
+app.get("/api/coc-coc-bridge/tabs", (request, response) => {
+  try { response.json({ tabs: cocCocBridge.listTabs(request.query.browser ? String(request.query.browser) : undefined) }); }
+  catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : String(error) }); }
+});
+app.get("/api/coc-coc-bridge/browsers", (_request, response) => response.json({ browsers: cocCocBridge.listBrowsers(), defaultBrowser: cocCocBridge.status().defaultBrowser }));
+app.post("/api/coc-coc-bridge/default-browser", (request, response) => {
+  try { response.json(cocCocBridge.setDefaultBrowser(request.body?.browser ? String(request.body.browser) : null)); }
+  catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : String(error) }); }
+});
 app.post("/api/coc-coc-bridge/pulse", (request, response) => {
   try { response.json(cocCocBridge.pulse((request.body ?? {}) as Record<string, unknown>)); }
   catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : String(error) }); }
@@ -491,11 +499,11 @@ app.post("/api/coc-coc-bridge/result", (request, response) => {
   catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : String(error) }); }
 });
 app.post("/api/coc-coc-bridge/tab-closed", (request, response) => {
-  try { response.json(cocCocBridge.closeTab(request.body?.tabId)); }
+  try { response.json(cocCocBridge.closeNativeTab(request.body?.tabId, (request.body ?? {}) as Record<string, unknown>)); }
   catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : String(error) }); }
 });
 app.post("/api/chat-health/sensor-smoke/open", async (request, response) => {
-  try { response.json(await cocCocBridge.openChatHealthSmoke(String(request.body?.url ?? "https://chatgpt.com/"))); }
+  try { response.json(await cocCocBridge.openChatHealthSmoke(String(request.body?.url ?? "https://chatgpt.com/"), request.body?.browser ? String(request.body.browser) : undefined)); }
   catch(error){ response.status(400).json({error:error instanceof Error ? error.message : String(error)}); }
 });
 app.post("/api/chat-health/sensor-smoke/close", async (request, response) => {

@@ -7,8 +7,41 @@ async function endpoint() {
 }
 
 function buildTabKey(tabId, conversationId) { return `${Number.isInteger(tabId) ? tabId : 'unknown'}:${conversationId || 'unknown'}`; }
-async function jsonFetch(path, init = {}) {
+function detectBrand() {
+  const ua = navigator.userAgent || '';
+  if (/coc_coc_browser|coccoc/i.test(ua)) return 'coccoc';
+  if (/Edg\//.test(ua)) return 'edge';
+  if (/OPR\//.test(ua)) return 'opera';
+  if (/Vivaldi/i.test(ua)) return 'vivaldi';
+  if (typeof navigator.brave !== 'undefined') return 'brave';
+  if (/Firefox\//.test(ua)) return 'firefox';
+  if (/Chrome\//.test(ua)) return 'chrome';
+  return 'unknown';
+}
+let browserIdPromise = null;
+async function browserIdentity() {
+  // Sync, poll, and pulse can start at once; persist exactly one identity.
+  if (!browserIdPromise) browserIdPromise = (async () => {
+    const stored = await chrome.storage.local.get(['browserId']);
+    let browserId = String(stored.browserId || '');
+    if (!/^[A-Za-z0-9_-]{8,80}$/.test(browserId)) {
+      browserId = 'b-' + crypto.randomUUID().replace(/-/g, '').slice(0, 24);
+      await chrome.storage.local.set({ browserId });
+    }
+    return browserId;
+  })().catch(error => { browserIdPromise = null; throw error; });
+  const browserId = await browserIdPromise;
+  const stored = await chrome.storage.local.get(['browserLabel']);
+  return { browserId, browser: detectBrand(), browserLabel: String(stored.browserLabel || '').slice(0, 60), userAgent: (navigator.userAgent || '').slice(0, 300) };
+}
+async function withIdentity(path, init) {
+  if (!path.startsWith('/api/coc-coc-bridge/') || typeof init.body !== 'string') return init;
+  // Never silently impersonate the legacy bridge if storage/identity fails.
+  return { ...init, body: JSON.stringify({ ...JSON.parse(init.body), ...(await browserIdentity()) }) };
+}
+async function jsonFetch(path, rawInit = {}) {
   const base = await endpoint();
+  const init = await withIdentity(path, rawInit);
   const response = await fetch(`${base}${path}`, { ...init, headers: { 'content-type': 'application/json', ...(init.headers || {}) } });
   if (!response.ok) throw new Error(`NHD MCP returned HTTP ${response.status}`);
   return response.json();
