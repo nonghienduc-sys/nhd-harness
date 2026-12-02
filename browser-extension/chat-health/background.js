@@ -7,7 +7,34 @@ async function endpoint() {
 }
 
 function buildTabKey(tabId, conversationId) { return `${Number.isInteger(tabId) ? tabId : 'unknown'}:${conversationId || 'unknown'}`; }
-function detectBrand() {
+async function detectBrand() {
+  const hints = navigator.userAgentData;
+  const normalize = brand => String(brand || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const names = entries => Array.isArray(entries) ? entries.map(item => normalize(item?.brand)) : [];
+  const vendor = brands => {
+    if (brands.some(name => name.includes('coccoc'))) return 'coccoc';
+    if (brands.some(name => name.includes('microsoftedge'))) return 'edge';
+    if (brands.some(name => name.includes('opera'))) return 'opera';
+    if (brands.some(name => name.includes('vivaldi'))) return 'vivaldi';
+    if (brands.some(name => name.includes('brave'))) return 'brave';
+    if (brands.some(name => name === 'firefox')) return 'firefox';
+    return null;
+  };
+  let brands = names(hints?.brands);
+  const lowVendor = vendor(brands);
+  if (lowVendor) return lowVendor;
+  // The abbreviated list can omit the real vendor. Never mistake Chromium for Chrome.
+  if (typeof hints?.getHighEntropyValues === 'function') {
+    try {
+      const full = await hints.getHighEntropyValues(['fullVersionList']);
+      brands = [...brands, ...names(full?.fullVersionList)];
+    } catch {} // Older browsers or restricted Client Hints: use the available list.
+  }
+  const fullVendor = vendor(brands);
+  if (fullVendor) return fullVendor;
+  if (brands.includes('googlechrome')) return 'chrome';
+  if (brands.includes('chromium')) return 'chromium';
+  // Legacy UA fallback when Client Hints do not provide a recognizable brand.
   const ua = navigator.userAgent || '';
   if (/coc_coc_browser|coccoc/i.test(ua)) return 'coccoc';
   if (/Edg\//.test(ua)) return 'edge';
@@ -15,10 +42,12 @@ function detectBrand() {
   if (/Vivaldi/i.test(ua)) return 'vivaldi';
   if (typeof navigator.brave !== 'undefined') return 'brave';
   if (/Firefox\//.test(ua)) return 'firefox';
-  if (/Chrome\//.test(ua)) return 'chrome';
+  if (/Chromium\//.test(ua)) return 'chromium';
+  if (!brands.length && /Chrome\//.test(ua)) return 'chrome';
   return 'unknown';
 }
 let browserIdPromise = null;
+let browserBrandPromise = null;
 async function browserIdentity() {
   // Sync, poll, and pulse can start at once; persist exactly one identity.
   if (!browserIdPromise) browserIdPromise = (async () => {
@@ -32,7 +61,9 @@ async function browserIdentity() {
   })().catch(error => { browserIdPromise = null; throw error; });
   const browserId = await browserIdPromise;
   const stored = await chrome.storage.local.get(['browserLabel']);
-  return { browserId, browser: detectBrand(), browserLabel: String(stored.browserLabel || '').slice(0, 60), userAgent: (navigator.userAgent || '').slice(0, 300) };
+  // Brand is stable for the worker lifetime; the editable label is read afresh on every request.
+  if (!browserBrandPromise) browserBrandPromise = detectBrand().catch(error => { browserBrandPromise = null; throw error; });
+  return { browserId, browser: await browserBrandPromise, browserLabel: String(stored.browserLabel || '').slice(0, 60), userAgent: (navigator.userAgent || '').slice(0, 300) };
 }
 async function withIdentity(path, init) {
   if (!path.startsWith('/api/coc-coc-bridge/') || typeof init.body !== 'string') return init;

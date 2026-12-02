@@ -1,4 +1,5 @@
 const endpoint = document.getElementById('endpoint');
+const browserLabel = document.getElementById('browserLabel');
 const status = document.getElementById('status');
 const benchmarkStatus = document.getElementById('benchmarkStatus');
 const benchmarkEnabled = document.getElementById('benchmarkEnabled');
@@ -81,8 +82,15 @@ function exportRows(rows,format) {
   setTimeout(()=>URL.revokeObjectURL(url),1000);
   benchmarkStatus.textContent='Đã tạo file '+format.toUpperCase()+' ('+rows.length+' mẫu).';
 }
-chrome.storage.local.get(['endpoint']).then(data=>{
+chrome.storage.local.get(['endpoint','browserLabel']).then(data=>{
   if(data.endpoint) endpoint.value=data.endpoint;
+  browserLabel.value=String(data.browserLabel||'').slice(0,60);
+});
+document.getElementById('saveBrowserLabel').addEventListener('click',async()=>{
+  const value=browserLabel.value.trim().slice(0,60);
+  await chrome.storage.local.set({browserLabel:value});
+  browserLabel.value=value;
+  status.textContent='Đã lưu nhãn trình duyệt.';
 });
 document.getElementById('save').addEventListener('click',async()=>{
   const value=endpoint.value.trim().replace(/\/$/,'');

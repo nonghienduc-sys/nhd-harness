@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.24.58",
+  "version": "0.24.59",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",

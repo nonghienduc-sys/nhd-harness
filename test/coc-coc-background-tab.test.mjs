@@ -12,11 +12,11 @@ const makeTab = () => ({ id: 41, windowId: 1, url: 'https://example.test/hidden'
 const command = (id = 'coc-test') => ({ id, tabId: 41, type: 'snapshot', payload: { maxChars: 1000 } });
 const success = message => ({ id: message.command.id, ok: true, result: { text: 'ok' } });
 
-function fixture({ send = (_id, message) => success(message), tab = makeTab() } = {}) {
+function fixture({ send = (_id, message) => success(message), tab = makeTab(), navigator = { userAgent: 'Chrome/123.0' }, storage = {} } = {}) {
   const calls = [], responses = [], alarms = new Map();
   let nextResponse = null;
   let pulseResponse = [];
-  const saved = {};
+  const saved = { ...storage };
   const chrome = {
     storage: { local: { get: async () => ({ ...saved }), set: async values => { Object.assign(saved, values); } }, session: { get: async () => ({}), set: async () => {} } },
     runtime: { onMessage: event(), onStartup: event(), onInstalled: event() },
@@ -50,7 +50,7 @@ function fixture({ send = (_id, message) => success(message), tab = makeTab() } 
     if (path.endsWith('/sync-tabs')) calls.push(['syncTabs', body]);
     return { ok: true, json: async () => ({ ok: true }) };
   };
-  const ctx = vm.createContext({ chrome, fetch, setTimeout, clearTimeout, console, Date, crypto: webcrypto, navigator: { userAgent: 'Chrome/123.0' } });
+  const ctx = vm.createContext({ chrome, fetch, setTimeout, clearTimeout, console, Date, crypto: webcrypto, navigator });
   vm.runInContext(bgSource, ctx);
   const run = code => vm.runInContext(code, ctx);
   const ready = async () => { await run('syncPending'); await new Promise(resolve => setImmediate(resolve)); };
@@ -90,6 +90,51 @@ test('next result is delivered via tabs.sendMessage to the inactive tab', async 
   assert.equal(sent[2].type, 'NHD_COC_COC_DOM_EXEC');
   assert.equal(sent[2].command.id, 'coc-test');
   assert.ok(f.calls.some(c => c[0] === 'syncTabs' && c[1].tabs[0].active === false));
+});
+
+test('Client Hints identify Cốc Cốc even with a Chrome-only UA; persisted label stays editable', async () => {
+  const f = fixture({
+    navigator: { userAgent: 'Mozilla/5.0 Chrome/156.0 Safari/537.36', userAgentData: {
+      brands: [{ brand: 'Chromium' }, { brand: 'Not A;Brand' }],
+      async getHighEntropyValues(keys) {
+        assert.equal(keys.join(','), 'fullVersionList');
+        return { fullVersionList: [{ brand: 'Chromium' }, { brand: 'Google Chrome' }, { brand: 'Cốc Cốc' }] };
+      },
+    } },
+    storage: { browserId: 'existing-browser-id', browserLabel: 'Cốc Cốc công việc' },
+  });
+  const result = await f.poll([command()]);
+  assert.equal(result.browser, 'coccoc');
+  assert.equal(result.browserId, 'existing-browser-id');
+  assert.equal(result.browserLabel, 'Cốc Cốc công việc');
+  await f.chrome.storage.local.set({ browserLabel: 'X'.repeat(65) });
+  const edited = await f.run('browserIdentity()');
+  assert.equal(edited.browser, 'coccoc');
+  assert.equal(edited.browserLabel, 'X'.repeat(60));
+  await f.chrome.storage.local.set({ browserLabel: '' });
+  assert.equal((await f.run('browserIdentity()')).browserLabel, '');
+});
+
+test('Client Hints brand priority, Chromium-only, rejected high entropy and legacy UA fallback', async () => {
+  const cases = [
+    ...['Cốc Cốc', 'Coc Coc', 'CocCoc Browser'].map(brand => [brand, 'coccoc']),
+    ['Microsoft Edge', 'edge'], ['Opera', 'opera'], ['Vivaldi', 'vivaldi'], ['Brave', 'brave'],
+    ['Google Chrome', 'chrome'], ['Chromium', 'chromium'],
+  ];
+  for (const [brand, expected] of cases) {
+    const f = fixture({ navigator: { userAgent: 'Chrome/158.0', userAgentData: {
+      brands: [{ brand: 'Chromium' }, { brand: 'Not/A)Brand' }, { brand }],
+      async getHighEntropyValues() { throw new Error('Client Hints unavailable'); },
+    } } });
+    assert.equal((await f.run('browserIdentity()')).browser, expected, brand);
+    await f.ready();
+  }
+  const legacy = fixture({ navigator: { userAgent: 'Chrome/155.0 Coc_Coc_Browser/155.0' } });
+  assert.equal((await legacy.run('browserIdentity()')).browser, 'coccoc');
+  await legacy.ready();
+  const unknown = fixture({ navigator: { userAgent: 'Chrome/158.0', userAgentData: { brands: [{ brand: 'Other Vendor' }] } } });
+  assert.equal((await unknown.run('browserIdentity()')).browser, 'unknown');
+  await unknown.ready();
 });
 
 test('missing receiver is re-injected once and sendMessage retries once', async () => {

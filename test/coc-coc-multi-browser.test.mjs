@@ -141,11 +141,31 @@ test('tabAction list returns both inventories with annotated IDs and sends nativ
   assert.equal((await explicit).tabs.length, 1);
 });
 
+test('reported brand is authoritative over the UA; manual labels match case-insensitively', () => {
+  const bridge = make();
+  const first = { ...chrome, browserId: 'browser-profile-1', browser: 'chromium', browserLabel: 'Cốc Cốc Công Việc', userAgent: 'Chrome/156.0' };
+  const second = { ...chrome, browserId: 'browser-profile-2', browserLabel: 'Chrome Cá Nhân', userAgent: 'Chrome/158.0' };
+  sync(bridge, first);
+  sync(bridge, second);
+  assert.equal(bridge.listBrowsers().find(b => b.browserId === first.browserId).browser, 'chromium');
+  assert.equal(bridge.findBrowser('cỐC CỐC cÔNG vIỆC').browserId, first.browserId);
+  assert.equal(bridge.findBrowser('CHROME CÁ NHÂN').browserId, second.browserId);
+  assert.equal(bridge.findBrowser('chrome').browserId, second.browserId);
+  assert.equal(bridge.findBrowser('chromium').browserId, first.browserId);
+  sync(bridge, { ...first, browserLabel: 'Hồ sơ mới' });
+  assert.equal(bridge.findBrowser('HỒ SƠ MỚI').browserId, first.browserId);
+  assert.throws(() => bridge.findBrowser('Cốc Cốc Công Việc'), /browser_not_connected/);
+});
+
 test('same-brand browser profiles need an exact browserId; invalid identities never impersonate legacy', async () => {
   const bridge = make();
   sync(bridge, chrome);
-  sync(bridge, { ...chrome, browserId: 'browser-chrome-2' });
+  sync(bridge, { ...chrome, browserId: 'browser-chrome-2', browserLabel: 'Chrome Công Việc' });
   assert.throws(() => bridge.listTabs('chrome'), /browser_ambiguous/);
+  assert.throws(() => bridge.listTabs('GOOGLE CHROME'), /browser_ambiguous/);
+  assert.equal(bridge.findBrowser('CHROME CÔNG VIỆC').browserId, 'browser-chrome-2');
+  sync(bridge, { ...chrome, browserId: 'browser-chrome-2', browserLabel: 'Chrome' });
+  assert.throws(() => bridge.listTabs('CHROME'), /browser_ambiguous/);
   assert.equal(bridge.listTabs(chrome.browserId).length, 1);
   assert.throws(() => sync(bridge, { browserId: 'bad' }), /Invalid browserId/);
   assert.equal(bridge.listBrowsers().length, 2);
