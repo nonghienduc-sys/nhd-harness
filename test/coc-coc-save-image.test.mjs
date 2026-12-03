@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, symlinkSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, webcrypto, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -139,11 +139,12 @@ test('missing task authorization and wrong global id are refused before director
 
 test('selector_id is bound to a fresh inspected img in the exact tab; no retries on ambiguous result',async()=>fixture(async({dest,allowed})=>{
   const fake=bridge();
+  fake.service.tabs.set(123,{...fake.service.tabs.get(tabId),tabId:123,nativeTabId:123});
   fake.service.selectors.set('other',{tabId:123,expiresAt:Date.now()+60000,meta:{tag:'img'}});
   fake.service.selectors.set('button',{tabId,expiresAt:Date.now()+60000,meta:{tag:'button'}});
   fake.service.selectors.set('image',{tabId,expiresAt:Date.now()+60000,meta:{tag:'img',name:'scene',text:''}});
-  for(const id of ['other','button','missing']){
-    assert.deepEqual(await fake.service.saveImage(tabId,dest,id),{ok:false,error:'image_not_found'});
+  for(const [id,reason] of [['other','target_missing'],['button','not_img'],['missing','selector_expired']]){
+    assert.deepEqual(await fake.service.saveImage(tabId,dest,id),{ok:false,error:'image_not_found',reason});
   }
   assert.equal(fake.calls.length,0);
   let attempts=0;
@@ -196,12 +197,182 @@ test('MAIN-world fixed image selection chooses the largest visible image, preser
   assert.equal(r.ok,true);assert.equal(r.candidates,2);assert.equal(r.method,'fetch');assert.equal(r.base64,png.toString('base64'));
   assert.deepEqual(fetched,['blob:large']);assert.equal(canvasReads,0);
   r=await run({expectedUrl:url,selector:'.multiple'});assert.equal(r.error,'image_not_found');assert.equal(fetched.length,1);
-  r=await run({expectedUrl:url,target:{index:0,src:'blob:small',alt:'New Image',ariaLabel:null}});
-  assert.equal(r.ok,true);assert.equal(fetched.at(-1),'blob:small');
   mode='canvas';r=await run({expectedUrl:url,selector:'#large'});assert.equal(r.method,'canvas');assert.equal(canvasReads,1);
   mode='tainted';r=await run({expectedUrl:url,selector:'#large'});assert.equal(r.error,'image_read_failed');assert.equal(canvasReads,2);
   r=await run({expectedUrl:'https://different.test'});assert.equal(r.error,'image_read_failed');
 });
+
+
+// Run the real content-script IIFE/listener and serialized background/MAIN
+// functions in separate vm contexts sharing DOM nodes. No browser dependencies.
+const targetAttr='data-nhd-save-image-target';
+function selectorWorlds({shadow=false,reverse=false,sameSrc=false}={}) {
+  const bg=readFileSync(new URL('../browser-extension/chat-health/background.js',import.meta.url),'utf8');
+  const dom=readFileSync(new URL('../browser-extension/chat-health/dom-bridge.js',import.meta.url),'utf8');
+  const pageCode=bg.slice(bg.indexOf('async function saveImagePageOperation('),bg.indexOf('async function executeSaveImage('));
+  const workerCode=bg.slice(bg.indexOf('async function executeSaveImage('),bg.indexOf('// Real keyboard input is bounded'));
+  const fetched=[],markersAtFetch=[],timers=new Map(),commands=[];
+  let clock=Date.now(),timerId=0,listener,releaseCount=0,injectCount=0,afterPrepare,injectError=false;
+  class Clock extends Date { static now(){return clock;} }
+  const crypto={getRandomValues:array=>webcrypto.getRandomValues(array),randomUUID};
+  const style=()=>({display:'block',visibility:'visible',opacity:'1'});
+  const location={href:url,hostname:'example.test',port:''};
+  const win={getComputedStyle:style,innerWidth:500,innerHeight:500,addEventListener(){},fetch:async src=>{
+    fetched.push(src);markersAtFetch.push([first.hasAttribute(targetAttr),second.hasAttribute(targetAttr)]);
+    return new Response(png,{headers:{'content-type':'image/png'}});
+  }};
+  const box={left:0,right:300,top:0,bottom:300,x:0,y:0,width:300,height:300};
+  function node(tag,attrs={}) {
+    const attributes=new Map(Object.entries(attrs));
+    return {tagName:tag,isConnected:true,innerText:'',textContent:'',getBoundingClientRect:()=>box,
+      getAttribute:k=>attributes.get(k)??null,hasAttribute:k=>attributes.has(k),
+      setAttribute:(k,v)=>attributes.set(k,String(v)),removeAttribute:k=>attributes.delete(k)};
+  }
+  const first=Object.assign(node('IMG',{alt:'Generated image 1'}),{currentSrc:'blob:background',naturalWidth:50,naturalHeight:50});
+  const second=Object.assign(node('IMG',{alt:'Generated image 1'}),{currentSrc:sameSrc?'blob:background':'blob:chosen',naturalWidth:300,naturalHeight:300});
+  const host=node('DIV');
+  function query(nodes,selector) {
+    if(selector==='*')return [...nodes];
+    if(selector==='img'||selector.includes(',img'))return nodes.filter(n=>n.tagName==='IMG');
+    return [];
+  }
+  host.shadowRoot={querySelectorAll:s=>query([second],s)};
+  const mainNodes=shadow?[first,host]:reverse?[second,first]:[first,second];
+  const contentNodes=shadow?[first,host]:[first,second];
+  const root=(nodes)=>({querySelectorAll:s=>query(nodes,s),documentElement:{dataset:{},scrollHeight:500},title:'Gallery',
+    readyState:'complete',visibilityState:'visible',hasFocus:()=>true,addEventListener(){},defaultView:win});
+  const mainDocument=root(mainNodes),contentDocument=root(contentNodes);
+  first.ownerDocument=second.ownerDocument=mainDocument;
+  const ct=vm.createContext({document:contentDocument,location,window:win,getComputedStyle:style,innerWidth:500,innerHeight:500,scrollX:0,scrollY:0,crypto,Date:Clock,
+    setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId;},clearTimeout:id=>timers.delete(id),setInterval(){},
+    chrome:{runtime:{id:'extension',onMessage:{addListener(fn){listener=fn;}}}}});
+  vm.runInContext(dom,ct);
+  function send(command) {
+    commands.push(command);
+    return new Promise(resolve=>{
+      assert.equal(listener({type:'NHD_COC_COC_DOM_EXEC',command},{id:'extension'},resolve),true);
+    });
+  }
+  class FileReader {
+    readAsDataURL(blob){blob.arrayBuffer().then(bytes=>{this.result='data:'+blob.type+';base64,'+Buffer.from(bytes).toString('base64');this.onload();});}
+  }
+  const page=vm.runInNewContext(pageCode+'\nsaveImagePageOperation',{document:mainDocument,window:win,location,Blob,FileReader,Date:Clock});
+  const worker=vm.runInNewContext(pageCode+'\n'+workerCode+'\nexecuteSaveImage',{
+    crypto,Date:Clock,protectTab:async()=>async()=>{releaseCount++;},
+    chrome:{tabs:{get:async()=>({url,discarded:false}),sendMessage:async(id,m,options)=>{
+      assert.equal(id,42);assert.equal(options.frameId,0);
+      const response=await send(m.command);
+      if(m.command.type==='image_target'&&afterPrepare)afterPrepare(response);
+      return response;
+    }},scripting:{executeScript:async({world,func,args,target})=>{
+      assert.equal(world,'MAIN');assert.equal(func.name,'saveImagePageOperation');assert.equal(target.tabId,42);
+      injectCount++;if(injectError)throw Error('injection lost');
+      return [{result:await page(args[0])}];
+    }}}
+  });
+  let seq=0;
+  const id=()=>String(++seq);
+  const inspect=async()=>{const r=await send({id:id(),type:'inspect',payload:{query:'Generated image 1',limit:20}});assert.equal(r.ok,true);return r.result.controls;};
+  const save=async(selectorId,commandId=id())=>worker({id:commandId,expiresAt:clock+90000,payload:{selectorId,expectedUrl:url}},42);
+  return {first,second,mainNodes,contentNodes,location,fetched,markersAtFetch,commands,timers,inspect,save,send,page,
+    advance:ms=>{clock+=ms;},failInjection:()=>{injectError=true;},onPrepared:fn=>{afterPrepare=fn;},
+    get releaseCount(){return releaseCount;},get injectCount(){return injectCount;}};
+}
+
+test('selector_id selects the exact inspected img among overlapping duplicate alt text',async()=>{
+  const w=selectorWorlds(), controls=await w.inspect();
+  assert.equal(controls.length,2);
+  const r=await w.save(controls[1].selectorId);
+  assert.equal(r.ok,true);assert.equal(r.candidates,1);assert.equal(r.naturalWidth,300);
+  assert.deepEqual(w.fetched,['blob:chosen']);assert.equal(w.first.hasAttribute(targetAttr),false);assert.equal(w.second.hasAttribute(targetAttr),false);
+});
+
+test('selector_id finds the exact img in an open shadow root',async()=>{
+  const w=selectorWorlds({shadow:true}),controls=await w.inspect();
+  assert.equal(controls.length,2);
+  const r=await w.save(controls[1].selectorId);
+  assert.equal(r.ok,true);assert.deepEqual(w.fetched,['blob:chosen']);assert.equal(w.second.hasAttribute(targetAttr),false);
+});
+
+test('selector_id succeeds with different sources in different cross-world order (old index mismatch)',async()=>{
+  const w=selectorWorlds({reverse:true}),controls=await w.inspect();
+  const r=await w.save(controls[1].selectorId);
+  assert.equal(r.ok,true);assert.deepEqual(w.fetched,['blob:chosen']);
+});
+
+test('selector_id is independent of cross-world order and a reorder after marking even with identical src and alt',async()=>{
+  const w=selectorWorlds({reverse:true,sameSrc:true}),controls=await w.inspect();
+  w.onPrepared(()=>{w.mainNodes.reverse();w.mainNodes.unshift({...w.first,currentSrc:'blob:new'});});
+  const r=await w.save(controls[1].selectorId);
+  assert.equal(r.ok,true);assert.equal(r.naturalWidth,300);assert.equal(r.candidates,1);assert.equal(w.second.hasAttribute(targetAttr),false);
+});
+
+test('selector_id reports expiry and never reads an expired selection',async()=>{
+  const w=selectorWorlds(),controls=await w.inspect();
+  w.advance(300001);
+  const r=await w.save(controls[1].selectorId);
+  assert.equal(r.ok,false);assert.equal(r.error,'image_not_found');assert.equal(r.reason,'selector_expired');
+  assert.equal(w.injectCount,0);assert.equal(w.releaseCount,1);assert.equal(w.fetched.length,0);
+});
+
+test('selector_id nonce is consumed before read; repeating the same target or command does not replay',async()=>{
+  const w=selectorWorlds(),controls=await w.inspect();
+  let target;
+  w.onPrepared(response=>{if(!target){target=response.result;assert.equal(w.second.getAttribute(targetAttr),target.nonce);}});
+  const r=await w.save(controls[1].selectorId,'one-shot');
+  assert.equal(r.ok,true);assert.equal(w.second.hasAttribute(targetAttr),false);
+  assert.deepEqual(w.markersAtFetch,[[false,false]]);
+  const replay=await w.page({expectedUrl:url,target});
+  assert.equal(replay.reason,'target_missing');
+  const repeat=await w.save(controls[1].selectorId,'one-shot');
+  assert.equal(repeat.error,'image_not_found');assert.equal(repeat.reason,'target_missing');
+  assert.deepEqual(w.fetched,['blob:chosen']);assert.equal(w.injectCount,1);
+});
+
+test('selector_id cleans up nonce on identity change, duplicate marker, navigation, or injection failure',async()=>{
+  for(const mode of ['src_changed','identity_changed','not_loaded','multiple_matches','navigation','injection']){
+    const w=selectorWorlds(),controls=await w.inspect();
+    w.onPrepared(response=>{
+      const nonce=response.result.nonce;
+      if(mode==='src_changed')w.second.currentSrc='blob:changed';
+      if(mode==='identity_changed')w.second.setAttribute('alt','Other image');
+      if(mode==='not_loaded')w.second.naturalWidth=0;
+      if(mode==='multiple_matches')w.first.setAttribute(targetAttr,nonce);
+      if(mode==='navigation')w.location.href='https://example.test/other';
+    });
+    if(mode==='injection')w.failInjection();
+    const r=await w.save(controls[1].selectorId);
+    assert.equal(r.ok,false);assert.equal(r.error,['navigation','injection'].includes(mode)?'image_read_failed':'image_not_found');
+    if(!['navigation','injection'].includes(mode))assert.equal(r.reason,mode);
+    assert.equal(w.first.hasAttribute(targetAttr),false);assert.equal(w.second.hasAttribute(targetAttr),false);
+    assert.equal(w.releaseCount,1);assert.equal(w.fetched.length,0);
+  }
+});
+
+test('selector_id rejects src changes before marking and falls back to timer cleanup on lost response',async()=>{
+  const w=selectorWorlds(),controls=await w.inspect();
+  w.second.currentSrc='blob:changed';
+  let r=await w.save(controls[1].selectorId);
+  assert.equal(r.reason,'src_changed');assert.equal(w.injectCount,0);
+  const refreshed=await w.inspect();
+  r=await w.send({id:'lost',type:'image_target',payload:{selectorId:refreshed[1].selectorId,expectedUrl:url,nonce:'a'.repeat(32),expiresAt:Date.now()+30000}});
+  assert.equal(r.ok,true);assert.equal(w.second.hasAttribute(targetAttr),true);
+  for(const timer of [...w.timers.values()])if(timer.ms>150)timer.fn();
+  assert.equal(w.second.hasAttribute(targetAttr),false);
+});
+
+test('server forwards only allowlisted image_not_found reason strings, never image data or arbitrary details',async()=>fixture(async({dest,allowed})=>{
+  for(const reason of ['selector_expired','identity_changed','not_img','src_changed','target_missing','not_loaded','multiple_matches','blob:private','x'.repeat(41),null,123]){
+    const fake=bridge({ok:false,error:'image_not_found',reason,base64:'must-not-leak'});
+    fake.service.selectors.set('image',{tabId,expiresAt:Date.now()+60000,meta:{tag:'img',name:'scene',text:''}});
+    const r=await fake.service.saveImage(tabId,dest,'image');
+    const allowedReasons=['selector_expired','identity_changed','not_img','src_changed','target_missing','not_loaded','multiple_matches'];
+    assert.deepEqual(r,{ok:false,error:'image_not_found',...(allowedReasons.includes(reason)?{reason}:{})});
+    assert.equal(fake.calls.length,1);assert.deepEqual(readdirSync(allowed),[]);
+  }
+  const fake=bridge({ok:false,error:'image_read_failed',reason:'src_changed'});
+  assert.deepEqual(await fake.service.saveImage(tabId,dest),{ok:false,error:'image_read_failed'});
+}));
 
 test('extension and server use a dedicated bounded route, MAIN world and no download UI',()=>{
   const bg=readFileSync(new URL('../browser-extension/chat-health/background.js',import.meta.url),'utf8');

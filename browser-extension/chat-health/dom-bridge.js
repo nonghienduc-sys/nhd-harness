@@ -1,7 +1,7 @@
 (() => {
   // Retain the legacy pulse protocol version; the script revision is separate.
   const BRIDGE_VERSION = '0.4.1';
-  const SCRIPT_VERSION = '0.4.9';
+  const SCRIPT_VERSION = '0.4.10';
   if ((location.hostname === '127.0.0.1' || location.hostname === 'localhost') && location.port === '39100') return;
   const root = document.documentElement;
   if (!root || globalThis.__nhdCocCocDomBridgeVersion === SCRIPT_VERSION) return;
@@ -41,13 +41,41 @@
     return { page:pageInfo(),controls:matches,total:query?matches.length:nodes.length,truncated:query?false:nodes.length>matches.length };
   }
   function resolveSelector(selectorId) { pruneSelectors(); const cached=selectors.get(String(selectorId||'')); if(!cached?.element?.isConnected)throw new Error('Cốc Cốc selector expired; inspect the tab again.'); const current=controlMeta(cached.element,String(selectorId)); if(current.tag!==cached.identity.tag||current.type!==cached.identity.type||(cached.identity.href&&current.href!==cached.identity.href)||(cached.identity.name&&current.name!==cached.identity.name)){selectors.delete(String(selectorId));throw new Error('Cốc Cốc selector identity changed; inspect the tab again.');} return cached.element; }
+  // A marker on the exact inspected DOM node bridges isolated and MAIN worlds.
+  // Never identify it by index in two independently enumerated DOM snapshots.
+  const IMAGE_TARGET_ATTR = 'data-nhd-save-image-target';
+  const markedImages = new Map();
+  function cleanupImageTarget(payload={}) {
+    const nonce=payload.nonce, marked=markedImages.get(nonce);
+    if (marked) {
+      clearTimeout(marked.timer);
+      markedImages.delete(nonce);
+      if (marked.element.getAttribute(IMAGE_TARGET_ATTR)===nonce) marked.element.removeAttribute(IMAGE_TARGET_ATTR);
+    }
+    return {ok:true};
+  }
   function imageTarget(payload={}) {
-    if (location.href !== payload.expectedUrl) return {ok:false,error:'image_not_found'};
-    const el=resolveSelector(String(payload.selectorId||''));
-    if (String(el.tagName||'').toLowerCase()!=='img') return {ok:false,error:'image_not_found'};
-    const cached=selectors.get(String(payload.selectorId||'')); if(cached?.identity.imageSrc!==String(el.currentSrc||el.src||'')) return {ok:false,error:'image_not_found'}; const index=deepQueryAll('img').indexOf(el);
-    if(index<0) return {ok:false,error:'image_not_found'};
-    return {ok:true,index,src:String(el.currentSrc||el.src||''),alt:el.getAttribute('alt'),ariaLabel:el.getAttribute('aria-label')};
+    const fail=reason=>({ok:false,error:'image_not_found',reason});
+    if (location.href!==payload.expectedUrl) return fail('target_missing');
+    const selectorId=String(payload.selectorId||''), cached=selectors.get(selectorId);
+    if (!cached || cached.expiresAt<=Date.now()) { selectors.delete(selectorId); return fail('selector_expired'); }
+    if (!cached.element?.isConnected) { selectors.delete(selectorId); return fail('target_missing'); }
+    let el;
+    try { el=resolveSelector(selectorId); } catch { return fail('identity_changed'); }
+    if (String(el.tagName||'').toLowerCase()!=='img') return fail('not_img');
+    const src=String(el.currentSrc||el.src||'');
+    if (cached.identity.imageSrc!==src) return fail('src_changed');
+    if (!(el.naturalWidth>0 && el.naturalHeight>0 && src)) return fail('not_loaded');
+    const nonce=payload.nonce;
+    if (typeof nonce!=='string'||!/^[a-f0-9]{32}$/.test(nonce)||markedImages.has(nonce)||el.hasAttribute(IMAGE_TARGET_ATTR)) return fail('target_missing');
+    const ttl=Math.min(90000,Number(payload.expiresAt)-Date.now());
+    if (!(ttl>0)) return fail('selector_expired');
+    // Keep the element reference for cleanup even if it is detached or the
+    // MAIN injection fails; the bounded timer covers lost messages/navigation.
+    el.setAttribute(IMAGE_TARGET_ATTR,nonce);
+    const timer=setTimeout(()=>cleanupImageTarget({nonce}),ttl);
+    markedImages.set(nonce,{element:el,timer});
+    return {ok:true,nonce,src,alt:String(el.getAttribute('alt')??''),ariaLabel:String(el.getAttribute('aria-label')??'')};
   }
   function click(payload={}) { const selectorId=String(payload.selectorId||''),el=resolveSelector(selectorId); el.scrollIntoView?.({block:'center',inline:'center'}); el.click(); selectors.clear(); return {ok:true,page:pageInfo(),selectorId}; }
   function editableText(el) { return String(el?.innerText ?? el?.textContent ?? '').replace(/\r\n/g,'\n').trim(); }
@@ -322,7 +350,7 @@
   function pressAction(payload={}) { const key=String(payload.key||'').toUpperCase(),selectorId=String(payload.selectorId||''),el=selectorId?resolveSelector(selectorId):document.activeElement; const map={ESCAPE:'Escape',ENTER:'Enter',TAB:'Tab',SHIFT_TAB:'Tab',ARROW_UP:'ArrowUp',ARROW_DOWN:'ArrowDown',ARROW_LEFT:'ArrowLeft',ARROW_RIGHT:'ArrowRight',PAGE_UP:'PageUp',PAGE_DOWN:'PageDown',HOME:'Home',END:'End',SPACE:' '}; const domKey=map[key];if(!domKey)throw new Error(`Unsupported key ${key}`); if(key==='TAB'||key==='SHIFT_TAB'){focusTraversal(key==='SHIFT_TAB');return{ok:true,key,focusedTag:String(document.activeElement?.tagName||'').toLowerCase()};} if(key==='PAGE_DOWN'){window.scrollBy(0,Math.max(200,innerHeight*.8));return{ok:true,key,page:pageInfo()};} if(key==='PAGE_UP'){window.scrollBy(0,-Math.max(200,innerHeight*.8));return{ok:true,key,page:pageInfo()};} if(key==='HOME'&&!selectorId){window.scrollTo(0,0);return{ok:true,key,page:pageInfo()};} if(key==='END'&&!selectorId){window.scrollTo(0,document.documentElement.scrollHeight);return{ok:true,key,page:pageInfo()};} if(!el)throw new Error('No focused/selected element for key action.'); el.focus?.(); const tag=String(el.tagName||'').toLowerCase(),type=String(el.type||'').toLowerCase(); if(key==='ENTER'&&(tag==='button'||tag==='a'))el.click(); else if(key==='ENTER'&&tag==='input'&&el.form)el.form.requestSubmit?.(); else if(key==='SPACE'&&(tag==='button'||type==='checkbox'||type==='radio'))el.click(); else {el.dispatchEvent(new KeyboardEvent('keydown',{key:domKey,bubbles:true,shiftKey:key==='SHIFT_TAB'}));el.dispatchEvent(new KeyboardEvent('keyup',{key:domKey,bubbles:true,shiftKey:key==='SHIFT_TAB'}));} return{ok:true,key,selectorId:selectorId||null,page:pageInfo()}; }
   function conditionMatches(condition={}) { const kind=String(condition.kind||''); if(kind==='url'){return(!condition.equals||location.href===condition.equals)&&(!condition.contains||location.href.includes(condition.contains));} if(kind==='title'){return(!condition.equals||document.title===condition.equals)&&(!condition.contains||document.title.includes(condition.contains));} if(kind==='text'){const needle=String(condition.contains||'');return openRoots().docs.some(doc=>String(doc.body?.innerText||'').includes(needle));} if(kind==='value'){const el=resolveSelector(String(condition.selectorId||''));return String(el.value??el.innerText??el.textContent??'')===String(condition.equals??'');} if(kind==='ready')return condition.state==='interactive'?(document.readyState==='interactive'||document.readyState==='complete'):document.readyState==='complete'; if(kind==='no-navigation')return location.href===String(condition.url||''); throw new Error(`Unsupported wait condition: ${kind}`); }
   async function waitFor(payload={}) { const condition=payload.condition||{},timeoutMs=Math.max(100,Math.min(Number(payload.timeoutMs||5000),15000)),started=Date.now();let lastError='';while(Date.now()-started<=timeoutMs){try{if(conditionMatches(condition))return{ok:true,condition,page:pageInfo(),waitedMs:Date.now()-started};}catch(error){lastError=String(error?.message||error);}await sleep(100);}throw new Error(`Condition not met within ${timeoutMs} ms${lastError?`: ${lastError}`:''}`); }
-  async function execute(command){try{let result;if(command.type==='inspect')result=inspect(command.payload);else if(command.type==='click')result=click(command.payload);else if(command.type==='fill')result=await fill(command.payload);else if(command.type==='edit_text')result=await editText(command.payload);else if(command.type==='image_target')result=imageTarget(command.payload);else if(command.type==='upload_file')throw new Error('upload_requires_main_world');else if(command.type==='page_info')result=pageInfo();else if(command.type==='snapshot')result=snapshot(command.payload);else if(command.type==='scroll')result=scrollAction(command.payload);else if(command.type==='focus')result=focusAction(command.payload);else if(command.type==='hover')result=hoverAction(command.payload);else if(command.type==='select')result=selectAction(command.payload);else if(command.type==='press')result=pressAction(command.payload);else if(command.type==='real_target')result=realTarget(command.payload);else if(command.type==='wait_for')result=await waitFor(command.payload);else throw new Error(`Unsupported Cốc Cốc bridge command: ${command.type}`);if(result?.ok===false)return {id:command.id,ok:false,error:result.error||'DOM edit failed',result};return {id:command.id,ok:true,result};}catch(error){return {id:command.id,ok:false,error:String(error?.message||error)};}}
+  async function execute(command){try{let result;if(command.type==='inspect')result=inspect(command.payload);else if(command.type==='click')result=click(command.payload);else if(command.type==='fill')result=await fill(command.payload);else if(command.type==='edit_text')result=await editText(command.payload);else if(command.type==='image_target')result=imageTarget(command.payload);else if(command.type==='image_target_cleanup')result=cleanupImageTarget(command.payload);else if(command.type==='upload_file')throw new Error('upload_requires_main_world');else if(command.type==='page_info')result=pageInfo();else if(command.type==='snapshot')result=snapshot(command.payload);else if(command.type==='scroll')result=scrollAction(command.payload);else if(command.type==='focus')result=focusAction(command.payload);else if(command.type==='hover')result=hoverAction(command.payload);else if(command.type==='select')result=selectAction(command.payload);else if(command.type==='press')result=pressAction(command.payload);else if(command.type==='real_target')result=realTarget(command.payload);else if(command.type==='wait_for')result=await waitFor(command.payload);else throw new Error(`Unsupported Cốc Cốc bridge command: ${command.type}`);if(result?.ok===false)return {id:command.id,ok:false,error:result.error||'DOM edit failed',result};return {id:command.id,ok:true,result};}catch(error){return {id:command.id,ok:false,error:String(error?.message||error)};}}
   const executed = new Map();
   function executeOnce(command) {
     if (!command || typeof command.id !== 'string') return Promise.resolve({id:command?.id,ok:false,error:'bridge_missing: invalid command'});

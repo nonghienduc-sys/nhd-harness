@@ -1,5 +1,10 @@
 ## Unreleased
 
+## 0.24.66
+
+- Fix selector_id image capture across isolated/MAIN DOM worlds: bind to the inspected image with a one-use nonce, consume and clean up the marker on all paths, and reject stale or changed targets without replay.
+- Return bounded image_not_found reasons and add DOM/runtime regressions for duplicate alt text, shadow roots, reorder, expiry and cleanup. Extension 0.5.7.
+
 ## 0.24.65
 
 - Add high-risk, task-scoped browser image saving from a single DOM image through MAIN-world fetch or canvas fallback, with a dedicated bounded result route, allowlisted local paths, signature/MIME/extension verification and atomic no-clobber publication.

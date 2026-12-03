@@ -869,7 +869,11 @@ export class CocCocBridgeService {
     const tabGuard = this.guardTabMutation(tabId, effectiveTaskRunId, "coc_coc_save_image");
     let success = false, failure = "image_read_failed", size = 0, candidates = 0, mime = "";
     let temporary: string | undefined;
-    const fail = (error: string) => { failure = error; return { ok: false as const, error }; };
+    const imageReasons = ["selector_expired","identity_changed","not_img","src_changed","target_missing","not_loaded","multiple_matches"];
+    const fail = (error: string, reason?: unknown) => {
+      failure = error;
+      return { ok: false as const, error, ...(error === "image_not_found" && typeof reason === "string" && reason.length <= 40 && imageReasons.includes(reason) ? {reason} : {}) };
+    };
     try {
       if ([selectorId, selector, altContains].filter(value => value !== undefined).length > 1
         || (selectorId !== undefined && (!selectorId || selectorId.length > 200))
@@ -877,7 +881,9 @@ export class CocCocBridgeService {
         || (altContains !== undefined && (!altContains.trim() || altContains.length > 200))) return fail("image_not_found");
       if (selectorId) {
         const cached = this.selectors.get(selectorId);
-        if (!cached || cached.tabId !== tabId || cached.meta.tag !== "img") return fail("image_not_found");
+        if (!cached) return fail("image_not_found","selector_expired");
+        if (cached.tabId !== tabId) return fail("image_not_found","target_missing");
+        if (cached.meta.tag !== "img") return fail("image_not_found","not_img");
         assertPaymentAction(cached.meta.name + " " + cached.meta.text);
       }
       this.consumeTabCapabilityIfApplicable(tabId, risk, effectiveTaskRunId);
@@ -888,7 +894,7 @@ export class CocCocBridgeService {
         response = await this.issue(tabId, "browser_command", { action: "save_image", tabId: tab.nativeTabId, expectedUrl: tab.url, selectorId, selector, altContains }, 90_000);
       } catch { return fail("image_read_failed"); } // Never replay an uncertain command.
       const raw = response.result && typeof response.result === "object" ? response.result as Record<string, unknown> : {};
-      if (!response.ok || raw.ok !== true) return fail(["image_not_found","image_too_large","image_type_mismatch","image_read_failed"].includes(String(raw.error)) ? String(raw.error) : "image_read_failed");
+      if (!response.ok || raw.ok !== true) return fail(["image_not_found","image_too_large","image_type_mismatch","image_read_failed"].includes(String(raw.error)) ? String(raw.error) : "image_read_failed", raw.reason);
       const encoded = raw.base64;
       if (typeof encoded !== "string" || !encoded.length) return fail("image_read_failed");
       if (encoded.length > Math.ceil(SAVE_IMAGE_MAX / 3) * 4) return fail("image_too_large");

@@ -323,7 +323,7 @@ async function executeFileUpload(command, tabId) {
 // Fixed MAIN-world image capture, not arbitrary caller JavaScript.
 async function saveImagePageOperation(payload = {}) {
   const max = 25 * 1024 * 1024;
-  const fail = error => ({ ok: false, error });
+  const fail = (error, reason) => ({ ok: false, error, ...(reason ? {reason} : {}) });
   const fresh = () => location.href === payload.expectedUrl && (!payload.expiresAt || payload.expiresAt > Date.now());
   const roots = [document];
   for (let i = 0; i < roots.length; i++) {
@@ -356,14 +356,25 @@ async function saveImagePageOperation(payload = {}) {
     } catch {}
     return 0;
   }
-  if (!fresh()) return fail('image_read_failed');
   let img, candidates = 0;
   if (payload.target) {
-    const t = payload.target;
-    img = images[t.index];
-    if (!loaded(img) || srcOf(img) !== t.src || img.getAttribute('alt') !== t.alt || img.getAttribute('aria-label') !== t.ariaLabel) return fail('image_not_found');
+    const t = payload.target, attr = 'data-nhd-save-image-target';
+    if (typeof t.nonce !== 'string' || !/^[a-f0-9]{32}$/.test(t.nonce)) return fail('image_not_found','target_missing');
+    const matches = images.filter(node => node.getAttribute(attr) === t.nonce);
+    // Consume every matching marker synchronously before any validation/read.
+    // Duplicate markers fail closed, and the same nonce can never be replayed.
+    for (const node of matches) node.removeAttribute(attr);
+    if (!fresh()) return fail('image_read_failed');
+    if (!matches.length) return fail('image_not_found','target_missing');
+    if (matches.length !== 1) return fail('image_not_found','multiple_matches');
+    img = matches[0];
+    if (!img.isConnected) return fail('image_not_found','target_missing');
+    if (srcOf(img) !== t.src) return fail('image_not_found','src_changed');
+    if (String(img.getAttribute('alt')??'') !== t.alt || String(img.getAttribute('aria-label')??'') !== t.ariaLabel) return fail('image_not_found','identity_changed');
+    if (!loaded(img)) return fail('image_not_found','not_loaded');
     candidates = 1;
-  } else if (payload.selector !== undefined) {
+  } else if (!fresh()) return fail('image_read_failed');
+  else if (payload.selector !== undefined) {
     let matches;
     try { matches = [...new Set(roots.flatMap(root => Array.from(root.querySelectorAll(payload.selector))))]; } catch { return fail('image_not_found'); }
     if (matches.length !== 1 || String(matches[0].tagName || '').toLowerCase() !== 'img' || !loaded(matches[0])) return fail('image_not_found');
@@ -435,24 +446,42 @@ async function saveImagePageOperation(payload = {}) {
 }
 
 async function executeSaveImage(command, tabId) {
-  const p = command.payload || {}, fail = error => ({ok:false,error});
-  let release;
+  const p = command.payload || {}, fail = (error, reason) => ({ok:false,error,...(reason ? {reason} : {})});
+  const reasons = ['selector_expired','identity_changed','not_img','src_changed','target_missing','not_loaded','multiple_matches'];
+  let release, nonce;
   try {
     const tab = await chrome.tabs.get(tabId);
     if (tab.discarded || !/^https?:\/\//i.test(tab.url || '') || tab.url !== p.expectedUrl || (command.expiresAt && command.expiresAt <= Date.now())) return fail('image_read_failed');
     release = await protectTab(tab);
     let target;
     if (p.selectorId) {
-      const prepared = await chrome.tabs.sendMessage(tabId, {type:'NHD_COC_COC_DOM_EXEC',command:{id:command.id+'-image-target',type:'image_target',payload:{selectorId:p.selectorId,expectedUrl:p.expectedUrl},expiresAt:command.expiresAt}}, {frameId:0});
-      if (prepared?.id !== command.id+'-image-target' || prepared?.ok !== true || prepared.result?.ok !== true) return fail('image_not_found');
-      target = prepared.result;
+      nonce = crypto.randomUUID().replace(/-/g,'');
+      const id=command.id+'-image-target';
+      let prepared;
+      try {
+        prepared=await chrome.tabs.sendMessage(tabId,{type:'NHD_COC_COC_DOM_EXEC',command:{id,type:'image_target',payload:{selectorId:p.selectorId,expectedUrl:p.expectedUrl,nonce,expiresAt:command.expiresAt},expiresAt:command.expiresAt}},{frameId:0});
+      } catch { return fail('image_not_found','target_missing'); }
+      if (prepared?.id!==id) return fail('image_not_found','target_missing');
+      if (prepared.ok!==true || prepared.result?.ok!==true) {
+        const reason=prepared.result?.reason;
+        return fail('image_not_found',reasons.includes(reason)?reason:((command.expiresAt && command.expiresAt<=Date.now())?'selector_expired':'target_missing'));
+      }
+      if (prepared.result.nonce!==nonce) return fail('image_not_found','target_missing');
+      target=prepared.result;
     }
     const results = await chrome.scripting.executeScript({target:{tabId},world:'MAIN',func:saveImagePageOperation,args:[{selector:p.selector,altContains:p.altContains,expectedUrl:p.expectedUrl,expiresAt:command.expiresAt||0,target}]});
     const after = await chrome.tabs.get(tabId);
     if (after.url !== p.expectedUrl || after.discarded) return fail('image_read_failed');
     return results.length === 1 && results[0].result ? results[0].result : fail('image_read_failed');
   } catch { return fail('image_read_failed'); }
-  finally { if (release) await release().catch(()=>{}); }
+  finally {
+    // This removes only our marker, even on injection/response failure. It is
+    // not a retry of the capture; content-script expiry is the fallback.
+    if (nonce) {
+      try { await chrome.tabs.sendMessage(tabId,{type:'NHD_COC_COC_DOM_EXEC',command:{id:command.id+'-image-cleanup',type:'image_target_cleanup',payload:{nonce}}},{frameId:0}); } catch {}
+    }
+    if (release) await release().catch(()=>{});
+  }
 }
 
 // Real keyboard input is bounded to the inspected top-frame plan; no replay.
