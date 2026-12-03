@@ -107,7 +107,7 @@ type BridgeCommand = {
   tabId: number;
   nativeTabId: number;
   browserId: string;
-  type: "inspect" | "click" | "fill" | "edit_text" | "page_info" | "snapshot" | "scroll" | "focus" | "hover" | "select" | "press" | "wait_for" | "browser_command" | "screenshot";
+  type: "inspect" | "click" | "fill" | "edit_text" | "page_info" | "snapshot" | "scroll" | "focus" | "hover" | "select" | "press" | "real_target" | "wait_for" | "browser_command" | "screenshot";
   payload: Record<string, unknown>;
   createdAt: number;
   deliveredAt: number | null;
@@ -795,8 +795,82 @@ export class CocCocBridgeService {
     return response.result;
   }
 
+  private async realAction(input: { action: string; selectorId?: string; tabId?: number; browser?: string; value?: string; key?: string; taskRunId?: string; xRatio?: number }) {
+    const key = String(input.key ?? "").toUpperCase();
+    const validKey = /^(?:DIGIT_[0-9]|ESCAPE|ENTER|TAB|SHIFT_TAB|ARROW_UP|ARROW_DOWN|ARROW_LEFT|ARROW_RIGHT|PAGE_UP|PAGE_DOWN|HOME|END|SPACE|BACKSPACE|DELETE)$/;
+    if (input.action === "type") {
+      if (typeof input.value !== "string" || input.value.length < 1 || input.value.length > 32 || /[^0-9A-Za-z :.\/-]/.test(input.value)) throw new Error("type value must be 1–32 ASCII letters, digits, spaces or :./-.");
+    } else if (!validKey.test(key)) throw new Error("Unsupported real key.");
+    if (input.xRatio !== undefined && (!input.selectorId || !Number.isFinite(input.xRatio) || input.xRatio < 0 || input.xRatio > 1)) throw new Error("x_ratio requires selector_id and a number from 0 to 1.");
+    const selector = input.selectorId ? this.resolveSelector(input.selectorId) : null;
+    const tab = selector ? this.chooseSpecificTab(selector.tabId, input.browser) : this.chooseSpecificTab(input.tabId, input.browser);
+    if (selector && input.tabId !== undefined && this.resolveTarget(input.tabId, input.browser).global !== selector.tabId) throw new Error("Cốc Cốc selector belongs to a different tab.");
+    if (selector && selector.tabId !== tab.tabId) throw new Error("Cốc Cốc selector belongs to a different tab.");
+    const expectedUrl = tab.url;
+    assertPaymentAction(expectedUrl);
+    const task = resolveTaskRunId(input.taskRunId);
+    let risk: CocCocClickRisk = { level: "low", category: "safe_navigation", reason: "Routine real keyboard/control action.", taskAuthorizationRequired: false };
+    if (input.action === "press" && key === "ENTER") risk = { level: "moderate", category: "ordinary_commit", reason: "Enter can submit or commit the focused form and therefore requires task scope.", taskAuthorizationRequired: true };
+    let authorization = this.requireAuthorization(risk, task);
+    const checked = new Map<string, CocCocClickRisk>();
+    const levels: Record<CocCocClickRiskLevel, number> = { low: 0, moderate: 1, high: 2, critical: 3 };
+    const classify = (meta: Omit<CocCocControl, "selectorId">) => {
+      const description = [meta.type, meta.name, meta.text, meta.href].join(" ");
+      assertPaymentAction(description);
+      if (meta.type === "password" || meta.type === "file" || BLOCKED_FIELD_PATTERN.test(description)) throw new Error("Sensitive Cốc Cốc field is blocked.");
+      if (meta.disabled) throw new Error("Cốc Cốc control is disabled.");
+      const next = this.assessClickMeta(meta);
+      const auth = this.requireAuthorization(next, task);
+      if (levels[next.level] >= levels[risk.level] && next.level !== "low") { risk = next; authorization = auth; }
+      if (next.capabilityAction) checked.set(next.capabilityAction, next);
+    };
+    if (selector) classify(selector.meta);
+    const editableOnly = input.action === "type" || /^DIGIT_/.test(key) || key === "BACKSPACE" || key === "DELETE";
+    const tabGuard = this.guardTabMutation(tab.tabId, task, "coc_coc_action_" + input.action);
+    let success = false, keysSent = 0;
+    try {
+      const preparation = await this.issue(tab.tabId, "real_target", { selectorId: input.selectorId, expectedUrl, xRatio: input.xRatio, editableOnly, phase: "prepare" }, 8_000);
+      if (!preparation.ok) throw new Error(preparation.error || "real_keys_target_changed");
+      const plan = preparation.result as { ok?: boolean; planId?: string; url?: string; rect?: { left: number; top: number; width: number; height: number }; point?: { x: number; y: number } | null; controls?: Array<Omit<CocCocControl, "selectorId">> } | undefined;
+      if (!plan?.ok || !plan.planId || !/^cocsel-[a-f0-9]{24}$/.test(plan.planId) || plan.url !== expectedUrl || !Array.isArray(plan.controls) || !plan.controls.length || plan.controls.length > 40) throw new Error("real_keys_target_changed");
+      for (const meta of plan.controls) {
+        if (!meta || !["tag", "role", "name", "text", "type", "href"].every(k => typeof (meta as Record<string, unknown>)[k] === "string")) throw new Error("real_keys_target_changed");
+        classify(meta);
+      }
+      let point: { x: number; y: number } | undefined;
+      if (input.xRatio !== undefined) {
+        const rect = plan.rect;
+        if (!rect || ![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite) || rect.width <= 0 || rect.height <= 0) throw new Error("real_keys_target_changed");
+        point = { x: rect.left + rect.width * input.xRatio, y: rect.top + rect.height / 2 };
+        if (!plan.point || point.x !== plan.point.x || point.y !== plan.point.y) throw new Error("real_keys_target_changed");
+      } else if (plan.point) throw new Error("real_keys_target_changed");
+      if (editableOnly) this.checkTabComposeCapabilityIfApplicable(tab.tabId, task);
+      // Same capability gates as click, with one use per classified action.
+      for (const item of checked.values()) this.consumeTabCapabilityIfApplicable(tab.tabId, item, task);
+      // 32 characters at the public schema; no background command exceeds
+      // 40 actual CDP keyboard events. Never replay partial/failed chunks.
+      const parts = input.action === "type" ? input.value!.match(/.{1,20}/g)! : [key];
+      let after: unknown;
+      for (let i = 0; i < parts.length; i++) {
+        const response = await this.issue(tab.tabId, "browser_command", { action: "real_keys", tabId: tab.nativeTabId, expectedUrl, planId: plan.planId,
+          ...(input.action === "type" ? { text: parts[i] } : { keys: [parts[i]] }),
+          ...(i === 0 && point ? { point } : {}), continue: i !== 0 }, 12_000);
+        const outcome = response.result as { ok?: boolean; error?: string; keysSent?: number; after?: unknown } | undefined;
+        if (!response.ok || !outcome?.ok || outcome.keysSent !== (input.action === "type" ? parts[i].length : 1)) throw new Error(outcome?.error || response.error || "real_keys_failed");
+        keysSent += outcome.keysSent;
+        after = outcome.after;
+      }
+      success = true;
+      return { ok: true, real: true, action: input.action, keysSent, after, risk };
+    } finally {
+      this.clearTabSelectors(tab.tabId);
+      try { this.store.audit("coc_coc_action", success ? "success" : "failure", { tabId: tab.tabId, action: input.action, real: true, selectorId: input.selectorId ?? null, risk, keysSent, taskRunId: task ?? null, taskAuthorizationId: authorization?.id ?? null }); }
+      finally { tabGuard.releaseEphemeral(); }
+    }
+  }
+
   async action(input: {
-    action: "scroll" | "focus" | "hover" | "select" | "press";
+    action: "scroll" | "focus" | "hover" | "select" | "press" | "type";
     selectorId?: string;
     tabId?: number;
     browser?: string;
@@ -804,8 +878,12 @@ export class CocCocBridgeService {
     deltaY?: number;
     value?: string;
     key?: string;
+    real?: boolean;
+    xRatio?: number;
     taskRunId?: string;
   }) {
+    if (input.xRatio !== undefined && input.action !== "press" && input.action !== "type") throw new Error("x_ratio is only supported for press/type.");
+    if (input.action === "type" || (input.action === "press" && (input.real === true || input.xRatio !== undefined || /^(?:DIGIT_[0-9]|BACKSPACE|DELETE)$/i.test(String(input.key ?? ""))))) return this.realAction(input);
     const selector = input.selectorId ? this.resolveSelector(input.selectorId) : null;
     const tab = selector ? this.chooseSpecificTab(selector.tabId, input.browser) : this.chooseSpecificTab(input.tabId, input.browser);
     if (selector && input.tabId !== undefined && this.resolveTarget(input.tabId, input.browser).global !== selector.tabId) throw new Error("Cốc Cốc selector belongs to a different tab.");

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.24.63",
+  "version": "0.24.64",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
@@ -300,7 +300,7 @@
         "coc-coc-extension"
       ],
       "annotation": "webNavigation",
-      "description": "Perform a task-scoped Cốc Cốc DOM action: scroll, focus, hover, select option, or press an approved navigation key. Enter is treated as a possible commit and requires moderate task authorization. Arbitrary JavaScript is not supported."
+      "description": "DOM control action; press/type can use real keyboard events via chrome.debugger. Digits and type always real; x_ratio does a real click inside the selected control. Enter requires moderate task authorization. No arbitrary JavaScript."
     },
     {
       "name": "coc_coc_browsers",

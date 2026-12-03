@@ -203,7 +203,7 @@ test('MAIN-world DataTransfer uses input or drop, captures detached file picker,
 test('extension has debugger permission, detached picker capture with finally restore, MAIN-world upload and no direct clicks', () => {
   const extension=new URL('../browser-extension/chat-health/',import.meta.url);
   const manifest=JSON.parse(readFileSync(new URL('manifest.json',extension),'utf8'));
-  assert.equal(manifest.version,'0.5.4'); assert.ok(manifest.permissions.includes('debugger'));
+  assert.equal(manifest.version,'0.5.5'); assert.ok(manifest.permissions.includes('debugger'));
   const bg=readFileSync(new URL('background.js',extension),'utf8');
   const upload=bg.slice(bg.indexOf('async function uploadPageOperation('),bg.indexOf('async function executeBackgroundCommand('));
   assert.match(upload,/chrome\.debugger\.attach/); assert.match(upload,/DOM\.setFileInputFiles/);

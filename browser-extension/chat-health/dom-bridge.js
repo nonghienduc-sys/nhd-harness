@@ -1,7 +1,7 @@
 (() => {
   // Retain the legacy pulse protocol version; the script revision is separate.
   const BRIDGE_VERSION = '0.4.1';
-  const SCRIPT_VERSION = '0.4.7';
+  const SCRIPT_VERSION = '0.4.8';
   if ((location.hostname === '127.0.0.1' || location.hostname === 'localhost') && location.port === '39100') return;
   const root = document.documentElement;
   if (!root || globalThis.__nhdCocCocDomBridgeVersion === SCRIPT_VERSION) return;
@@ -233,10 +233,88 @@
   function hoverAction(payload={}) { const el=resolveSelector(String(payload.selectorId||''));el.scrollIntoView?.({block:'center',inline:'center'});for(const type of ['mouseover','mouseenter','mousemove'])el.dispatchEvent(new MouseEvent(type,{bubbles:true,view:window}));return{ok:true,hovered:true}; }
   function selectAction(payload={}) { const selectorId=String(payload.selectorId||''),wanted=String(payload.value??''),el=resolveSelector(selectorId); if(String(el.tagName||'').toLowerCase()!=='select')throw new Error('Select action requires a native select control.'); const options=[...el.options],match=options.find(o=>o.value===wanted)||options.find(o=>String(o.textContent||'').trim()===wanted); if(!match)throw new Error('Requested select option was not found.'); el.value=match.value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return{ok:true,selectorId,value:el.value,selectedText:String(match.textContent||'').trim().slice(0,500)}; }
   function focusTraversal(reverse=false){const nodes=deepQueryAll('a[href],button,input,textarea,select,[contenteditable="true"],[tabindex]').filter(el=>visible(el)&&!el.disabled&&Number(el.getAttribute?.('tabindex')||0)>=0);if(!nodes.length)return;const idx=nodes.indexOf(document.activeElement),next=reverse?(idx<=0?nodes.length-1:idx-1):(idx<0||idx===nodes.length-1?0:idx+1);nodes[next]?.focus?.();}
+  // Plan real input in the isolated world, retaining the exact live elements.
+  // The server classifies every control on the hit path before any real click.
+  const realPlans = new Map();
+  const REAL_BLOCKED = /\b(password|passcode|otp|cvv|cvc|card\s*number|credit\s*card|bank\s*account|routing\s*number|upload|attach|one-time-code|cc-number|cc-csc|current-password|new-password|secret|token)\b/i;
+  function realMeta(el) {
+    const m=controlMeta(el,'');
+    const hints=[el.getAttribute?.('name'),el.getAttribute?.('id'),el.getAttribute?.('autocomplete'),el.getAttribute?.('aria-label'),el.getAttribute?.('placeholder'),...Array.from(el.labels||[],l=>l.innerText)].filter(Boolean).join(' ');
+    m.name=safeText([m.name,hints].join(' '),1500);
+    if(el===document.body||el===document.documentElement||el.isContentEditable||m.role==='textbox')m.text='';
+    if(REAL_BLOCKED.test([m.type,m.name,m.text,hints].join(' '))||m.type==='file')throw new Error('real_keys_sensitive_field');
+    m.value='';
+    return m;
+  }
+  function realFingerprint(el) {
+    const m=realMeta(el);
+    // The displayed time/value may change after each keystroke. Do not
+    // disregard arbitrary label changes on ordinary controls.
+    const text=/^[0-9 :./-]*$/.test(m.text)?'':m.text.replace(/[0-9]+/g,'#');
+    return JSON.stringify([m.tag,m.role,m.name,text,m.type,m.href,m.disabled,m.formAssociated,m.download,m.contentEditable]);
+  }
+  function realEditable(el) {
+    const type=String(el.type||'').toLowerCase();
+    return Boolean(el.isContentEditable||el.tagName==='TEXTAREA'||(el.tagName==='INPUT'&&['','text','search','number','tel','url','email','date','time','datetime-local','month','week'].includes(type))||['textbox','spinbutton','application'].includes(el.getAttribute?.('role')));
+  }
+  function realTarget(payload={}) {
+    if(window!==top)throw new Error('real_keys_frame_unsupported');
+    if(location.href!==payload.expectedUrl)throw new Error('real_keys_target_changed');
+    const now=Date.now();
+    for(const [id,plan] of realPlans)if(plan.expiresAt<=now||!plan.target.isConnected)realPlans.delete(id);
+    const phase=payload.phase||'prepare';
+    if(phase==='prepare'){
+      const target=payload.selectorId?resolveSelector(String(payload.selectorId)):document.activeElement;
+      if(!target||target.ownerDocument!==document||target.getRootNode()!==document||['IFRAME','FRAME'].includes(target.tagName))throw new Error('real_keys_frame_unsupported');
+      if(payload.selectorId)target.scrollIntoView?.({block:'center',inline:'center',behavior:'auto'});
+      const r=target.getBoundingClientRect(),rect={left:r.left,top:r.top,width:r.width,height:r.height};
+      if(!visible(target))throw new Error('real_keys_target_changed');
+      let point=null,hit=target;
+      if(payload.xRatio!=null){
+        if(typeof payload.xRatio!=='number'||!Number.isFinite(payload.xRatio)||payload.xRatio<0||payload.xRatio>1)throw new Error('real_keys_target_changed');
+        point={x:r.left+r.width*payload.xRatio,y:r.top+r.height/2};
+        if(point.x<0||point.y<0||point.x>=innerWidth||point.y>=innerHeight)throw new Error('real_keys_target_changed');
+        hit=document.elementFromPoint(point.x,point.y);
+        if(!hit||!target.contains(hit)||['IFRAME','FRAME'].includes(hit.tagName))throw new Error('real_keys_target_changed');
+      }
+      const path=[];
+      for(let node=hit;node;node=node.parentElement){
+        path.push(node);
+        if(node===target)break;
+      }
+      if(path.at(-1)!==target||payload.editableOnly===true&&!path.some(realEditable))throw new Error('real_keys_target_changed');
+      // Include interactive ancestors so a nested span cannot disguise a
+      // submit button, link, or sensitive control.
+      for(let node=target.parentElement;node&&node!==document.body;node=node.parentElement){
+        if(node.matches('a[href],button,input,textarea,select,[contenteditable],[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="switch"],[role="menuitem"],[role="tab"],[role="option"],[role="spinbutton"],[role="textbox"],[tabindex]'))path.push(node);
+      }
+      const controls=path.map(realMeta);
+      if(controls.some(m=>m.disabled))throw new Error('real_keys_target_changed');
+      const planId=randomSelectorId(),fingerprints=path.map(realFingerprint);
+      realPlans.set(planId,{target,hit,path,fingerprints,point,expiresAt:now+30000,editableOnly:payload.editableOnly===true,explicitSelector:Boolean(payload.selectorId)});
+      return {ok:true,planId,url:location.href,rect,point,controls};
+    }
+    const plan=realPlans.get(String(payload.planId||''));
+    if(!plan||plan.expiresAt<=now||plan.path.some((el,i)=>!el.isConnected||realFingerprint(el)!==plan.fingerprints[i]))throw new Error('real_keys_target_changed');
+    if(phase==='point'){
+      const p=plan.point;
+      if(!p||p.x!==payload.point?.x||p.y!==payload.point?.y||document.elementFromPoint(p.x,p.y)!==plan.hit)throw new Error('real_keys_target_changed');
+      return {ok:true};
+    }
+    if(phase==='focus'&&plan.explicitSelector&&!plan.point)plan.target.focus?.();
+    if(phase==='focus'||phase==='active'){
+      const active=document.activeElement;
+      if(!active||active.ownerDocument!==document||active.getRootNode()!==document||!plan.path.includes(active)||!plan.target.contains(active)||['IFRAME','FRAME'].includes(active.tagName))throw new Error('real_keys_target_changed');
+      realMeta(active);
+      if(plan.editableOnly&&!realEditable(active))throw new Error('real_keys_target_changed');
+      return {ok:true};
+    }
+    throw new Error('real_keys_target_changed');
+  }
   function pressAction(payload={}) { const key=String(payload.key||'').toUpperCase(),selectorId=String(payload.selectorId||''),el=selectorId?resolveSelector(selectorId):document.activeElement; const map={ESCAPE:'Escape',ENTER:'Enter',TAB:'Tab',SHIFT_TAB:'Tab',ARROW_UP:'ArrowUp',ARROW_DOWN:'ArrowDown',ARROW_LEFT:'ArrowLeft',ARROW_RIGHT:'ArrowRight',PAGE_UP:'PageUp',PAGE_DOWN:'PageDown',HOME:'Home',END:'End',SPACE:' '}; const domKey=map[key];if(!domKey)throw new Error(`Unsupported key ${key}`); if(key==='TAB'||key==='SHIFT_TAB'){focusTraversal(key==='SHIFT_TAB');return{ok:true,key,focusedTag:String(document.activeElement?.tagName||'').toLowerCase()};} if(key==='PAGE_DOWN'){window.scrollBy(0,Math.max(200,innerHeight*.8));return{ok:true,key,page:pageInfo()};} if(key==='PAGE_UP'){window.scrollBy(0,-Math.max(200,innerHeight*.8));return{ok:true,key,page:pageInfo()};} if(key==='HOME'&&!selectorId){window.scrollTo(0,0);return{ok:true,key,page:pageInfo()};} if(key==='END'&&!selectorId){window.scrollTo(0,document.documentElement.scrollHeight);return{ok:true,key,page:pageInfo()};} if(!el)throw new Error('No focused/selected element for key action.'); el.focus?.(); const tag=String(el.tagName||'').toLowerCase(),type=String(el.type||'').toLowerCase(); if(key==='ENTER'&&(tag==='button'||tag==='a'))el.click(); else if(key==='ENTER'&&tag==='input'&&el.form)el.form.requestSubmit?.(); else if(key==='SPACE'&&(tag==='button'||type==='checkbox'||type==='radio'))el.click(); else {el.dispatchEvent(new KeyboardEvent('keydown',{key:domKey,bubbles:true,shiftKey:key==='SHIFT_TAB'}));el.dispatchEvent(new KeyboardEvent('keyup',{key:domKey,bubbles:true,shiftKey:key==='SHIFT_TAB'}));} return{ok:true,key,selectorId:selectorId||null,page:pageInfo()}; }
   function conditionMatches(condition={}) { const kind=String(condition.kind||''); if(kind==='url'){return(!condition.equals||location.href===condition.equals)&&(!condition.contains||location.href.includes(condition.contains));} if(kind==='title'){return(!condition.equals||document.title===condition.equals)&&(!condition.contains||document.title.includes(condition.contains));} if(kind==='text'){const needle=String(condition.contains||'');return openRoots().docs.some(doc=>String(doc.body?.innerText||'').includes(needle));} if(kind==='value'){const el=resolveSelector(String(condition.selectorId||''));return String(el.value??el.innerText??el.textContent??'')===String(condition.equals??'');} if(kind==='ready')return condition.state==='interactive'?(document.readyState==='interactive'||document.readyState==='complete'):document.readyState==='complete'; if(kind==='no-navigation')return location.href===String(condition.url||''); throw new Error(`Unsupported wait condition: ${kind}`); }
   async function waitFor(payload={}) { const condition=payload.condition||{},timeoutMs=Math.max(100,Math.min(Number(payload.timeoutMs||5000),15000)),started=Date.now();let lastError='';while(Date.now()-started<=timeoutMs){try{if(conditionMatches(condition))return{ok:true,condition,page:pageInfo(),waitedMs:Date.now()-started};}catch(error){lastError=String(error?.message||error);}await sleep(100);}throw new Error(`Condition not met within ${timeoutMs} ms${lastError?`: ${lastError}`:''}`); }
-  async function execute(command){try{let result;if(command.type==='inspect')result=inspect(command.payload);else if(command.type==='click')result=click(command.payload);else if(command.type==='fill')result=await fill(command.payload);else if(command.type==='edit_text')result=await editText(command.payload);else if(command.type==='upload_file')throw new Error('upload_requires_main_world');else if(command.type==='page_info')result=pageInfo();else if(command.type==='snapshot')result=snapshot(command.payload);else if(command.type==='scroll')result=scrollAction(command.payload);else if(command.type==='focus')result=focusAction(command.payload);else if(command.type==='hover')result=hoverAction(command.payload);else if(command.type==='select')result=selectAction(command.payload);else if(command.type==='press')result=pressAction(command.payload);else if(command.type==='wait_for')result=await waitFor(command.payload);else throw new Error(`Unsupported Cốc Cốc bridge command: ${command.type}`);if(result?.ok===false)return {id:command.id,ok:false,error:result.error||'DOM edit failed',result};return {id:command.id,ok:true,result};}catch(error){return {id:command.id,ok:false,error:String(error?.message||error)};}}
+  async function execute(command){try{let result;if(command.type==='inspect')result=inspect(command.payload);else if(command.type==='click')result=click(command.payload);else if(command.type==='fill')result=await fill(command.payload);else if(command.type==='edit_text')result=await editText(command.payload);else if(command.type==='upload_file')throw new Error('upload_requires_main_world');else if(command.type==='page_info')result=pageInfo();else if(command.type==='snapshot')result=snapshot(command.payload);else if(command.type==='scroll')result=scrollAction(command.payload);else if(command.type==='focus')result=focusAction(command.payload);else if(command.type==='hover')result=hoverAction(command.payload);else if(command.type==='select')result=selectAction(command.payload);else if(command.type==='press')result=pressAction(command.payload);else if(command.type==='real_target')result=realTarget(command.payload);else if(command.type==='wait_for')result=await waitFor(command.payload);else throw new Error(`Unsupported Cốc Cốc bridge command: ${command.type}`);if(result?.ok===false)return {id:command.id,ok:false,error:result.error||'DOM edit failed',result};return {id:command.id,ok:true,result};}catch(error){return {id:command.id,ok:false,error:String(error?.message||error)};}}
   const executed = new Map();
   function executeOnce(command) {
     if (!command || typeof command.id !== 'string') return Promise.resolve({id:command?.id,ok:false,error:'bridge_missing: invalid command'});

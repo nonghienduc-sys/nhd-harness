@@ -320,6 +320,91 @@ async function executeFileUpload(command, tabId) {
   finally { await release().catch(() => {}); }
 }
 
+// Real keyboard input is bounded to the inspected top-frame plan; no replay.
+const REAL_KEY_MAP = {
+  DIGIT_0:['0','Digit0',48], DIGIT_1:['1','Digit1',49], DIGIT_2:['2','Digit2',50], DIGIT_3:['3','Digit3',51], DIGIT_4:['4','Digit4',52],
+  DIGIT_5:['5','Digit5',53], DIGIT_6:['6','Digit6',54], DIGIT_7:['7','Digit7',55], DIGIT_8:['8','Digit8',56], DIGIT_9:['9','Digit9',57],
+  ARROW_UP:['ArrowUp','ArrowUp',38], ARROW_DOWN:['ArrowDown','ArrowDown',40], ARROW_LEFT:['ArrowLeft','ArrowLeft',37], ARROW_RIGHT:['ArrowRight','ArrowRight',39],
+  ENTER:['Enter','Enter',13], TAB:['Tab','Tab',9], SHIFT_TAB:['Tab','Tab',9,8], ESCAPE:['Escape','Escape',27],
+  BACKSPACE:['Backspace','Backspace',8], DELETE:['Delete','Delete',46], HOME:['Home','Home',36], END:['End','End',35],
+  PAGE_UP:['PageUp','PageUp',33], PAGE_DOWN:['PageDown','PageDown',34], SPACE:[' ','Space',32]
+};
+function realKeySpec(key, literal=false) {
+  let spec;
+  if(!literal&&Object.hasOwn(REAL_KEY_MAP,key))spec=REAL_KEY_MAP[key];
+  else if(literal){
+    if(/^[0-9]$/.test(key))spec=REAL_KEY_MAP['DIGIT_'+key];
+    else if(/^[A-Za-z]$/.test(key))spec=[key,'Key'+key.toUpperCase(),key.toUpperCase().charCodeAt(0),/^[A-Z]$/.test(key)?8:0];
+    else spec=({' ':REAL_KEY_MAP.SPACE,':':[':','Semicolon',186,8],'.':['.','Period',190],'/':['/','Slash',191],'-':['-','Minus',189]})[key];
+  }
+  if(!spec)throw new Error('real_keys_failed');
+  const [domKey,code,vk,modifiers=0]=spec;
+  const common={key:domKey,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk,modifiers};
+  return [{...common,type:domKey.length===1?'keyDown':'rawKeyDown',...(domKey.length===1?{text:domKey,unmodifiedText:domKey}:{})},{...common,type:'keyUp'}];
+}
+function realKeysAfter(expectedUrl){
+  if(window!==top||location.href!==expectedUrl)return null;
+  const el=document.activeElement;
+  if(!el||el.ownerDocument!==document||['IFRAME','FRAME'].includes(el.tagName))return null;
+  const tag=String(el.tagName||'').toLowerCase(),role=String(el.getAttribute('role')||'').slice(0,100);
+  const hints=[el.type,el.name,el.id,el.getAttribute('autocomplete'),el.getAttribute('aria-label'),el.getAttribute('placeholder'),...Array.from(el.labels||[],l=>l.innerText)].join(' ');
+  if(/\b(password|passcode|otp|cvv|cvc|card|bank|routing|secret|token|one-time-code|cc-number|cc-csc|current-password|new-password|file)\b/i.test(hints))return {tag,role,redacted:true};
+  const bounded=value=>String(value??'').slice(0,80);
+  return {tag,role,'aria-valuenow':bounded(el.getAttribute('aria-valuenow')),'aria-valuetext':bounded(el.getAttribute('aria-valuetext')),
+    ...('value' in el?{value:bounded(el.value)}:{}),innerText:['body','html'].includes(tag)?'':bounded(el.innerText)};
+}
+async function executeRealKeys(command,tabId){
+  const p=command.payload||{},target={tabId},fail=error=>({ok:false,error});
+  let attached=false,release=null,sequence=0;
+  try{
+    if(typeof p.planId!=='string'||typeof p.expectedUrl!=='string'||!/^https?:\/\//i.test(p.expectedUrl))return fail('real_keys_failed');
+    const literal=p.text!==undefined;
+    if(literal?(typeof p.text!=='string'||p.text.length<1||p.text.length>20||/[^0-9A-Za-z :.\/-]/.test(p.text)||p.keys!==undefined):(!Array.isArray(p.keys)||p.keys.length!==1))return fail('real_keys_failed');
+    const keys=literal?[...p.text]:p.keys;
+    const events=keys.map(key=>realKeySpec(key,literal));
+    if(events.length*2>40)return fail('real_keys_failed');
+    const fresh=async()=>{
+      const current=await chrome.tabs.get(tabId);
+      return !current.discarded&&current.url===p.expectedUrl&&Number(command.expiresAt)>Date.now();
+    };
+    if(!await fresh())return fail('real_keys_target_changed');
+    const tab=await chrome.tabs.get(tabId);
+    release=await protectTab(tab);
+    try {await chrome.debugger.attach(target,'1.3');attached=true;}
+    catch(error){return fail(/already attached|another debugger|being debugged/i.test(String(error?.message||error))?'debugger_busy':'debugger_unavailable');}
+    const guard=async(phase,point)=>{
+      if(!await fresh())return false;
+      const id=command.id+'-real-'+(++sequence);
+      const response=await chrome.tabs.sendMessage(tabId,{type:'NHD_COC_COC_DOM_EXEC',command:{id,type:'real_target',expiresAt:command.expiresAt,payload:{phase,expectedUrl:p.expectedUrl,planId:p.planId,point}}},{frameId:0});
+      return response?.id===id&&response.ok===true&&response.result?.ok===true&&await fresh();
+    };
+    if(p.point){
+      const {x,y}=p.point;
+      if(!Number.isFinite(x)||!Number.isFinite(y)||!await guard('point',p.point))return fail('real_keys_target_changed');
+      await chrome.debugger.sendCommand(target,'Input.dispatchMouseEvent',{type:'mouseMoved',x,y,button:'none'});
+      if(!await guard('point',p.point))return fail('real_keys_target_changed');
+      await chrome.debugger.sendCommand(target,'Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',buttons:1,clickCount:1});
+      await chrome.debugger.sendCommand(target,'Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',buttons:0,clickCount:1});
+      if(!await guard('active'))return fail('real_keys_target_changed');
+    }else if(!await guard(p.continue===true?'active':'focus'))return fail('real_keys_target_changed');
+    for(let i=0;i<events.length;i++){
+      if(!await guard('active'))return fail('real_keys_target_changed');
+      const [down,up]=events[i];
+      await chrome.debugger.sendCommand(target,'Input.dispatchKeyEvent',down);
+      await chrome.debugger.sendCommand(target,'Input.dispatchKeyEvent',up);
+      if(i+1<events.length)await sleep(30);
+    }
+    if(!await fresh())return fail('real_keys_target_changed');
+    const after=await chrome.debugger.sendCommand(target,'Runtime.evaluate',{expression:'('+realKeysAfter.toString()+')('+JSON.stringify(p.expectedUrl)+')',returnByValue:true});
+    if(after.exceptionDetails||!after.result?.value||!await fresh())return fail('real_keys_target_changed');
+    return {ok:true,after:after.result.value,keysSent:keys.length};
+  }catch{return fail('real_keys_failed');}
+  finally{
+    if(attached)await chrome.debugger.detach(target).catch(()=>{});
+    if(release)await release().catch(()=>{});
+  }
+}
+
 async function executeBackgroundCommand(command) {
   const payload = command.payload || {};
   if (command.type === 'screenshot') {
@@ -340,6 +425,7 @@ async function executeBackgroundCommand(command) {
   const tabId = Number(payload.tabId);
   if (!Number.isInteger(tabId)) throw new Error(`tabId is required for ${action}.`);
   if (action === 'upload_file') return executeFileUpload(command, tabId);
+  if (action === 'real_keys') return executeRealKeys(command, tabId);
   if (action === 'activate_tab') {
     const tab = await chrome.tabs.get(tabId); await chrome.tabs.update(tabId, { active: true }); await chrome.windows.update(tab.windowId, { focused: true }); return { tab: tabMeta(await chrome.tabs.get(tabId)) };
   }

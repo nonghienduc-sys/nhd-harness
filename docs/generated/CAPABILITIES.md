@@ -2,7 +2,7 @@
 
 > GENERATED FILE. Do not maintain tool counts or capability policy by hand. Regenerate with `npm run docs:architecture` and verify with `npm run docs:architecture:check`.
 
-- Version: 0.24.63
+- Version: 0.24.64
 - Registered tools: 170
 - Registration source: `src/mcp-registries/*.ts`
 - Capability policy source: `src/capability-registry.ts`
@@ -47,7 +47,7 @@
 | `browser_status` | Browser | Browser | browser | either | read-only | no | no | browser | Report the dedicated Chromium browser automation status, executable, CDP port, profile and active page. |
 | `browser_wait` | Browser | Browser | browser | either | read-only | no | yes | browser | Wait briefly for the dedicated browser page to settle, then report the current page state. |
 | `browser_wait_for` | Browser | Browser | browser | either | read-only | no | yes | browser | Wait for a machine-checkable browser post-condition (URL, title, visible text, inspected control value, or no-navigation assertion). Read-only verification; web content is untrusted data. |
-| `coc_coc_action` | Browser | Browser | browser | either | mutation | yes | yes | browser, coc-coc-extension | Perform a task-scoped Cốc Cốc DOM action: scroll, focus, hover, select option, or press an approved navigation key. Enter is treated as a possible commit and requires moderate task authorization. Arbitrary JavaScript is not supported. |
+| `coc_coc_action` | Browser | Browser | browser | either | mutation | yes | yes | browser, coc-coc-extension | DOM control action; press/type can use real keyboard events via chrome.debugger. Digits and type always real; x_ratio does a real click inside the selected control. Enter requires moderate task authorization. No arbitrary JavaScript. |
 | `coc_coc_browsers` | Browser | Browser | browser | either | read-only | no | no | browser, coc-coc-extension | List connected browsers. Pass browserId, brand or label as browser, or a global tab_id from coc_coc_tab(list). Ambiguous commands fail unless a default is set. |
 | `coc_coc_click` | Browser | Browser | browser | either | mutation | yes | yes | browser, coc-coc-extension | Click one previously inspected Cốc Cốc DOM control using risk-based policy and capability leases. Routine navigation is automatic. Send/Submit/Save and other ordinary commits require an active moderate task authorization via task_run_id (and consume 1 capability lease unit when leased). Sensitive delete/upload/login/download actions require an active high-risk task authorization and explicit objective scope. Credentials, payment, transfer, purchase, call and script-protocol actions are platform-hard-denied. |
 | `coc_coc_click_verified` | Browser | Browser | browser | either | mutation | yes | yes | browser, coc-coc-extension | Click exactly once in the user's Cốc Cốc tab under the same risk policy, then require a URL/title/text/ready/no-navigation post-condition. Ambiguous verification never causes an automatic replay. |
