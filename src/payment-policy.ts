@@ -88,6 +88,20 @@ function commandMatchText(text: string): string {
   return result.join(" ");
 }
 
+// Commands that edit or test the Harness source quote this policy's own code
+// identifiers (they appear in src/*.ts). Remove only these exact identifiers in
+// command context; every payment term, provider name and bank domain elsewhere
+// in the same command is still matched.
+const policyIdentifiers = new RegExp([
+  "PAYMENT_BLOCKED",
+  "\\b(?:isPaymentAction|assertPaymentAction|assertPaymentTool|normalizePaymentText)\\b",
+  "\\bpayment-policy(?:\\.(?:js|ts|test\\.mjs))?\\b",
+  "payment action is platform-hard-denied"
+].join("|"), "g");
+function stripPolicyIdentifiers(text: string): string {
+  return text.replace(policyIdentifiers, " ");
+}
+
 export function isPaymentAction(value: unknown, context: "action" | "command" = "action"): boolean {
   if (typeof value !== "string") return false;
   let text = value.normalize("NFKC");
@@ -95,7 +109,7 @@ export function isPaymentAction(value: unknown, context: "action" | "command" = 
   // Exempt only the two non-payment uses of checkout; other matched terms remain blocked.
   text = text.replace(/(^|[^\w])actions\/checkout(?=$|[^\w])/gi, "$1");
   if (hasBankDomain(text)) return true;
-  if (context === "command") text = commandMatchText(text);
+  if (context === "command") text = commandMatchText(stripPolicyIdentifiers(text));
   return pattern.test(normalizePaymentText(text));
 }
 export function assertPaymentAction(value: unknown, context: "action" | "command" = "action"): void {

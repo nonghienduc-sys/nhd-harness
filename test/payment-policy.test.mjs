@@ -81,3 +81,27 @@ test('A2: non-data tokens, actual payment commands and URL domains remain blocke
     assert.throws(()=>assertPaymentAction('curl https://api.'+domain+'/','command'),/PAYMENT_BLOCKED/);
   }
 });
+
+test('commands quoting the policy\'s own identifiers are not payment actions; real payments in them still are', () => {
+  const allowed = [
+    'node -e "if (out.includes(\'PAYMENT_BLOCKED\')) process.exit(1)"',
+    'node -e "import(\'./dist/payment-policy.js\').then(m=>console.log(m.isPaymentAction(x)))"',
+    'grep -rn "assertPaymentTool\|assertPaymentAction" src',
+    'node --test test/payment-policy.test.mjs',
+    'node -e "throw new Error(\'payment action is platform-hard-denied\')"',
+    'node -e "const n=normalizePaymentText(s)"'
+  ];
+  for (const s of allowed) assert.equal(isPaymentAction(s, 'command'), false, s);
+  const blocked = [
+    'node -e "fetch(\'https://api.example.test/v1/payments\',{method:\'POST\'})"',
+    'curl https://api.stripe.com/v1/charges',
+    'node -e "isPaymentAction(x); fetch(\'/checkout\')"',
+    'echo PAYMENT_BLOCKED && node pay-now.js',
+    'node -e "PAYMENT_BLOCKEDpay()"',
+    'curl https://vib.com.vn/ # PAYMENT_BLOCKED',
+    'node -e "chuyen_khoan(isPaymentAction)"'
+  ];
+  for (const s of blocked) assert.equal(isPaymentAction(s, 'command'), true, s);
+  // Action context (UI labels, URLs) is unchanged.
+  assert.equal(isPaymentAction('PAYMENT_BLOCKED pay now'), true);
+});
