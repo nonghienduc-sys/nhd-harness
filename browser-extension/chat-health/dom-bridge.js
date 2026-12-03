@@ -1,7 +1,7 @@
 (() => {
   // Retain the legacy pulse protocol version; the script revision is separate.
   const BRIDGE_VERSION = '0.4.1';
-  const SCRIPT_VERSION = '0.4.6';
+  const SCRIPT_VERSION = '0.4.7';
   if ((location.hostname === '127.0.0.1' || location.hostname === 'localhost') && location.port === '39100') return;
   const root = document.documentElement;
   if (!root || globalThis.__nhdCocCocDomBridgeVersion === SCRIPT_VERSION) return;
@@ -226,6 +226,87 @@
     try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:value}));}catch{el.dispatchEvent(new Event('input',{bubbles:true}));} el.dispatchEvent(new Event('change',{bubbles:true}));
     return {ok:true,selectorId,characters:value.length,value:boundedEditText(el.value),semantic:false,verified:String(el.value??'')===value};
   }
+  function findUploadTarget(selector) {
+    const isFile = node => node?.matches?.('input[type=file]') && !node.disabled && node.getAttribute('aria-disabled') !== 'true';
+    if (selector !== 'auto') {
+      const nodes = document.querySelectorAll(selector);
+      if (nodes.length !== 1) return null;
+      const node = nodes[0];
+      if (isFile(node)) return node;
+      const matches = Array.from(node.querySelectorAll('input[type=file]')).filter(isFile);
+      return matches.length === 1 ? matches[0] : null;
+    }
+    const inputs = Array.from(document.querySelectorAll('input[type=file]')).filter(isFile);
+    const label = /Thêm ảnh\/video|Thêm ảnh|Add photo\/video|Add photos/i;
+    const score = input => {
+      const media = /image|video/i.test(input.accept || '') ? 10 : 0;
+      if (Array.from(input.labels || []).some(el => label.test(el.getAttribute('aria-label') || el.textContent || ''))) return 100 + media;
+      let parent = input.parentElement;
+      for (let depth = 0; parent && depth < 5; depth++, parent = parent.parentElement) {
+        if (Array.from(parent.querySelectorAll('button,[role=button],[aria-label],label')).some(el =>
+          label.test(el.getAttribute('aria-label') || el.textContent || ''))) return 100 - 15 * depth + media;
+      }
+      return media;
+    };
+    const candidates = inputs.map(input => ({ input, rank: score(input) })).sort((a,b) => b.rank-a.rank);
+    // A non-unique best target is ambiguous; never attach to a guessed input.
+    return candidates.length && (candidates.length===1 || candidates[0].rank>candidates[1].rank) ? candidates[0].input : null;
+  }
+  function uploadMedia() {
+    const source = el => el.currentSrc || el.getAttribute('src') || el.querySelector('source[src]')?.getAttribute('src') || '';
+    const media = Array.from(document.querySelectorAll('img,video')).filter(el => Boolean(source(el)));
+    return { media, local: media.filter(el => /^(blob:|data:)/i.test(source(el))) };
+  }
+  async function uploadFile(payload = {}) {
+    const fail = (error, previewCount = 0) => ({ ok: false, verified: false, error, previewCount });
+    if (location.href !== payload.expectedUrl) return fail('upload_target_changed');
+    const mime = { png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', gif:'image/gif', webp:'image/webp', mp4:'video/mp4', mov:'video/quicktime', m4v:'video/x-m4v', webm:'video/webm' };
+    const name = String(payload.fileName || ''), ext = name.split('.').pop().toLowerCase();
+    if (!name || /[\\/:]/.test(name) || !Object.hasOwn(mime, ext) || typeof payload.base64 !== 'string' ||
+        !Number.isSafeInteger(payload.size) || payload.size < 0 || payload.size > 25*1024*1024 ||
+        payload.base64.length > 4*Math.ceil(25*1024*1024/3)) return fail('upload_payload_invalid');
+    const selector = String(payload.selector || 'auto');
+    let input, dropTarget;
+    try {
+      input = findUploadTarget(selector);
+      if (!input && selector !== 'auto') {
+        const nodes = document.querySelectorAll(selector);
+        const custom = nodes.length === 1 ? nodes[0] : null;
+        if (custom && !custom.matches('input,textarea,select,button,a') && !custom.querySelector('input[type=file]') && custom.getAttribute('aria-disabled') !== 'true') dropTarget = custom;
+      }
+    } catch { return fail('file_input_not_found'); }
+    if (!input && !dropTarget) return fail('file_input_not_found');
+    const before = uploadMedia();
+    try {
+      const decoded = atob(payload.base64);
+      if (decoded.length !== payload.size) return fail('upload_payload_invalid');
+      const bytes = Uint8Array.from(decoded, char => char.charCodeAt(0));
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([bytes], name, { type: mime[ext] }));
+      if (location.href !== payload.expectedUrl || !((input || dropTarget).isConnected)) return fail('upload_target_changed');
+      if (input) {
+        input.files = transfer.files;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      } else {
+        for (const type of ['dragenter','dragover','drop']) dropTarget.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }));
+      }
+    } catch { return fail('upload_datatransfer_failed'); }
+    const deadline = Date.now() + Math.max(0, Math.min(Number(payload.waitPreviewMs) || 0, 60000));
+    let previewCount = 0;
+    do {
+      if (location.href !== payload.expectedUrl) return fail('upload_target_changed', previewCount);
+      const current = uploadMedia();
+      const newMedia = current.media.filter(el => !before.media.includes(el) && visible(el));
+      const selected = input?.files?.length > 0;
+      previewCount = current.local.length + (selected ? newMedia.filter(el => !current.local.includes(el)).length : 0);
+      if (current.local.length > before.local.length || (selected && newMedia.length > 0)) return { ok: true, verified: true, previewCount };
+      if (Date.now() >= deadline) break;
+      await sleep(Math.min(200, Math.max(0, deadline - Date.now())));
+    } while (true);
+    return fail('preview_not_seen', previewCount);
+  }
+
   function pageInfo(){return{title:document.title,url:location.href,readyState:document.readyState,visibilityState:document.visibilityState,focused:document.hasFocus(),viewport:{width:innerWidth,height:innerHeight},scroll:{x:scrollX,y:scrollY,maxY:Math.max(0,document.documentElement.scrollHeight-innerHeight)}};}
   function snapshot(payload={}) { const maxChars=Math.max(1000,Math.min(Number(payload.maxChars||50000),100000)), opened=openRoots(); const chunks=[]; for(const [i,doc] of opened.docs.entries()){try{const text=String(doc.body?.innerText||'').replace(/\n{3,}/g,'\n\n').trim(); if(text)chunks.push(`${i?`[frame ${i}]\n`:''}${text}`);}catch{}} const joined=chunks.join('\n\n').slice(0,maxChars); const headings=deepQueryAll('h1,h2,h3,h4,h5,h6').filter(visible).slice(0,200).map(el=>({level:String(el.tagName||'').toLowerCase(),text:safeText(el.innerText||el.textContent,1000)})); const links=deepQueryAll('a[href]').filter(visible).slice(0,300).map(el=>({text:safeText(el.innerText||el.textContent,500),href:safeText(el.href,5000)})); return{page:pageInfo(),text:joined,textChars:joined.length,headings,links,documents:opened.docs.length}; }
   function scrollAction(payload={}) { const selectorId=String(payload.selectorId||''); if(selectorId){const el=resolveSelector(selectorId);el.scrollIntoView({block:'center',inline:'center',behavior:'auto'});}else window.scrollBy({left:Number(payload.deltaX||0),top:Number(payload.deltaY||0),behavior:'auto'}); return{ok:true,page:pageInfo(),selectorId:selectorId||null}; }
@@ -236,7 +317,7 @@
   function pressAction(payload={}) { const key=String(payload.key||'').toUpperCase(),selectorId=String(payload.selectorId||''),el=selectorId?resolveSelector(selectorId):document.activeElement; const map={ESCAPE:'Escape',ENTER:'Enter',TAB:'Tab',SHIFT_TAB:'Tab',ARROW_UP:'ArrowUp',ARROW_DOWN:'ArrowDown',ARROW_LEFT:'ArrowLeft',ARROW_RIGHT:'ArrowRight',PAGE_UP:'PageUp',PAGE_DOWN:'PageDown',HOME:'Home',END:'End',SPACE:' '}; const domKey=map[key];if(!domKey)throw new Error(`Unsupported key ${key}`); if(key==='TAB'||key==='SHIFT_TAB'){focusTraversal(key==='SHIFT_TAB');return{ok:true,key,focusedTag:String(document.activeElement?.tagName||'').toLowerCase()};} if(key==='PAGE_DOWN'){window.scrollBy(0,Math.max(200,innerHeight*.8));return{ok:true,key,page:pageInfo()};} if(key==='PAGE_UP'){window.scrollBy(0,-Math.max(200,innerHeight*.8));return{ok:true,key,page:pageInfo()};} if(key==='HOME'&&!selectorId){window.scrollTo(0,0);return{ok:true,key,page:pageInfo()};} if(key==='END'&&!selectorId){window.scrollTo(0,document.documentElement.scrollHeight);return{ok:true,key,page:pageInfo()};} if(!el)throw new Error('No focused/selected element for key action.'); el.focus?.(); const tag=String(el.tagName||'').toLowerCase(),type=String(el.type||'').toLowerCase(); if(key==='ENTER'&&(tag==='button'||tag==='a'))el.click(); else if(key==='ENTER'&&tag==='input'&&el.form)el.form.requestSubmit?.(); else if(key==='SPACE'&&(tag==='button'||type==='checkbox'||type==='radio'))el.click(); else {el.dispatchEvent(new KeyboardEvent('keydown',{key:domKey,bubbles:true,shiftKey:key==='SHIFT_TAB'}));el.dispatchEvent(new KeyboardEvent('keyup',{key:domKey,bubbles:true,shiftKey:key==='SHIFT_TAB'}));} return{ok:true,key,selectorId:selectorId||null,page:pageInfo()}; }
   function conditionMatches(condition={}) { const kind=String(condition.kind||''); if(kind==='url'){return(!condition.equals||location.href===condition.equals)&&(!condition.contains||location.href.includes(condition.contains));} if(kind==='title'){return(!condition.equals||document.title===condition.equals)&&(!condition.contains||document.title.includes(condition.contains));} if(kind==='text'){const needle=String(condition.contains||'');return openRoots().docs.some(doc=>String(doc.body?.innerText||'').includes(needle));} if(kind==='value'){const el=resolveSelector(String(condition.selectorId||''));return String(el.value??el.innerText??el.textContent??'')===String(condition.equals??'');} if(kind==='ready')return condition.state==='interactive'?(document.readyState==='interactive'||document.readyState==='complete'):document.readyState==='complete'; if(kind==='no-navigation')return location.href===String(condition.url||''); throw new Error(`Unsupported wait condition: ${kind}`); }
   async function waitFor(payload={}) { const condition=payload.condition||{},timeoutMs=Math.max(100,Math.min(Number(payload.timeoutMs||5000),15000)),started=Date.now();let lastError='';while(Date.now()-started<=timeoutMs){try{if(conditionMatches(condition))return{ok:true,condition,page:pageInfo(),waitedMs:Date.now()-started};}catch(error){lastError=String(error?.message||error);}await sleep(100);}throw new Error(`Condition not met within ${timeoutMs} ms${lastError?`: ${lastError}`:''}`); }
-  async function execute(command){try{let result;if(command.type==='inspect')result=inspect(command.payload);else if(command.type==='click')result=click(command.payload);else if(command.type==='fill')result=await fill(command.payload);else if(command.type==='edit_text')result=await editText(command.payload);else if(command.type==='page_info')result=pageInfo();else if(command.type==='snapshot')result=snapshot(command.payload);else if(command.type==='scroll')result=scrollAction(command.payload);else if(command.type==='focus')result=focusAction(command.payload);else if(command.type==='hover')result=hoverAction(command.payload);else if(command.type==='select')result=selectAction(command.payload);else if(command.type==='press')result=pressAction(command.payload);else if(command.type==='wait_for')result=await waitFor(command.payload);else throw new Error(`Unsupported Cốc Cốc bridge command: ${command.type}`);if(result?.ok===false)return {id:command.id,ok:false,error:result.error||'DOM edit failed',result};return {id:command.id,ok:true,result};}catch(error){return {id:command.id,ok:false,error:String(error?.message||error)};}}
+  async function execute(command){try{let result;if(command.type==='inspect')result=inspect(command.payload);else if(command.type==='click')result=click(command.payload);else if(command.type==='fill')result=await fill(command.payload);else if(command.type==='edit_text')result=await editText(command.payload);else if(command.type==='upload_file')result=await uploadFile(command.payload);else if(command.type==='page_info')result=pageInfo();else if(command.type==='snapshot')result=snapshot(command.payload);else if(command.type==='scroll')result=scrollAction(command.payload);else if(command.type==='focus')result=focusAction(command.payload);else if(command.type==='hover')result=hoverAction(command.payload);else if(command.type==='select')result=selectAction(command.payload);else if(command.type==='press')result=pressAction(command.payload);else if(command.type==='wait_for')result=await waitFor(command.payload);else throw new Error(`Unsupported Cốc Cốc bridge command: ${command.type}`);if(result?.ok===false)return {id:command.id,ok:false,error:result.error||'DOM edit failed',result};return {id:command.id,ok:true,result};}catch(error){return {id:command.id,ok:false,error:String(error?.message||error)};}}
   const executed = new Map();
   function executeOnce(command) {
     if (!command || typeof command.id !== 'string') return Promise.resolve({id:command?.id,ok:false,error:'bridge_missing: invalid command'});

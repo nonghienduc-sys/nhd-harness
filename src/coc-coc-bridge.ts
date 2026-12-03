@@ -1,5 +1,7 @@
 import { assertPaymentAction, isPaymentAction } from "./payment-policy.js";
 import { randomBytes } from "node:crypto";
+import { realpath, stat, open } from "node:fs/promises";
+import path from "node:path";
 import { Store } from "./db.js";
 import { canonicalizeBrowserResource, createEphemeralOwnerId, resolveEphemeralOwnerId, resolveTaskRunId, runWithIndependentResourceContext } from "./resource-guard.js";
 import { HARD_DENY_CAPABILITIES, isHardDeniedCapability, TaskAuthorizationService, TaskCapabilityAction, TaskCapabilityLeaseView, TaskCapabilityUse } from "./task-authorization.js";
@@ -63,6 +65,42 @@ type SelectorCache = {
   expiresAt: number;
   meta: Omit<CocCocControl, "selectorId">;
 };
+
+export type UploadMethod = "auto" | "debugger" | "datatransfer";
+const UPLOAD_DEBUGGER_MAX = 1024 * 1024 * 1024;
+const UPLOAD_TRANSFER_MAX = 25 * 1024 * 1024;
+const UPLOAD_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".mov", ".m4v", ".webm"]);
+
+function uploadPathInside(file: string, root: string) {
+  const fold = (s: string) => process.platform === "win32" ? s.toLowerCase() : s;
+  const relative = path.relative(fold(root), fold(file));
+  return relative.length > 0 && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+}
+
+function localAbsoluteUploadPath(value: string) {
+  return path.isAbsolute(value) && !/^[\\/]{2}/.test(value) && !value.split(/[\\/]/).includes("..") && !value.includes("\0")
+    && (process.platform !== "win32" || (/^[A-Za-z]:[\\/]/.test(value) && !value.slice(2).includes(":")));
+}
+
+export async function validateUploadPath(input: string, method: UploadMethod = "auto") {
+  const fail = (error: string) => ({ ok: false as const, error });
+  if (!localAbsoluteUploadPath(input)) return fail("path_not_allowed");
+  const roots = (process.env.NHD_UPLOAD_ALLOWED_ROOTS !== undefined
+    ? process.env.NHD_UPLOAD_ALLOWED_ROOTS.split(";")
+    : process.env.USERPROFILE ? [path.join(process.env.USERPROFILE, "Downloads"), path.join(process.env.USERPROFILE, "Videos")] : [])
+    .filter(localAbsoluteUploadPath).map(root => path.resolve(root));
+  const requested = path.resolve(input);
+  if (!roots.some(root => uploadPathInside(requested, root))) return fail("path_not_allowed");
+  let canonical: string;
+  try { canonical = await realpath(requested); } catch { return fail("file_not_found"); }
+  if (!localAbsoluteUploadPath(canonical) || !roots.some(root => uploadPathInside(canonical, root))) return fail("path_not_allowed");
+  if (!UPLOAD_EXTENSIONS.has(path.extname(requested).toLowerCase()) || !UPLOAD_EXTENSIONS.has(path.extname(canonical).toLowerCase())) return fail("extension_not_allowed");
+  let info;
+  try { info = await stat(canonical); } catch { return fail("file_not_found"); }
+  if (!info.isFile()) return fail("file_not_found");
+  if (info.size > (method === "datatransfer" ? UPLOAD_TRANSFER_MAX : UPLOAD_DEBUGGER_MAX)) return fail("file_too_large");
+  return { ok: true as const, canonical, fileName: path.basename(canonical), size: info.size };
+}
 
 type BridgeCommand = {
   id: string;
@@ -674,6 +712,71 @@ export class CocCocBridgeService {
       if (!verified) throw new Error("Cốc Cốc semantic text edit executed exactly once but exact text verification failed; it was not replayed.");
       return result;
     } finally { tabGuard.releaseEphemeral(); }
+  }
+
+  async uploadFile(tabId: number, filePath: string, selector = "auto", method: UploadMethod = "auto", waitPreviewMs = 15_000, taskRunId?: string) {
+    const validated = await validateUploadPath(filePath, method);
+    if (!validated.ok) return { ...validated, method, verified: false, previewCount: 0 };
+    // A global id is mandatory; never resolve a native id against a default browser.
+    this.prune();
+    const tab = this.tabs.get(tabId);
+    if (!tab || !/^https?:\/\//i.test(tab.url)) throw new Error("bridge_missing: Upload requires an explicit connected global tab_id.");
+    assertPaymentAction(tab.url);
+    const effectiveTaskRunId = resolveTaskRunId(taskRunId);
+    const risk: CocCocClickRisk = { level: "high", category: "upload", capabilityAction: "upload", reason: "File upload requires explicit high-risk task scope.", taskAuthorizationRequired: true };
+    this.requireAuthorization(risk, effectiveTaskRunId);
+    const tabGuard = this.guardTabMutation(tabId, effectiveTaskRunId, "coc_coc_upload_file");
+    const { canonical, fileName, size } = validated;
+    const waitMs = Math.max(0, Math.min(waitPreviewMs, 60_000));
+    let actual: Exclude<UploadMethod, "auto"> = method === "datatransfer" ? "datatransfer" : "debugger";
+    let verified = false, previewCount = 0;
+    const fail = (error: string) => ({ ok: false, method: actual, verified: false, previewCount, fileName, size, error });
+    try {
+      this.consumeTabCapabilityIfApplicable(tabId, risk, effectiveTaskRunId);
+      const invoke = async (args: Record<string, unknown>) => {
+        const response = await this.issue(tabId, "browser_command", { action: "upload_file", tabId: tab.nativeTabId, expectedUrl: tab.url, selector, waitPreviewMs: waitMs, fileName, size, ...args }, waitMs + 25_000);
+        const result = response.result && typeof response.result === "object" ? response.result as Record<string, unknown> : {};
+        return { ok: response.ok && result.ok === true && result.verified === true, verified: result.verified === true, previewCount: Number(result.previewCount) || 0, error: String(result.error ?? response.error ?? "preview_not_seen"), fallbackSafe: result.fallbackSafe === true };
+      };
+      let outcome;
+      if (actual === "debugger") {
+        outcome = await invoke({ method: actual, path: canonical });
+        // Fall back only after a proven pre-mutation failure, never after an ambiguous upload.
+        if (method === "auto" && !outcome.ok && outcome.fallbackSafe) actual = "datatransfer";
+      }
+      if (actual === "datatransfer") {
+        const recheck = await validateUploadPath(filePath, "datatransfer");
+        if (!recheck.ok) return fail(recheck.error);
+        if (recheck.canonical !== canonical || recheck.size !== size) return fail("path_not_allowed");
+        let bytes: Buffer;
+        try {
+          const file = await open(canonical, "r");
+          try {
+            const info = await file.stat();
+            if (!info.isFile()) return fail("file_not_found");
+            if (info.size > UPLOAD_TRANSFER_MAX) return fail("file_too_large");
+            if (info.size !== size) return fail("file_changed");
+            bytes = Buffer.alloc(size + 1);
+            let offset = 0;
+            while (offset < bytes.length) {
+              const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+              if (!bytesRead) break;
+              offset += bytesRead;
+            }
+            if (offset !== size) return fail("file_changed");
+            bytes = bytes.subarray(0, size);
+          } finally { await file.close(); }
+        } catch { return fail("file_not_found"); }
+        outcome = await invoke({ method: actual, base64: bytes.toString("base64") });
+      }
+      verified = outcome?.ok === true && outcome.verified;
+      previewCount = outcome?.previewCount ?? 0;
+      return verified ? { ok: true, method: actual, verified, previewCount, fileName, size } : fail(outcome?.error ?? "preview_not_seen");
+    } finally {
+      this.clearTabSelectors(tabId);
+      try { this.store.audit("coc_coc_upload_file", verified ? "success" : "failure", { tabId, fileName, size, method: actual, verified, previewCount, taskRunId: effectiveTaskRunId ?? null }); }
+      finally { tabGuard.releaseEphemeral(); }
+    }
   }
 
   async pageInfo(tabId?: number, browser?: string) {

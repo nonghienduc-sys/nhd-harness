@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "version": "0.24.61",
+  "version": "0.24.62",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
     "executionPlan": "src/execution-planner.ts"
   },
-  "toolCount": 169,
+  "toolCount": 170,
   "registryDomains": {
-    "Browser": 27,
+    "Browser": 28,
     "Context": 17,
     "Delegation": 4,
     "Execution": 42,
@@ -18,7 +18,7 @@
     "Self-Evolution": 5
   },
   "groups": {
-    "Browser": 27,
+    "Browser": 28,
     "Context": 10,
     "Desktop": 4,
     "Document": 7,
@@ -39,7 +39,7 @@
     "Workstation": 17
   },
   "permissions": {
-    "browser": 27,
+    "browser": 28,
     "desktop": 4,
     "intake": 2,
     "mixed": 38,
@@ -52,13 +52,13 @@
   },
   "lanes": {
     "background": 98,
-    "either": 56,
+    "either": 57,
     "isolated": 15
   },
   "risks": {
     "destructive": 11,
     "dynamic": 3,
-    "mutation": 35,
+    "mutation": 36,
     "read-only": 116,
     "reversible": 4
   },
@@ -539,6 +539,23 @@
       ],
       "annotation": "webRead",
       "description": "List fresh DOM Bridge tabs (30 seconds) across browsers; background tabs may be omitted. NEVER infer that a tab is closed. For all open tabs ALWAYS call coc_coc_tab with action=list first. Read-only."
+    },
+    {
+      "name": "coc_coc_upload_file",
+      "registryDomain": "Browser",
+      "group": "Browser",
+      "permission": "browser",
+      "lane": "either",
+      "risk": "mutation",
+      "mutation": true,
+      "destructive": false,
+      "openWorld": true,
+      "runtimeRequirements": [
+        "browser",
+        "coc-coc-extension"
+      ],
+      "annotation": "webNavigation",
+      "description": "Attach one allowed image/video file from USERPROFILE Downloads/Videos only in an explicit global tab_id; no button clicks. Requires active explicit high-risk upload task authorization. Chrome shows its debugging warning bar when the debugger method is used. Never replay an ambiguous attachment."
     },
     {
       "name": "coc_coc_wait_for",

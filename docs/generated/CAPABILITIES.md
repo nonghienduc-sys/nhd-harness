@@ -2,8 +2,8 @@
 
 > GENERATED FILE. Do not maintain tool counts or capability policy by hand. Regenerate with `npm run docs:architecture` and verify with `npm run docs:architecture:check`.
 
-- Version: 0.24.61
-- Registered tools: 169
+- Version: 0.24.62
+- Registered tools: 170
 - Registration source: `src/mcp-registries/*.ts`
 - Capability policy source: `src/capability-registry.ts`
 - Runtime truth: `/api/tools` and `tool_governor action=capabilities`
@@ -12,7 +12,7 @@
 
 | Group | Tools |
 | --- | ---: |
-| Browser | 27 |
+| Browser | 28 |
 | Context | 10 |
 | Desktop | 4 |
 | Document | 7 |
@@ -62,6 +62,7 @@
 | `coc_coc_status` | Browser | Browser | browser | either | read-only | no | no | browser, coc-coc-extension | Recent connected browser DOM tabs (30-second expiry), NOT all open tabs. For an existing tab use coc_coc_tab with action=list first. Read-only. |
 | `coc_coc_tab` | Browser | Browser | browser | either | read-only | no | yes | browser, coc-coc-extension | action=list enumerates ALL real open Cốc Cốc tabs via chrome.tabs.query, including inactive tabs across browsers; use FIRST for existing tabs. Select the matching tab_id and call coc_coc_page or coc_coc_snapshot directly without changing focus. If DOM unavailable, say tab is open but DOM not connected, not closed. Other actions: open/activate or task-authorized navigate/reload/back/forward/close. Only explicit HTTP/HTTPS navigation. |
 | `coc_coc_tabs` | Browser | Browser | browser | either | read-only | no | yes | browser, coc-coc-extension | List fresh DOM Bridge tabs (30 seconds) across browsers; background tabs may be omitted. NEVER infer that a tab is closed. For all open tabs ALWAYS call coc_coc_tab with action=list first. Read-only. |
+| `coc_coc_upload_file` | Browser | Browser | browser | either | mutation | yes | yes | browser, coc-coc-extension | Attach one allowed image/video file from USERPROFILE Downloads/Videos only in an explicit global tab_id; no button clicks. Requires active explicit high-risk upload task authorization. Chrome shows its debugging warning bar when the debugger method is used. Never replay an ambiguous attachment. |
 | `coc_coc_wait_for` | Browser | Browser | browser | either | read-only | no | yes | browser, coc-coc-extension | Wait for a machine-checkable condition in a connected logged-in Cốc Cốc tab: URL, title, visible text, exact control value, document readiness, or no-navigation. Read-only verification. |
 | `context_bootstrap` | Context | Context | mixed | background | read-only | no | no | none | Restore cross-chat workspace context with quality-preserving progressive hydration. Auto mode keeps the entire authoritative core (bound task/step, latest semantic checkpoint, all current structured facts, decisions and working state) while deferring only bulky historical collections and retrieving relevant history. It automatically falls back to full context for history-sensitive or ambiguous cases. Deferred context remains retrievable through context_recall/context_chat_history/project_memory; memory never grants authorization. |
 | `context_chat_binding` | Context | Context | mixed | background | read-only | no | no | none | Explicitly bind/rebind a ChatGPT conversation to a project and optionally to one durable task in that same project. This establishes Conversation → Project → Task affinity; rebinding the project clears an incompatible task binding. |
