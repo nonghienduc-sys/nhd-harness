@@ -162,6 +162,14 @@ const dashboardMcp = createWorkstationMcp(workstationRuntime);
 governor.setInventoryProvider(() => getWorkstationToolInventory(dashboardMcp, config));
 const app = express();
 app.disable("x-powered-by");
+// Dedicated large image-result parser; all other routes retain the 6 MB cap.
+// Local and extension-origin checks run before reading the large body.
+app.post("/api/coc-coc-bridge/image-result", localOnly, (request, response, next) => {
+  if (cocCocPushRequest(request, response)) next();
+}, express.json({ limit: "35mb", inflate: false }), (request, response) => {
+  try { response.json(cocCocBridge.resolveResult((request.body ?? {}) as Record<string, unknown>, true)); }
+  catch { response.status(400).json({ error: "image_read_failed" }); }
+});
 app.use(express.urlencoded({ extended: false, limit: "100kb" }));
 app.use(express.json({ limit: "6mb" }));
 

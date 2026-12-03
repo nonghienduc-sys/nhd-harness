@@ -77,7 +77,7 @@ const WRITE_TOOLS = new Set([
   "project_rag_ingest",
   ...PROJECT_PARTIAL_TOOLS,
 ]);
-const MUTATION_PATTERN = /(?:_upload_file|_apply_|_preview_|_click|_fill|_action|_navigate|_execute|_cancel|_write|_move|_delete|checkpoint|working_state|project_memory|project_decision|project_sources|project_snapshot)/;
+const MUTATION_PATTERN = /(?:_save_image|_upload_file|_apply_|_preview_|_click|_fill|_action|_navigate|_execute|_cancel|_write|_move|_delete|checkpoint|working_state|project_memory|project_decision|project_sources|project_snapshot)/;
 
 export function capabilityGroup(name: string): string {
   if (name.startsWith("self_evolution_")) return "Self-Evolution";

@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "version": "0.24.64",
+  "version": "0.24.65",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
     "executionPlan": "src/execution-planner.ts"
   },
-  "toolCount": 170,
+  "toolCount": 171,
   "registryDomains": {
-    "Browser": 28,
+    "Browser": 29,
     "Context": 17,
     "Delegation": 4,
     "Execution": 42,
@@ -18,7 +18,7 @@
     "Self-Evolution": 5
   },
   "groups": {
-    "Browser": 28,
+    "Browser": 29,
     "Context": 10,
     "Desktop": 4,
     "Document": 7,
@@ -39,7 +39,7 @@
     "Workstation": 17
   },
   "permissions": {
-    "browser": 28,
+    "browser": 29,
     "desktop": 4,
     "intake": 2,
     "mixed": 38,
@@ -52,13 +52,13 @@
   },
   "lanes": {
     "background": 98,
-    "either": 57,
+    "either": 58,
     "isolated": 15
   },
   "risks": {
     "destructive": 11,
     "dynamic": 3,
-    "mutation": 36,
+    "mutation": 37,
     "read-only": 116,
     "reversible": 4
   },
@@ -454,6 +454,23 @@
       ],
       "annotation": "webRead",
       "description": "Read title, URL, readiness and focus state from a connected Cốc Cốc tab."
+    },
+    {
+      "name": "coc_coc_save_image",
+      "registryDomain": "Browser",
+      "group": "Browser",
+      "permission": "browser",
+      "lane": "either",
+      "risk": "mutation",
+      "mutation": true,
+      "destructive": false,
+      "openWorld": true,
+      "runtimeRequirements": [
+        "browser",
+        "coc-coc-extension"
+      ],
+      "annotation": "webNavigation",
+      "description": "Save one page img to allowed local path, max 25 MB. Explicit global tab; high-risk download authorization; no browser dialog or replay."
     },
     {
       "name": "coc_coc_screenshot",

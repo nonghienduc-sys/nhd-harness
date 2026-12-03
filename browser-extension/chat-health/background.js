@@ -83,7 +83,7 @@ async function sendDomPulse(payload, tab) {
   if (!Number.isInteger(tabId)) return { ok: false, commands: [] };
   return jsonFetch('/api/coc-coc-bridge/pulse', { method: 'POST', body: JSON.stringify({ ...payload, tabId, windowId: Number.isInteger(tab?.windowId) ? tab.windowId : null, active: Boolean(tab?.active), title: tab?.title || payload?.pageTitle || '', url: tab?.url || payload?.pageUrl || '' }) });
 }
-async function sendDomResult(payload) { return jsonFetch('/api/coc-coc-bridge/result', { method: 'POST', body: JSON.stringify(payload || {}) }); }
+async function sendDomResult(payload, imageResult = false) { return jsonFetch(imageResult ? '/api/coc-coc-bridge/image-result' : '/api/coc-coc-bridge/result', { method: 'POST', body: JSON.stringify(payload || {}) }); }
 async function closeDomTab(tabId) { if (Number.isInteger(tabId)) { try { await jsonFetch('/api/coc-coc-bridge/tab-closed', { method: 'POST', body: JSON.stringify({ tabId }) }); } catch {} } }
 
 function tabMeta(tab) { return { tabId: tab.id, windowId: tab.windowId, url: tab.url || '', title: tab.title || '', active: Boolean(tab.active), pinned: Boolean(tab.pinned), audible: Boolean(tab.audible), status: tab.status || '', incognito: Boolean(tab.incognito), discarded: Boolean(tab.discarded) }; }
@@ -320,6 +320,141 @@ async function executeFileUpload(command, tabId) {
   finally { await release().catch(() => {}); }
 }
 
+// Fixed MAIN-world image capture, not arbitrary caller JavaScript.
+async function saveImagePageOperation(payload = {}) {
+  const max = 25 * 1024 * 1024;
+  const fail = error => ({ ok: false, error });
+  const fresh = () => location.href === payload.expectedUrl && (!payload.expiresAt || payload.expiresAt > Date.now());
+  const roots = [document];
+  for (let i = 0; i < roots.length; i++) {
+    for (const node of roots[i].querySelectorAll('*')) {
+      if (node.shadowRoot && !roots.includes(node.shadowRoot)) roots.push(node.shadowRoot);
+      if (String(node.tagName || '').toLowerCase() === 'iframe') {
+        try { if (node.contentDocument && !roots.includes(node.contentDocument)) roots.push(node.contentDocument); } catch {}
+      }
+    }
+  }
+  const images = [...new Set(roots.flatMap(root => Array.from(root.querySelectorAll('img'))))];
+  const srcOf = img => String(img?.currentSrc || img?.src || '');
+  const loaded = img => img?.isConnected && img.naturalWidth > 0 && img.naturalHeight > 0 && !!srcOf(img);
+  function visibleArea(img) {
+    if (!loaded(img)) return 0;
+    try {
+      let el = img, view = img.ownerDocument.defaultView, rect = img.getBoundingClientRect();
+      let area = Infinity;
+      while (view) {
+        const style = view.getComputedStyle(el); for(let ancestor=el.parentElement||el.getRootNode?.()?.host;ancestor;ancestor=ancestor.parentElement||ancestor.getRootNode?.()?.host){const s=view.getComputedStyle(ancestor);if(s.display==='none'||s.visibility!=='visible'||Number(s.opacity)===0)return 0;}
+        if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0) return 0;
+        const width = Math.max(0, Math.min(rect.right, view.innerWidth) - Math.max(rect.left, 0));
+        const height = Math.max(0, Math.min(rect.bottom, view.innerHeight) - Math.max(rect.top, 0));
+        area = Math.min(area, width * height);
+        if (view === window) return area;
+        el = view.frameElement;
+        if (!el) return 0;
+        rect = el.getBoundingClientRect(); view = el.ownerDocument.defaultView;
+      }
+    } catch {}
+    return 0;
+  }
+  if (!fresh()) return fail('image_read_failed');
+  let img, candidates = 0;
+  if (payload.target) {
+    const t = payload.target;
+    img = images[t.index];
+    if (!loaded(img) || srcOf(img) !== t.src || img.getAttribute('alt') !== t.alt || img.getAttribute('aria-label') !== t.ariaLabel) return fail('image_not_found');
+    candidates = 1;
+  } else if (payload.selector !== undefined) {
+    let matches;
+    try { matches = [...new Set(roots.flatMap(root => Array.from(root.querySelectorAll(payload.selector))))]; } catch { return fail('image_not_found'); }
+    if (matches.length !== 1 || String(matches[0].tagName || '').toLowerCase() !== 'img' || !loaded(matches[0])) return fail('image_not_found');
+    img = matches[0]; candidates = 1;
+  } else {
+    const needle = String(payload.altContains ?? '').toLowerCase();
+    const matches = images.filter(node => !needle || [node.getAttribute('alt'),node.getAttribute('aria-label')].some(value => String(value || '').toLowerCase().includes(needle)))
+      .map(node => ({ node, area: visibleArea(node) })).filter(item => item.area > 0).sort((a,b) => b.area - a.area);
+    candidates = matches.length;
+    img = matches[0]?.node;
+    if (!img) return fail('image_not_found');
+  }
+  const src = srcOf(img);
+  const kind = /^(blob|https|data):/i.exec(src)?.[1]?.toLowerCase();
+  if (!kind) return fail('image_read_failed');
+  const naturalWidth = img.naturalWidth, naturalHeight = img.naturalHeight;
+  const unchanged = () => fresh() && img.isConnected && srcOf(img) === src && img.naturalWidth === naturalWidth && img.naturalHeight === naturalHeight;
+  const readBlob = blob => new Promise((resolve,reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('image_read_failed'));
+    reader.onload = () => {
+      const data = String(reader.result || ''), marker = data.indexOf(';base64,');
+      if (marker < 0) reject(new Error('image_read_failed')); else resolve(data.slice(marker+8));
+    };
+    reader.readAsDataURL(blob);
+  });
+  try {
+    const response = await img.ownerDocument.defaultView.fetch(src);
+    if (!response.ok) throw new Error('fetch_failed');
+    if (Number(response.headers.get('content-length')) > max) return fail('image_too_large');
+    let blob;
+    if (response.body?.getReader) {
+      const reader = response.body.getReader(), pieces = []; let size = 0;
+      try {
+        for (;;) {
+          const {done,value} = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > max) { await reader.cancel().catch(()=>{}); return fail('image_too_large'); }
+          pieces.push(value);
+        }
+      } finally { reader.releaseLock(); }
+      blob = new Blob(pieces, {type:String(response.headers.get('content-type') || '').split(';')[0]});
+    } else blob = await response.blob();
+    if (blob.size > max) return fail('image_too_large');
+    if (!blob.size) throw new Error('fetch_failed');
+    const mime = blob.type.toLowerCase().split(';')[0];
+    if (!['image/png','image/jpeg','image/webp','image/gif'].includes(mime)) return fail('image_type_mismatch');
+    const base64 = await readBlob(blob);
+    if (!unchanged()) return fail('image_read_failed');
+    return {ok:true,base64,mime,naturalWidth,naturalHeight,src_kind:kind,method:'fetch',candidates};
+  } catch {
+    // Canvas fallback only for failed reads of the same image; tainted canvas
+    // throws, and no alternate target is selected or clicked.
+    try {
+      if (!unchanged()) return fail('image_read_failed');
+      if (naturalWidth * naturalHeight > 64 * 1024 * 1024) return fail('image_too_large');
+      const canvas = img.ownerDocument.createElement('canvas');
+      canvas.width = naturalWidth; canvas.height = naturalHeight;
+      canvas.getContext('2d').drawImage(img,0,0);
+      const data = canvas.toDataURL('image/png'), prefix = 'data:image/png;base64,';
+      if (!data.startsWith(prefix)) return fail('image_read_failed');
+      const base64 = data.slice(prefix.length);
+      if (base64.length > Math.ceil(max/3)*4) return fail('image_too_large');
+      if (!unchanged()) return fail('image_read_failed');
+      return {ok:true,base64,mime:'image/png',naturalWidth,naturalHeight,src_kind:kind,method:'canvas',candidates};
+    } catch { return fail('image_read_failed'); }
+  }
+}
+
+async function executeSaveImage(command, tabId) {
+  const p = command.payload || {}, fail = error => ({ok:false,error});
+  let release;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.discarded || !/^https?:\/\//i.test(tab.url || '') || tab.url !== p.expectedUrl || (command.expiresAt && command.expiresAt <= Date.now())) return fail('image_read_failed');
+    release = await protectTab(tab);
+    let target;
+    if (p.selectorId) {
+      const prepared = await chrome.tabs.sendMessage(tabId, {type:'NHD_COC_COC_DOM_EXEC',command:{id:command.id+'-image-target',type:'image_target',payload:{selectorId:p.selectorId,expectedUrl:p.expectedUrl},expiresAt:command.expiresAt}}, {frameId:0});
+      if (prepared?.id !== command.id+'-image-target' || prepared?.ok !== true || prepared.result?.ok !== true) return fail('image_not_found');
+      target = prepared.result;
+    }
+    const results = await chrome.scripting.executeScript({target:{tabId},world:'MAIN',func:saveImagePageOperation,args:[{selector:p.selector,altContains:p.altContains,expectedUrl:p.expectedUrl,expiresAt:command.expiresAt||0,target}]});
+    const after = await chrome.tabs.get(tabId);
+    if (after.url !== p.expectedUrl || after.discarded) return fail('image_read_failed');
+    return results.length === 1 && results[0].result ? results[0].result : fail('image_read_failed');
+  } catch { return fail('image_read_failed'); }
+  finally { if (release) await release().catch(()=>{}); }
+}
+
 // Real keyboard input is bounded to the inspected top-frame plan; no replay.
 const REAL_KEY_MAP = {
   DIGIT_0:['0','Digit0',48], DIGIT_1:['1','Digit1',49], DIGIT_2:['2','Digit2',50], DIGIT_3:['3','Digit3',51], DIGIT_4:['4','Digit4',52],
@@ -425,6 +560,7 @@ async function executeBackgroundCommand(command) {
   const tabId = Number(payload.tabId);
   if (!Number.isInteger(tabId)) throw new Error(`tabId is required for ${action}.`);
   if (action === 'upload_file') return executeFileUpload(command, tabId);
+  if (action === 'save_image') return executeSaveImage(command, tabId);
   if (action === 'real_keys') return executeRealKeys(command, tabId);
   if (action === 'activate_tab') {
     const tab = await chrome.tabs.get(tabId); await chrome.tabs.update(tabId, { active: true }); await chrome.windows.update(tab.windowId, { focused: true }); return { tab: tabMeta(await chrome.tabs.get(tabId)) };
@@ -577,7 +713,7 @@ async function dispatchCommand(command) {
     }
   } catch (error) { result = { id: command.id, ok: false, error: commandError(error) }; }
   // A failed result POST must not cause a command to be replayed.
-  await sendDomResult(result);
+  await sendDomResult(result, command.type === 'browser_command' && command.payload?.action === 'save_image');
 }
 
 const tabQueues = new Map();
@@ -632,7 +768,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const result = await sendDomPulse(message.payload || {}, sender.tab || null);
         const domCommands = [];
         for (const command of result.commands || []) {
-          if (command.type === 'browser_command' || command.type === 'screenshot') {
+          if (command.type === 'browser_command' && command.payload?.action === 'save_image') {
+            try { await dispatchCommand(command); } catch {} // Never replay even if the result POST fails.
+          } else if (command.type === 'browser_command' || command.type === 'screenshot') {
             try { const bgResult = await executeBackgroundCommand(command); await sendDomResult({ id: command.id, ok: true, result: bgResult }); }
             catch (error) { await sendDomResult({ id: command.id, ok: false, error: String(error?.message || error) }); }
           } else {

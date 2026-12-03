@@ -1,5 +1,10 @@
 ## Unreleased
 
+## 0.24.65
+
+- Add high-risk, task-scoped browser image saving from a single DOM image through MAIN-world fetch or canvas fallback, with a dedicated bounded result route, allowlisted local paths, signature/MIME/extension verification and atomic no-clobber publication.
+- Update the shared Chrome/Cốc Cốc extension to 0.5.6 and add regression tests for authorization, selection, path containment and image integrity.
+
 ## 0.24.57
 
 - Retry listener bind on EADDRINUSE (4 attempts, 1.5 s apart) with a single startup listener, then fail closed as before.

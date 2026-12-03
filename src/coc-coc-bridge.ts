@@ -1,6 +1,6 @@
 import { assertPaymentAction, isPaymentAction } from "./payment-policy.js";
-import { randomBytes } from "node:crypto";
-import { realpath, stat, open } from "node:fs/promises";
+import { randomBytes, createHash } from "node:crypto";
+import { realpath, stat, open, lstat, mkdir, rename, link, unlink } from "node:fs/promises";
 import path from "node:path";
 import { Store } from "./db.js";
 import { canonicalizeBrowserResource, createEphemeralOwnerId, resolveEphemeralOwnerId, resolveTaskRunId, runWithIndependentResourceContext } from "./resource-guard.js";
@@ -100,6 +100,83 @@ export async function validateUploadPath(input: string, method: UploadMethod = "
   if (!info.isFile()) return fail("file_not_found");
   if (info.size > (method === "datatransfer" ? UPLOAD_TRANSFER_MAX : UPLOAD_DEBUGGER_MAX)) return fail("file_too_large");
   return { ok: true as const, canonical, fileName: path.basename(canonical), size: info.size };
+}
+
+const SAVE_IMAGE_MAX = 25 * 1024 * 1024;
+const SAVE_IMAGE_MIME: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
+const insideOrSame = (candidate: string, root: string) => path.relative(root, candidate) === "" || uploadPathInside(candidate, root);
+
+export async function validateSaveImagePath(input: string, overwrite = false) {
+  const fail = (error: string) => ({ ok: false as const, error });
+  if (!localAbsoluteUploadPath(input) || (process.platform === "win32" && input.split(/[\\/]/).slice(1).some(part => /[. ]$/.test(part)))) return fail("path_not_allowed");
+  const roots = (process.env.NHD_UPLOAD_ALLOWED_ROOTS !== undefined
+    ? process.env.NHD_UPLOAD_ALLOWED_ROOTS.split(";")
+    : process.env.USERPROFILE ? [path.join(process.env.USERPROFILE, "Downloads"), path.join(process.env.USERPROFILE, "Videos")] : [])
+    .filter(localAbsoluteUploadPath).map(root => path.resolve(root));
+  const requested = path.resolve(input);
+  const allowed = roots.find(root => uploadPathInside(requested, root));
+  if (!allowed) return fail("path_not_allowed");
+  const mime = SAVE_IMAGE_MIME[path.extname(requested).toLowerCase()];
+  if (!mime) return fail("extension_not_allowed");
+  const parent = path.dirname(requested);
+  try {
+    // Check each existing ancestor before creating anything: recursive mkdir alone
+    // would follow a junction to an outside directory.
+    const canonicalRoot = await realpath(allowed);
+    if (!localAbsoluteUploadPath(canonicalRoot) || !insideOrSame(canonicalRoot, allowed)) return fail("path_not_allowed");
+    let current = allowed;
+    for (const segment of path.relative(allowed, parent).split(path.sep).filter(Boolean)) {
+      current = path.join(current, segment);
+      try { await lstat(current); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return fail("path_not_allowed"); await mkdir(current, { recursive: true }); }
+      const actual = await realpath(current);
+      if (!localAbsoluteUploadPath(actual) || !insideOrSame(actual, allowed) || !(await stat(actual)).isDirectory()) return fail("path_not_allowed");
+    }
+    const canonicalParent = await realpath(parent);
+    if (!localAbsoluteUploadPath(canonicalParent) || !insideOrSame(canonicalParent, allowed) || !(await stat(canonicalParent)).isDirectory()) return fail("path_not_allowed");
+    const canonical = path.join(canonicalParent, path.basename(requested));
+    if (!uploadPathInside(canonical, allowed)) return fail("path_not_allowed");
+    try {
+      const existing = await lstat(canonical);
+      if (!existing.isFile() || existing.isSymbolicLink()) return fail("path_not_allowed");
+      if (!overwrite) return fail("file_exists");
+      if (!uploadPathInside(await realpath(canonical), allowed)) return fail("path_not_allowed");
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return fail("path_not_allowed"); }
+    return { ok: true as const, canonical, canonicalParent, mime };
+  } catch { return fail("path_not_allowed"); }
+}
+
+function imageHeader(bytes: Buffer): { mime: string; width?: number; height?: number } | null {
+  if (bytes.length >= 24 && bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) && bytes.readUInt32BE(8) === 13 && bytes.toString("ascii", 12, 16) === "IHDR")
+    return { mime: "image/png", width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+  if (bytes.length >= 10 && ["GIF87a", "GIF89a"].includes(bytes.toString("ascii", 0, 6)))
+    return { mime: "image/gif", width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) };
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    for (let i = 2; i + 3 < bytes.length;) {
+      if (bytes[i++] !== 0xff) break;
+      while (i < bytes.length && bytes[i] === 0xff) i++;
+      const marker = bytes[i++];
+      if (marker === 0xda || marker === 0xd9 || i + 2 > bytes.length) break;
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      const length = bytes.readUInt16BE(i);
+      if (length < 2 || i + length > bytes.length) break;
+      if ([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf].includes(marker) && length >= 8)
+        return { mime: "image/jpeg", width: bytes.readUInt16BE(i + 5), height: bytes.readUInt16BE(i + 3) };
+      i += length;
+    }
+    return { mime: "image/jpeg" };
+  }
+  if (bytes.length >= 20 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") {
+    const chunk = bytes.toString("ascii", 12, 16);
+    if (chunk === "VP8X" && bytes.length >= 30) return { mime: "image/webp", width: bytes.readUIntLE(24, 3) + 1, height: bytes.readUIntLE(27, 3) + 1 };
+    if (chunk === "VP8L" && bytes.length >= 25 && bytes[20] === 0x2f) {
+      const bits = bytes.readUInt32LE(21); return { mime: "image/webp", width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+    }
+    if (chunk === "VP8 " && bytes.length >= 30 && bytes[23] === 0x9d && bytes[24] === 1 && bytes[25] === 0x2a)
+      return { mime: "image/webp", width: bytes.readUInt16LE(26) & 0x3fff, height: bytes.readUInt16LE(28) & 0x3fff };
+    return { mime: "image/webp" };
+  }
+  return null;
 }
 
 type BridgeCommand = {
@@ -540,10 +617,12 @@ export class CocCocBridgeService {
     return { ok: true };
   }
 
-  resolveResult(input: Record<string, unknown>) {
+  resolveResult(input: Record<string, unknown>, imageResultOnly = false) {
     const id = boundedString(input.id, 200);
     const command = this.commands.get(id);
     if (!command || command.browserId !== String(input.browserId ?? "")) return { ok: false, ignored: true };
+    const saveImage = command.type === "browser_command" && command.payload.action === "save_image";
+    if (saveImage !== imageResultOnly) return { ok: false, ignored: true };
     const waiter = this.waiters.get(id);
     const bridgeResult: BridgeResult = {
       id,
@@ -776,6 +855,106 @@ export class CocCocBridgeService {
       this.clearTabSelectors(tabId);
       try { this.store.audit("coc_coc_upload_file", verified ? "success" : "failure", { tabId, fileName, size, method: actual, verified, previewCount, taskRunId: effectiveTaskRunId ?? null }); }
       finally { tabGuard.releaseEphemeral(); }
+    }
+  }
+
+  async saveImage(tabId: number, filePath: string, selectorId?: string, selector?: string, altContains?: string, overwrite = false, taskRunId?: string) {
+    this.prune();
+    const tab = this.tabs.get(tabId);
+    if (!tab || !/^https?:\/\//i.test(tab.url)) throw new Error("bridge_missing: Save image requires an explicit connected global tab_id.");
+    assertPaymentAction(tab.url);
+    const effectiveTaskRunId = resolveTaskRunId(taskRunId);
+    const risk: CocCocClickRisk = { level: "high", category: "download", capabilityAction: "download", reason: "Saving an image requires explicit high-risk download scope.", taskAuthorizationRequired: true };
+    this.requireAuthorization(risk, effectiveTaskRunId);
+    const tabGuard = this.guardTabMutation(tabId, effectiveTaskRunId, "coc_coc_save_image");
+    let success = false, failure = "image_read_failed", size = 0, candidates = 0, mime = "";
+    let temporary: string | undefined;
+    const fail = (error: string) => { failure = error; return { ok: false as const, error }; };
+    try {
+      if ([selectorId, selector, altContains].filter(value => value !== undefined).length > 1
+        || (selectorId !== undefined && (!selectorId || selectorId.length > 200))
+        || (selector !== undefined && (!selector || selector.length > 2000))
+        || (altContains !== undefined && (!altContains.trim() || altContains.length > 200))) return fail("image_not_found");
+      if (selectorId) {
+        const cached = this.selectors.get(selectorId);
+        if (!cached || cached.tabId !== tabId || cached.meta.tag !== "img") return fail("image_not_found");
+        assertPaymentAction(cached.meta.name + " " + cached.meta.text);
+      }
+      this.consumeTabCapabilityIfApplicable(tabId, risk, effectiveTaskRunId);
+      const validated = await validateSaveImagePath(filePath, overwrite);
+      if (!validated.ok) return fail(validated.error);
+      let response: BridgeResult;
+      try {
+        response = await this.issue(tabId, "browser_command", { action: "save_image", tabId: tab.nativeTabId, expectedUrl: tab.url, selectorId, selector, altContains }, 90_000);
+      } catch { return fail("image_read_failed"); } // Never replay an uncertain command.
+      const raw = response.result && typeof response.result === "object" ? response.result as Record<string, unknown> : {};
+      if (!response.ok || raw.ok !== true) return fail(["image_not_found","image_too_large","image_type_mismatch","image_read_failed"].includes(String(raw.error)) ? String(raw.error) : "image_read_failed");
+      const encoded = raw.base64;
+      if (typeof encoded !== "string" || !encoded.length) return fail("image_read_failed");
+      if (encoded.length > Math.ceil(SAVE_IMAGE_MAX / 3) * 4) return fail("image_too_large");
+      const bytes = Buffer.from(encoded, "base64");
+      if (bytes.length > SAVE_IMAGE_MAX) return fail("image_too_large");
+      if (!bytes.length || bytes.toString("base64") !== encoded) return fail("image_read_failed");
+      const header = imageHeader(bytes);
+      if (!header || header.mime !== raw.mime || header.mime !== validated.mime) return fail("image_type_mismatch");
+      mime = header.mime;
+      const dimension = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
+      const width = dimension(header.width) || dimension(raw.naturalWidth);
+      const height = dimension(header.height) || dimension(raw.naturalHeight);
+      if (!width || !height) return fail("image_read_failed");
+      candidates = Math.max(1, dimension(raw.candidates));
+      const recheck = await validateSaveImagePath(filePath, overwrite);
+      if (!recheck.ok) return fail(recheck.error);
+      if (recheck.canonical !== validated.canonical) return fail("path_not_allowed");
+      const tempPath = path.join(recheck.canonicalParent, ".nhd-image-" + randomBytes(16).toString("hex") + ".tmp");
+      try {
+        const handle = await open(tempPath, "wx");
+        temporary = tempPath; // Never unlink a temp path we did not create.
+        try { await handle.writeFile(bytes); await handle.sync(); }
+        finally { await handle.close(); }
+        const finalCheck = await validateSaveImagePath(filePath, overwrite);
+        if (!finalCheck.ok) return fail(finalCheck.error);
+        if (finalCheck.canonical !== recheck.canonical) return fail("path_not_allowed");
+        if (overwrite) {
+          await rename(temporary, finalCheck.canonical);
+          temporary = undefined;
+        } else {
+          // Atomic no-clobber publication; rename() would overwrite a file
+          // created by another process after our final existence check.
+          await link(temporary, finalCheck.canonical);
+          await unlink(temporary);
+          temporary = undefined;
+        }
+        const confirmed = await validateSaveImagePath(filePath, true);
+        if (!confirmed.ok || confirmed.canonical !== finalCheck.canonical) return fail("path_not_allowed");
+        const file = await open(confirmed.canonical, "r");
+        let saved: Buffer;
+        try {
+          const info = await file.stat();
+          if (!info.isFile() || info.size !== bytes.length) return fail("image_read_failed");
+          saved = Buffer.alloc(bytes.length + 1);
+          let offset = 0;
+          while (offset < saved.length) {
+            const { bytesRead } = await file.read(saved, offset, saved.length - offset, offset);
+            if (!bytesRead) break;
+            offset += bytesRead;
+          }
+          if (offset !== bytes.length) return fail("image_read_failed");
+          saved = saved.subarray(0, offset);
+        } finally { await file.close(); }
+        if (!saved.equals(bytes)) return fail("image_read_failed");
+        size = saved.length;
+        const sha256 = createHash("sha256").update(saved).digest("hex");
+        success = true;
+        return { ok: true as const, path: confirmed.canonical, size, sha256, mime, width, height, candidates };
+      } catch (error) {
+        return fail((error as NodeJS.ErrnoException).code === "EEXIST" ? "file_exists" : "image_read_failed");
+      }
+    } finally {
+      try {
+        if (temporary) await unlink(temporary).catch(() => {});
+        this.store.audit("coc_coc_save_image", success ? "success" : "failure", { tabId, fileName: path.basename(filePath), size, mime, candidates, error: success ? null : failure, taskRunId: effectiveTaskRunId ?? null });
+      } finally { tabGuard.releaseEphemeral(); }
     }
   }
 
