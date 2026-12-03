@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.24.62",
+  "version": "0.24.63",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
@@ -555,7 +555,7 @@
         "coc-coc-extension"
       ],
       "annotation": "webNavigation",
-      "description": "Attach one allowed image/video file from USERPROFILE Downloads/Videos only in an explicit global tab_id; no button clicks. Requires active explicit high-risk upload task authorization. Chrome shows its debugging warning bar when the debugger method is used. Never replay an ambiguous attachment."
+      "description": "Attach one allowed image/video from USERPROFILE Downloads/Videos in explicit global tab_id. Never opens native file dialog; may dispatch synthetic Add photo/video click with picker intercepted. Requires high-risk upload task authorization. Debugger shows warning bar. Never replay ambiguity."
     },
     {
       "name": "coc_coc_wait_for",

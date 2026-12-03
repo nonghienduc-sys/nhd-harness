@@ -90,92 +90,212 @@ function tabMeta(tab) { return { tabId: tab.id, windowId: tab.windowId, url: tab
 async function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
 // Fixed CDP operations for explicit media attachment; no caller-supplied script.
-function findUploadTarget(selector) {
-  const isFile = node => node?.matches?.('input[type=file]') && !node.disabled && node.getAttribute('aria-disabled') !== 'true';
-  if (selector !== 'auto') {
-    const nodes = document.querySelectorAll(selector);
-    if (nodes.length !== 1) return null;
-    const node = nodes[0];
-    if (isFile(node)) return node;
-    const matches = Array.from(node.querySelectorAll('input[type=file]')).filter(isFile);
-    return matches.length === 1 ? matches[0] : null;
-  }
-  const inputs = Array.from(document.querySelectorAll('input[type=file]')).filter(isFile);
-  const label = /Thêm ảnh\/video|Thêm ảnh|Add photo\/video|Add photos/i;
-  const score = input => {
-    const media = /image|video/i.test(input.accept || '') ? 10 : 0;
-    if (Array.from(input.labels || []).some(el => label.test(el.getAttribute('aria-label') || el.textContent || ''))) return 100 + media;
-    let parent = input.parentElement;
-    for (let depth = 0; parent && depth < 5; depth++, parent = parent.parentElement) {
-      if (Array.from(parent.querySelectorAll('button,[role=button],[aria-label],label')).some(el =>
-        label.test(el.getAttribute('aria-label') || el.textContent || ''))) return 100 - 15 * depth + media;
+async function uploadPageOperation(operation, payload = {}) {
+  // Self-contained: serialized by CDP or injected as a fixed function in MAIN world.
+  const fail = (error, previewCount = 0) => ({ ok: false, verified: false, error, previewCount });
+  const fresh = () => location.href === payload.expectedUrl && (!payload.expiresAt || payload.expiresAt > Date.now());
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const isFile = node => node?.type === 'file' && !node.disabled && node.getAttribute('aria-disabled') !== 'true';
+  function findUploadTarget(selector) {
+    const isFile = node => node?.matches?.('input[type=file]') && !node.disabled && node.getAttribute('aria-disabled') !== 'true';
+    if (selector !== 'auto') {
+      const nodes = document.querySelectorAll(selector);
+      if (nodes.length !== 1) return null;
+      const node = nodes[0];
+      if (isFile(node)) return node;
+      const matches = Array.from(node.querySelectorAll('input[type=file]')).filter(isFile);
+      return matches.length === 1 ? matches[0] : null;
     }
-    return media;
-  };
-  const candidates = inputs.map(input => ({ input, rank: score(input) })).sort((a,b) => b.rank-a.rank);
-  // A non-unique best target is ambiguous; never attach to a guessed input.
-  return candidates.length && (candidates.length===1 || candidates[0].rank>candidates[1].rank) ? candidates[0].input : null;
-}
-function uploadMedia() {
-  const source = el => el.currentSrc || el.getAttribute('src') || el.querySelector('source[src]')?.getAttribute('src') || '';
-  const media = Array.from(document.querySelectorAll('img,video')).filter(el => Boolean(source(el)));
-  return { media, local: media.filter(el => /^(blob:|data:)/i.test(source(el))) };
+    const inputs = Array.from(document.querySelectorAll('input[type=file]')).filter(isFile);
+    const label = /Thêm ảnh\/video|Thêm ảnh|Add photo\/video|Add photos/i;
+    const score = input => {
+      const media = /image|video/i.test(input.accept || '') ? 10 : 0;
+      if (Array.from(input.labels || []).some(el => label.test(el.getAttribute('aria-label') || el.textContent || ''))) return 100 + media;
+      let parent = input.parentElement;
+      for (let depth = 0; parent && depth < 5; depth++, parent = parent.parentElement) {
+        if (Array.from(parent.querySelectorAll('button,[role=button],[aria-label],label')).some(el =>
+          label.test(el.getAttribute('aria-label') || el.textContent || ''))) return 100 - 15 * depth + media;
+      }
+      return media;
+    };
+    const candidates = inputs.map(input => ({ input, rank: score(input) })).sort((a,b) => b.rank-a.rank);
+    // A non-unique best target is ambiguous; never attach to a guessed input.
+    return candidates.length && (candidates.length===1 || candidates[0].rank>candidates[1].rank) ? candidates[0].input : null;
+  }
+  async function captureUploadInput() {
+    const label = /^(Thêm ảnh\/video|Thêm ảnh|Add photo\/video|Add photos?)$/i;
+    const buttons = Array.from(document.querySelectorAll('button,[role=button]')).filter(el =>
+      [el.innerText, el.getAttribute('aria-label')].some(value => label.test(String(value || '').trim())));
+    if (buttons.length !== 1 || buttons[0].disabled || buttons[0].getAttribute('aria-disabled') === 'true' || !fresh()) return null;
+    const proto = HTMLInputElement.prototype;
+    const originalClick = HTMLInputElement.prototype.click;
+    const originalPicker = HTMLInputElement.prototype.showPicker;
+    const clickDescriptor = Object.getOwnPropertyDescriptor(proto, 'click');
+    const pickerDescriptor = Object.getOwnPropertyDescriptor(proto, 'showPicker');
+    const captured = new Set();
+    const intercept = input => { if (isFile(input)) captured.add(input); };
+    const captureClick = event => {
+      if (event.target?.type === 'file') { event.preventDefault(); intercept(event.target); }
+    };
+    let listenerAttached = false;
+    try {
+      proto.click = function(...args) {
+        if (this.type === 'file') { intercept(this); return; }
+        return Reflect.apply(originalClick, this, args);
+      };
+      proto.showPicker = function(...args) {
+        if (this.type === 'file') { intercept(this); return; }
+        return Reflect.apply(originalPicker, this, args);
+      };
+      document.addEventListener('click', captureClick, true);
+      listenerAttached = true;
+      buttons[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      const deadline = Date.now() + 2000;
+      while (!captured.size && fresh() && Date.now() < deadline) await sleep(Math.min(50, Math.max(0, deadline - Date.now())));
+      return fresh() && captured.size === 1 ? [...captured][0] : null;
+    } finally {
+      try {
+        if (clickDescriptor) Object.defineProperty(proto, 'click', clickDescriptor);
+        else delete proto.click;
+      } finally {
+        try {
+          if (pickerDescriptor) Object.defineProperty(proto, 'showPicker', pickerDescriptor);
+          else delete proto.showPicker;
+        } finally {
+          if (listenerAttached) document.removeEventListener('click', captureClick, true);
+        }
+      }
+    }
+  }
+  async function resolveTarget(selector) {
+    const input = findUploadTarget(selector);
+    if (input) return { input, captured: false };
+    // Do not click a picker when DOM file inputs exist but the target is ambiguous.
+    if (selector !== 'auto' || document.querySelectorAll('input[type=file]').length) return null;
+    const capturedInput = await captureUploadInput();
+    return capturedInput ? { input: capturedInput, captured: true } : null;
+  }
+  const media = () => Array.from(document.querySelectorAll('img,video'));
+  const previewCount = baseline => media().filter(el => !baseline.includes(el) && el.getClientRects().length > 0 &&
+    (Number(el.naturalWidth) > 0 || Number(el.readyState) > 0)).length;
+  if (!fresh()) return operation === 'datatransfer' ? fail('upload_target_changed') : null;
+  if (operation === 'baseline') return media();
+  if (operation === 'preview') {
+    const count = previewCount(payload.baseline);
+    return { verified: count > 0, previewCount: count };
+  }
+  const selector = String(payload.selector || 'auto');
+  if (operation === 'target') return resolveTarget(selector);
+  if (operation !== 'datatransfer') return fail('upload_method_invalid');
+  const mime = { png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', gif:'image/gif', webp:'image/webp', mp4:'video/mp4', mov:'video/quicktime', m4v:'video/x-m4v', webm:'video/webm' };
+  const name = String(payload.fileName || ''), ext = name.split('.').pop().toLowerCase();
+  if (!name || /[\\/:]/.test(name) || !Object.hasOwn(mime, ext) || typeof payload.base64 !== 'string' ||
+      !Number.isSafeInteger(payload.size) || payload.size < 0 || payload.size > 25*1024*1024 ||
+      payload.base64.length > 4*Math.ceil(25*1024*1024/3)) return fail('upload_payload_invalid');
+  let transfer;
+  try {
+    const decoded = atob(payload.base64);
+    if (decoded.length !== payload.size) return fail('upload_payload_invalid');
+    transfer = new DataTransfer();
+    transfer.items.add(new File([Uint8Array.from(decoded, char => char.charCodeAt(0))], name, { type: mime[ext] }));
+  } catch { return fail('upload_payload_invalid'); }
+  let target, dropTarget;
+  try {
+    target = await resolveTarget(selector);
+    if (!target && selector !== 'auto') {
+      const nodes = document.querySelectorAll(selector);
+      const custom = nodes.length === 1 ? nodes[0] : null;
+      if (custom && !custom.matches('input,textarea,select,button,a') && !custom.querySelector('input[type=file]') && custom.getAttribute('aria-disabled') !== 'true') dropTarget = custom;
+    }
+  } catch { return fail('file_input_not_found'); }
+  if (!target && !dropTarget) return fail('file_input_not_found');
+  const before = media();
+  const input = target?.input;
+  try {
+    if (!fresh() || (input ? (!isFile(input) || (!target.captured && !input.isConnected)) : !dropTarget.isConnected)) return fail('upload_target_changed');
+    if (input) {
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
+      for (const type of ['dragenter','dragover','drop']) dropTarget.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    }
+  } catch { return fail('upload_datatransfer_failed'); }
+  const deadline = Date.now() + Math.max(0, Math.min(Number(payload.waitPreviewMs) || 0, 60000));
+  let count = 0;
+  do {
+    if (!fresh()) return fail('upload_target_changed', count);
+    count = previewCount(before);
+    if (count > 0) return { ok: true, verified: true, previewCount: count };
+    if (Date.now() >= deadline) break;
+    await sleep(Math.min(200, Math.max(0, deadline - Date.now())));
+  } while (true);
+  return fail('preview_not_seen', count);
 }
 async function uploadWithDebugger(command, tab) {
   const p = command.payload || {};
   const target = { tabId: tab.id };
   const fail = (error, fallbackSafe = false, previewCount = 0) => ({ ok: false, verified: false, error, fallbackSafe, previewCount });
-  let attached = false, mutationStarted = false;
+  let attached = false, mutationStarted = false, resolvingTarget = false, selection;
   const fresh = () => !command.expiresAt || command.expiresAt > Date.now();
-  const evaluate = async expression => {
-    const response = await chrome.debugger.sendCommand(target, 'Runtime.evaluate', { expression, objectGroup: 'nhd-upload' });
+  const pagePayload = { expectedUrl: p.expectedUrl, selector: p.selector, expiresAt: command.expiresAt };
+  const evaluate = async (op) => {
+    const response = await chrome.debugger.sendCommand(target, 'Runtime.evaluate', {
+      expression: '(' + uploadPageOperation.toString() + ')(' + JSON.stringify(op) + ',' + JSON.stringify(pagePayload) + ')',
+      awaitPromise: true, objectGroup: 'nhd-upload'
+    });
     if (response.exceptionDetails) throw new Error('upload_target_error');
     return response.result;
   };
+  const call = (objectId, functionDeclaration, args = [], returnByValue = true) =>
+    chrome.debugger.sendCommand(target, 'Runtime.callFunctionOn', { objectId, functionDeclaration, arguments: args, returnByValue, awaitPromise: true, objectGroup: 'nhd-upload' });
+  const valid = result => !result.exceptionDetails && result.result?.value === true;
   try {
-    // Never detach a different debugger session if attach fails.
     try { await chrome.debugger.attach(target, '1.3'); attached = true; }
     catch (error) {
       return fail(/already attached|another debugger|being debugged/i.test(String(error?.message || error)) ? 'debugger_busy' : 'debugger_unavailable', true);
     }
     const current = await chrome.tabs.get(tab.id);
     if (!fresh() || current.url !== p.expectedUrl || current.discarded) return fail('upload_target_changed');
-    const selector = JSON.stringify(String(p.selector || 'auto'));
-    const expectedUrl = JSON.stringify(p.expectedUrl);
-    const input = await evaluate('(location.href === ' + expectedUrl + ' ? (' + findUploadTarget.toString() + ')(' + selector + ') : null)');
-    if (!input?.objectId || input.subtype === 'null') return fail('file_input_not_found', true);
-    const baseline = await evaluate('(' + uploadMedia.toString() + ')()');
+    resolvingTarget = true;
+    selection = await evaluate('target');
+    resolvingTarget = false;
+    if (!selection?.objectId || selection.subtype === 'null') return fail('file_input_not_found', true);
+    const input = await call(selection.objectId, 'function(){return this.input;}', [], false);
+    if (input.exceptionDetails || !input.result?.objectId || input.result.subtype === 'null') return fail('file_input_not_found', true);
+    const baseline = await evaluate('baseline');
     if (!baseline?.objectId || !fresh()) return fail('upload_target_changed');
-    const preflight = await chrome.debugger.sendCommand(target, 'Runtime.callFunctionOn', {
-      objectId: input.objectId, functionDeclaration: 'function(expectedUrl){return location.href===expectedUrl && this.isConnected && this.type==="file" && !this.disabled;}',
-      arguments: [{ value: p.expectedUrl }], returnByValue: true
-    });
-    if (preflight.exceptionDetails || preflight.result?.value !== true || !fresh() || (await chrome.tabs.get(tab.id)).url !== p.expectedUrl) return fail('upload_target_changed');
-    // The call can have mutated the page even when its response is missing.
+    const preflight = await call(selection.objectId, 'function(expectedUrl){const input=this.input;return location.href===expectedUrl && (input.isConnected || this.captured===true) && input.type==="file" && !input.disabled && input.getAttribute("aria-disabled")!=="true";}', [{ value: p.expectedUrl }]);
+    if (!valid(preflight) || !fresh() || (await chrome.tabs.get(tab.id)).url !== p.expectedUrl) return fail('upload_target_changed');
+    // Observe native CDP events so a detached picker gets only missing events, never duplicates.
+    const observe = await call(selection.objectId, 'function(){if(this.captured){this.seen=new Set();this.listener=e=>this.seen.add(e.type);for(const type of ["input","change"])this.input.addEventListener(type,this.listener,true);}return true;}');
+    if (!valid(observe) || !fresh()) return fail('upload_target_changed');
     mutationStarted = true;
-    await chrome.debugger.sendCommand(target, 'DOM.setFileInputFiles', { files: [p.path], objectId: input.objectId });
+    await chrome.debugger.sendCommand(target, 'DOM.setFileInputFiles', { files: [p.path], objectId: input.result.objectId });
+    const events = await call(selection.objectId, 'function(expectedUrl,expiresAt){if(location.href!==expectedUrl || (expiresAt && Date.now()>=expiresAt))return false;if(this.captured){if(!this.seen.has("change")&&!this.input.files?.length)return false;for(const type of ["input","change"])if(!this.seen.has(type))this.input.dispatchEvent(new Event(type,{bubbles:true}));}return true;}', [{ value: p.expectedUrl }, { value: command.expiresAt || 0 }]);
+    if (!valid(events)) return fail('upload_verification_failed');
     const deadline = Date.now() + Math.max(0, Math.min(Number(p.waitPreviewMs) || 0, 60000));
-    let previewCount = 0;
+    let count = 0;
     do {
-      const check = await chrome.debugger.sendCommand(target, 'Runtime.callFunctionOn', {
-        objectId: baseline.objectId,
-        functionDeclaration: 'function(input, expectedUrl) { if (location.href !== expectedUrl) return { changed:true }; const current = (' + uploadMedia.toString() + ')(); const newMedia = current.media.filter(el => !this.media.includes(el) && el.getClientRects().length); const selected = input.files?.length > 0; return { previewCount: current.local.length + (selected ? newMedia.filter(el => !current.local.includes(el)).length : 0), verified: current.local.length > this.local.length || (selected && newMedia.length > 0) }; }',
-        arguments: [{ objectId: input.objectId }, { value: p.expectedUrl }],
-        returnByValue: true
-      });
+      const check = await call(baseline.objectId,
+        'function(expectedUrl){return (' + uploadPageOperation.toString() + ')("preview",{expectedUrl,baseline:this});}',
+        [{ value: p.expectedUrl }]);
       if (check.exceptionDetails) return fail('upload_verification_failed');
       const value = check.result?.value;
-      if (!value || value.changed) return fail('upload_target_changed');
-      previewCount = Number(value.previewCount) || 0;
-      if (value.verified) return { ok: true, verified: true, previewCount };
+      if (!value) return fail('upload_target_changed');
+      count = Number(value.previewCount) || 0;
+      if (value.verified) return { ok: true, verified: true, previewCount: count };
       if (Date.now() >= deadline || !fresh()) break;
       await sleep(Math.min(200, Math.max(0, deadline - Date.now())));
     } while (true);
-    return fail('preview_not_seen', false, previewCount);
+    return fail('preview_not_seen', false, count);
   } catch {
-    return fail(mutationStarted ? 'upload_debugger_failed' : 'upload_target_error', !mutationStarted);
+    return fail(mutationStarted ? 'upload_debugger_failed' : 'upload_target_error', !mutationStarted && !resolvingTarget);
   } finally {
-    if (attached) { await chrome.debugger.detach(target).catch(() => {}); }
+    if (attached) {
+      if (selection?.objectId) await call(selection.objectId, 'function(){if(this.listener)for(const type of ["input","change"])this.input.removeEventListener(type,this.listener,true);return true;}').catch(() => {});
+      await chrome.debugger.detach(target).catch(() => {});
+    }
   }
 }
 
@@ -186,14 +306,18 @@ async function executeFileUpload(command, tabId) {
   const tab = await chrome.tabs.get(tabId);
   if (tab.discarded || !/^https?:\/\//i.test(tab.url || '') || tab.url !== p.expectedUrl) return fail('upload_target_changed');
   if (command.expiresAt && command.expiresAt <= Date.now()) return fail('upload_target_changed');
-  if (p.method === 'debugger') {
-    if (typeof p.path !== 'string' || !p.path || !Number.isSafeInteger(p.size) || p.size < 0 || p.size > 1024 * 1024 * 1024) return fail('upload_payload_invalid');
-    const release = await protectTab(tab);
-    try { return await uploadWithDebugger(command, tab); }
-    finally { await release().catch(() => {}); }
-  }
-  const response = await executeDomCommand({ ...command, tabId, type: 'upload_file' });
-  return response.result || fail(response.error || 'upload_failed');
+  const release = await protectTab(tab);
+  try {
+    if (p.method === 'debugger') {
+      if (typeof p.path !== 'string' || !p.path || !Number.isSafeInteger(p.size) || p.size < 0 || p.size > 1024 * 1024 * 1024) return fail('upload_payload_invalid');
+      return await uploadWithDebugger(command, tab);
+    }
+    // Never retry a MAIN-world action after an ambiguous response.
+    const results = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN',
+      func: uploadPageOperation, args: ['datatransfer', { ...p, expiresAt: command.expiresAt || 0 }] });
+    return results.length === 1 && results[0].result ? results[0].result : fail('upload_failed');
+  } catch { return fail('upload_failed'); }
+  finally { await release().catch(() => {}); }
 }
 
 async function executeBackgroundCommand(command) {
