@@ -63,7 +63,7 @@ async function browserIdentity() {
   const stored = await chrome.storage.local.get(['browserLabel']);
   // Brand is stable for the worker lifetime; the editable label is read afresh on every request.
   if (!browserBrandPromise) browserBrandPromise = detectBrand().catch(error => { browserBrandPromise = null; throw error; });
-  return { browserId, browser: await browserBrandPromise, browserLabel: String(stored.browserLabel || '').slice(0, 60), userAgent: (navigator.userAgent || '').slice(0, 300) };
+  return { browserId, browser: await browserBrandPromise, browserLabel: String(stored.browserLabel || '').slice(0, 60), userAgent: (navigator.userAgent || '').slice(0, 300), extensionVersion: String(chrome.runtime.getManifest?.()?.version || '') };
 }
 async function withIdentity(path, init) {
   if (!path.startsWith('/api/coc-coc-bridge/') || typeof init.body !== 'string') return init;
@@ -81,7 +81,8 @@ async function sendTelemetry(payload) { return jsonFetch('/api/chat-health/repor
 async function sendDomPulse(payload, tab) {
   const tabId = Number.isInteger(tab?.id) ? tab.id : null;
   if (!Number.isInteger(tabId)) return { ok: false, commands: [] };
-  return jsonFetch('/api/coc-coc-bridge/pulse', { method: 'POST', body: JSON.stringify({ ...payload, tabId, windowId: Number.isInteger(tab?.windowId) ? tab.windowId : null, active: Boolean(tab?.active), title: tab?.title || payload?.pageTitle || '', url: tab?.url || payload?.pageUrl || '' }) });
+  const agentWindow = agentTabMeta(tab, await getAgentWindow()).agentWindow;
+  return jsonFetch('/api/coc-coc-bridge/pulse', { method: 'POST', body: JSON.stringify({ ...payload, agentWindow, tabId, windowId: Number.isInteger(tab?.windowId) ? tab.windowId : null, active: Boolean(tab?.active), title: tab?.title || payload?.pageTitle || '', url: tab?.url || payload?.pageUrl || '' }) });
 }
 async function sendDomResult(payload, imageResult = false) { return jsonFetch(imageResult ? '/api/coc-coc-bridge/image-result' : '/api/coc-coc-bridge/result', { method: 'POST', body: JSON.stringify(payload || {}) }); }
 async function closeDomTab(tabId) { if (Number.isInteger(tabId)) { try { await jsonFetch('/api/coc-coc-bridge/tab-closed', { method: 'POST', body: JSON.stringify({ tabId }) }); } catch {} } }
@@ -95,21 +96,35 @@ async function uploadPageOperation(operation, payload = {}) {
   const fail = (error, previewCount = 0) => ({ ok: false, verified: false, error, previewCount });
   const fresh = () => location.href === payload.expectedUrl && (!payload.expiresAt || payload.expiresAt > Date.now());
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const fileName = String(payload.fileName || '');
+  const isVideo = /\.(mp4|mov|m4v|webm)$/i.test(fileName);
+  const isImage = /\.(png|jpe?g|gif|webp)$/i.test(fileName);
+  const videoLabel = /^(Thêm video|Add video|Tải video lên|Upload video)$/i;
+  const desktopLabel = /^(Tải lên từ máy tính|Upload from desktop)$/i;
+  const combinedLabel = /^(Thêm ảnh\/video|Add photo\/video)$/i;
+  const acceptParts = node => String(node?.accept || '').toLowerCase().split(',').map(x => x.trim()).filter(Boolean);
+  const acceptsVideo = node => {
+    const parts = acceptParts(node);
+    const ext = '.' + fileName.split('.').pop().toLowerCase();
+    return !parts.length || parts.some(x => x === '*/*' || x.startsWith('video/') || x === ext);
+  };
   const isFile = node => node?.type === 'file' && !node.disabled && node.getAttribute('aria-disabled') !== 'true';
   function findUploadTarget(selector) {
-    const isFile = node => node?.matches?.('input[type=file]') && !node.disabled && node.getAttribute('aria-disabled') !== 'true';
+    const isFile = node => node?.matches?.('input[type=file]') && !node.disabled && node.getAttribute('aria-disabled') !== 'true' && (!isVideo || acceptsVideo(node));
     if (selector !== 'auto') {
       const nodes = document.querySelectorAll(selector);
       if (nodes.length !== 1) return null;
       const node = nodes[0];
-      if (isFile(node)) return node;
+      if (node?.matches?.('input[type=file]')) return isFile(node) ? node : null;
       const matches = Array.from(node.querySelectorAll('input[type=file]')).filter(isFile);
       return matches.length === 1 ? matches[0] : null;
     }
     const inputs = Array.from(document.querySelectorAll('input[type=file]')).filter(isFile);
-    const label = /Thêm ảnh\/video|Thêm ảnh|Add photo\/video|Add photos/i;
+    const label = isVideo ? /Thêm ảnh\/video|Add photo\/video|Thêm video|Add video|Tải video lên|Upload video|Tải lên từ máy tính|Upload from desktop/i : /Thêm ảnh\/video|Thêm ảnh|Add photo\/video|Add photos/i;
     const score = input => {
-      const media = /image|video/i.test(input.accept || '') ? 10 : 0;
+      const parts = acceptParts(input);
+      const media = isVideo ? (parts.some(x => x.startsWith('video/') || x === '.' + fileName.split('.').pop().toLowerCase()) ? 1000 : parts.includes('*/*') ? 500 : 0)
+        : (isImage && parts.some(x => x.startsWith('image/')) ? 1000 : (/image|video/i.test(input.accept || '') ? 10 : 0));
       if (Array.from(input.labels || []).some(el => label.test(el.getAttribute('aria-label') || el.textContent || ''))) return 100 + media;
       let parent = input.parentElement;
       for (let depth = 0; parent && depth < 5; depth++, parent = parent.parentElement) {
@@ -122,11 +137,28 @@ async function uploadPageOperation(operation, payload = {}) {
     // A non-unique best target is ambiguous; never attach to a guessed input.
     return candidates.length && (candidates.length===1 || candidates[0].rank>candidates[1].rank) ? candidates[0].input : null;
   }
+  const visible = el => {
+    const rect = el.getBoundingClientRect();
+    if (!el.getClientRects().length || rect.width <= 0 || rect.height <= 0) return false;
+    for (let node = el; node; node = node.parentElement) {
+      const style = window.getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || Number(style.opacity) === 0) return false;
+    }
+    return true;
+  };
+  const disabled = el => el.disabled || el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true';
+  const hasLabel = (el, label) => [el.innerText, el.getAttribute('aria-label')].some(value => label.test(String(value || '').trim()));
   async function captureUploadInput() {
-    const label = /^(Thêm ảnh\/video|Thêm ảnh|Add photo\/video|Add photos?)$/i;
-    const buttons = Array.from(document.querySelectorAll('button,[role=button]')).filter(el =>
-      [el.innerText, el.getAttribute('aria-label')].some(value => label.test(String(value || '').trim())));
-    if (buttons.length !== 1 || buttons[0].disabled || buttons[0].getAttribute('aria-disabled') === 'true' || !fresh()) return null;
+    const label = /^(Thêm ảnh\/video|Thêm ảnh|Add photo\/video|Add photos?|Tải ảnh lên|Tải ảnh bìa lên|Upload photo|Upload cover photo)$/i;
+    const controls = Array.from(document.querySelectorAll('button,[role=button],[role=menuitem]')).filter(visible);
+    let buttons;
+    if (isVideo) {
+      const specific = controls.filter(el => hasLabel(el, videoLabel));
+      const combined = controls.filter(el => hasLabel(el, combinedLabel));
+      const desktop = controls.filter(el => hasLabel(el, desktopLabel));
+      buttons = specific.length ? specific : combined.length ? combined : desktop;
+    } else buttons = controls.filter(el => hasLabel(el, label));
+    if (buttons.length !== 1 || disabled(buttons[0]) || !fresh()) return null;
     const proto = HTMLInputElement.prototype;
     const originalClick = HTMLInputElement.prototype.click;
     const originalPicker = HTMLInputElement.prototype.showPicker;
@@ -152,7 +184,8 @@ async function uploadPageOperation(operation, payload = {}) {
       buttons[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
       const deadline = Date.now() + 2000;
       while (!captured.size && fresh() && Date.now() < deadline) await sleep(Math.min(50, Math.max(0, deadline - Date.now())));
-      return fresh() && captured.size === 1 ? [...captured][0] : null;
+      const candidate = captured.size === 1 ? [...captured][0] : null;
+      return fresh() && candidate && (!isVideo || acceptsVideo(candidate)) ? candidate : null;
     } finally {
       try {
         if (clickDescriptor) Object.defineProperty(proto, 'click', clickDescriptor);
@@ -176,14 +209,49 @@ async function uploadPageOperation(operation, payload = {}) {
     return capturedInput ? { input: capturedInput, captured: true } : null;
   }
   const media = () => Array.from(document.querySelectorAll('img,video'));
-  const previewCount = baseline => media().filter(el => !baseline.includes(el) && el.getClientRects().length > 0 &&
-    (Number(el.naturalWidth) > 0 || Number(el.readyState) > 0)).length;
+  const mediaSrc = el => String(el.currentSrc || el.src || '');
+  // Profile cover previews can reuse an existing image node; snapshot its source, not only its identity.
+  // A newly enabled, unique "Save changes" control is an additional Facebook Profile-only pending-preview signal.
+  // Never click or submit it.
+  const profileSaveControls = () => /^(?:www\.|m\.|web\.)?facebook\.com$/i.test(location.hostname || '')
+    ? Array.from(document.querySelectorAll('button,[role=button]')).filter(el =>
+        visible(el) && !disabled(el) && hasLabel(el, /^(Lưu thay đổi|Save changes)$/i))
+    : [];
+  const isVideoElement = el => String(el.tagName || '').toLowerCase() === 'video';
+  const videoSources = el => [String(el.src || ''), String(el.currentSrc || '')].filter(Boolean);
+  const metaBusiness = /^business\.facebook\.com$/i.test(location.hostname || '');
+  const videoSignals = () => {
+    if (!isVideo || !metaBusiness) return null;
+    // Only a new explicit media-upload status is proof that the page is processing media.
+    // Generic progress bars, filenames and editor controls can appear without upload.
+    const uploadStatus = /^(?:Đang tải (?:file phương tiện|tệp phương tiện|video) lên|Uploading (?:media file|video file|media|video))(?:\s*(?:\.{1,3}|…|:|–|-))?(?:\s+\d{1,3}\s*%)?[\s.…]*$/i;
+    return String(document.body?.innerText || '').split(/\r?\n/).some(line => uploadStatus.test(line.trim()));
+  };
+  const previewBaseline = () => ({
+    media: new Map(media().map(el => [el, mediaSrc(el)])),
+    saveCount: profileSaveControls().length,
+    ...(isVideo ? { videoSources: new Set(media().filter(isVideoElement).flatMap(videoSources)), signals: videoSignals() } : {})
+  });
+  const previewResult = baseline => {
+    const count = media().filter(el => visible(el) && (Number(el.naturalWidth) > 0 || Number(el.readyState) > 0) &&
+      (!baseline.media.has(el) || (!!mediaSrc(el) && baseline.media.get(el) !== mediaSrc(el)))).length;
+    if (isVideo) {
+      // A new blob-backed video preview can precede metadata. For other sources
+      // require loaded video data and visibility. Images, empty video shells and
+      // rerenders of a video source already present at baseline are not evidence.
+      const previewCount = media().filter(el => isVideoElement(el) &&
+        videoSources(el).some(src => !baseline.videoSources.has(src) &&
+          (/^blob:/i.test(src) || (visible(el) && Number(el.readyState) > 0)))).length;
+      const signal = videoSignals() === true && baseline.signals === false;
+      const evidence = previewCount > 0 ? 'video_preview' : signal ? 'media_upload_progress' : null;
+      return { verified: evidence !== null, previewCount, ...(evidence ? { videoAccepted: true, evidence, status: 'confirmed' } : {}) };
+    }
+    const saveReady = baseline.saveCount === 0 && profileSaveControls().length === 1;
+    return { verified: count > 0 || saveReady, previewCount: count };
+  };
   if (!fresh()) return operation === 'datatransfer' ? fail('upload_target_changed') : null;
-  if (operation === 'baseline') return media();
-  if (operation === 'preview') {
-    const count = previewCount(payload.baseline);
-    return { verified: count > 0, previewCount: count };
-  }
+  if (operation === 'baseline') return previewBaseline();
+  if (operation === 'preview') return previewResult(payload.baseline);
   const selector = String(payload.selector || 'auto');
   if (operation === 'target') return resolveTarget(selector);
   if (operation !== 'datatransfer') return fail('upload_method_invalid');
@@ -209,10 +277,10 @@ async function uploadPageOperation(operation, payload = {}) {
     }
   } catch { return fail('file_input_not_found'); }
   if (!target && !dropTarget) return fail('file_input_not_found');
-  const before = media();
+  const before = previewBaseline();
   const input = target?.input;
   try {
-    if (!fresh() || (input ? (!isFile(input) || (!target.captured && !input.isConnected)) : !dropTarget.isConnected)) return fail('upload_target_changed');
+    if (!fresh() || (input ? (!isFile(input) || (isVideo && !acceptsVideo(input)) || (!target.captured && !input.isConnected)) : !dropTarget.isConnected)) return fail('upload_target_changed');
     if (input) {
       input.files = transfer.files;
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -221,24 +289,26 @@ async function uploadPageOperation(operation, payload = {}) {
       for (const type of ['dragenter','dragover','drop']) dropTarget.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }));
     }
   } catch { return fail('upload_datatransfer_failed'); }
-  const deadline = Date.now() + Math.max(0, Math.min(Number(payload.waitPreviewMs) || 0, 60000));
+  const deadline = Date.now() + Math.max(0, Math.min(Number(payload.waitPreviewMs) || 0, isVideo ? 15000 : 60000));
   let count = 0;
   do {
     if (!fresh()) return fail('upload_target_changed', count);
-    count = previewCount(before);
-    if (count > 0) return { ok: true, verified: true, previewCount: count };
+    const preview = previewResult(before);
+    count = preview.previewCount;
+    if (preview.verified) return { ok: true, ...preview };
     if (Date.now() >= deadline) break;
     await sleep(Math.min(200, Math.max(0, deadline - Date.now())));
   } while (true);
-  return fail('preview_not_seen', count);
+  return { ...fail('preview_not_seen', count), ...(isVideo ? { status: 'unconfirmed', reason: 'page_acceptance_not_observed' } : {}) };
 }
 async function uploadWithDebugger(command, tab) {
   const p = command.payload || {};
   const target = { tabId: tab.id };
   const fail = (error, fallbackSafe = false, previewCount = 0) => ({ ok: false, verified: false, error, fallbackSafe, previewCount });
-  let attached = false, mutationStarted = false, resolvingTarget = false, selection;
+  let attached = false, ownSession = false, mutationStarted = false, resolvingTarget = false, selection;
   const fresh = () => !command.expiresAt || command.expiresAt > Date.now();
-  const pagePayload = { expectedUrl: p.expectedUrl, selector: p.selector, expiresAt: command.expiresAt };
+  const pagePayload = { expectedUrl: p.expectedUrl, selector: p.selector, expiresAt: command.expiresAt, fileName: p.fileName };
+  const isVideo = /\.(mp4|mov|m4v|webm)$/i.test(String(p.fileName || ''));
   const evaluate = async (op) => {
     const response = await chrome.debugger.sendCommand(target, 'Runtime.evaluate', {
       expression: '(' + uploadPageOperation.toString() + ')(' + JSON.stringify(op) + ',' + JSON.stringify(pagePayload) + ')',
@@ -251,7 +321,8 @@ async function uploadWithDebugger(command, tab) {
     chrome.debugger.sendCommand(target, 'Runtime.callFunctionOn', { objectId, functionDeclaration, arguments: args, returnByValue, awaitPromise: true, objectGroup: 'nhd-upload' });
   const valid = result => !result.exceptionDetails && result.result?.value === true;
   try {
-    try { await chrome.debugger.attach(target, '1.3'); attached = true; }
+    await ensureAgentVisibleIfOwned(tab.id);
+    try { ownSession = await sharedDebuggerAttach(target); attached = true; }
     catch (error) {
       return fail(/already attached|another debugger|being debugged/i.test(String(error?.message || error)) ? 'debugger_busy' : 'debugger_unavailable', true);
     }
@@ -265,7 +336,7 @@ async function uploadWithDebugger(command, tab) {
     if (input.exceptionDetails || !input.result?.objectId || input.result.subtype === 'null') return fail('file_input_not_found', true);
     const baseline = await evaluate('baseline');
     if (!baseline?.objectId || !fresh()) return fail('upload_target_changed');
-    const preflight = await call(selection.objectId, 'function(expectedUrl){const input=this.input;return location.href===expectedUrl && (input.isConnected || this.captured===true) && input.type==="file" && !input.disabled && input.getAttribute("aria-disabled")!=="true";}', [{ value: p.expectedUrl }]);
+    const preflight = await call(selection.objectId, 'function(expectedUrl,isVideo,fileName){const input=this.input;const parts=String(input.accept||"").toLowerCase().split(",").map(x=>x.trim()).filter(Boolean);const compatible=!isVideo||!parts.length||parts.some(x=>x==="*/*"||x.startsWith("video/")||x==="."+fileName.split(".").pop().toLowerCase());return location.href===expectedUrl && (input.isConnected || this.captured===true) && input.type==="file" && !input.disabled && input.getAttribute("aria-disabled")!=="true" && compatible;}', [{ value: p.expectedUrl }, { value: isVideo }, { value: p.fileName || '' }]);
     if (!valid(preflight) || !fresh() || (await chrome.tabs.get(tab.id)).url !== p.expectedUrl) return fail('upload_target_changed');
     // Observe native CDP events so a detached picker gets only missing events, never duplicates.
     const observe = await call(selection.objectId, 'function(){if(this.captured){this.seen=new Set();this.listener=e=>this.seen.add(e.type);for(const type of ["input","change"])this.input.addEventListener(type,this.listener,true);}return true;}');
@@ -274,27 +345,31 @@ async function uploadWithDebugger(command, tab) {
     await chrome.debugger.sendCommand(target, 'DOM.setFileInputFiles', { files: [p.path], objectId: input.result.objectId });
     const events = await call(selection.objectId, 'function(expectedUrl,expiresAt){if(location.href!==expectedUrl || (expiresAt && Date.now()>=expiresAt))return false;if(this.captured){if(!this.seen.has("change")&&!this.input.files?.length)return false;for(const type of ["input","change"])if(!this.seen.has(type))this.input.dispatchEvent(new Event(type,{bubbles:true}));}return true;}', [{ value: p.expectedUrl }, { value: command.expiresAt || 0 }]);
     if (!valid(events)) return fail('upload_verification_failed');
-    const deadline = Date.now() + Math.max(0, Math.min(Number(p.waitPreviewMs) || 0, 60000));
+    const deadline = Date.now() + Math.max(0, Math.min(Number(p.waitPreviewMs) || 0, isVideo ? 15000 : 60000));
     let count = 0;
     do {
       const check = await call(baseline.objectId,
-        'function(expectedUrl){return (' + uploadPageOperation.toString() + ')("preview",{expectedUrl,baseline:this});}',
-        [{ value: p.expectedUrl }]);
+        'function(expectedUrl,fileName,expiresAt){return (' + uploadPageOperation.toString() + ')("preview",{expectedUrl,fileName,expiresAt,baseline:this});}',
+        [{ value: p.expectedUrl }, { value: p.fileName || '' }, { value: command.expiresAt || 0 }]);
       if (check.exceptionDetails) return fail('upload_verification_failed');
       const value = check.result?.value;
       if (!value) return fail('upload_target_changed');
       count = Number(value.previewCount) || 0;
-      if (value.verified) return { ok: true, verified: true, previewCount: count };
+      const videoEvidence = value.videoAccepted === true && value.status !== 'unconfirmed' &&
+        ((value.evidence === 'video_preview' && Number.isSafeInteger(count) && count > 0) || value.evidence === 'media_upload_progress');
+      if (value.verified && (!isVideo || videoEvidence)) return { ok: true, verified: true, previewCount: count,
+        ...(isVideo ? { videoAccepted: true, evidence: value.evidence, status: 'confirmed' } : {}) };
       if (Date.now() >= deadline || !fresh()) break;
       await sleep(Math.min(200, Math.max(0, deadline - Date.now())));
     } while (true);
-    return fail('preview_not_seen', false, count);
+    return { ...fail('preview_not_seen', false, count), ...(isVideo ? { status: 'unconfirmed', reason: 'page_acceptance_not_observed' } : {}) };
   } catch {
     return fail(mutationStarted ? 'upload_debugger_failed' : 'upload_target_error', !mutationStarted && !resolvingTarget);
   } finally {
     if (attached) {
       if (selection?.objectId) await call(selection.objectId, 'function(){if(this.listener)for(const type of ["input","change"])this.input.removeEventListener(type,this.listener,true);return true;}').catch(() => {});
-      await chrome.debugger.detach(target).catch(() => {});
+      if (!ownSession) await chrome.debugger.sendCommand(target, 'Runtime.releaseObjectGroup', { objectGroup: 'nhd-upload' }).catch(() => {});
+      await sharedDebuggerDetach(target, ownSession);
     }
   }
 }
@@ -324,19 +399,22 @@ async function executeFileUpload(command, tabId) {
 async function saveImagePageOperation(payload = {}) {
   const max = 25 * 1024 * 1024;
   const fail = (error, reason) => ({ ok: false, error, ...(reason ? {reason} : {}) });
-  const fresh = () => location.href === payload.expectedUrl && (!payload.expiresAt || payload.expiresAt > Date.now());
-  const roots = [document];
-  for (let i = 0; i < roots.length; i++) {
-    for (const node of roots[i].querySelectorAll('*')) {
-      if (node.shadowRoot && !roots.includes(node.shadowRoot)) roots.push(node.shadowRoot);
-      if (String(node.tagName || '').toLowerCase() === 'iframe') {
-        try { if (node.contentDocument && !roots.includes(node.contentDocument)) roots.push(node.contentDocument); } catch {}
+  const staleReason = () => location.href !== payload.expectedUrl ? 'url_changed'
+    : payload.expiresAt && payload.expiresAt <= Date.now() ? 'expired' : null;
+  function collectImages() {
+    const roots = [document];
+    for (let i = 0; i < roots.length; i++) {
+      for (const node of roots[i].querySelectorAll('*')) {
+        if (node.shadowRoot && !roots.includes(node.shadowRoot)) roots.push(node.shadowRoot);
+        if (String(node.tagName || '').toLowerCase() === 'iframe') {
+          try { if (node.contentDocument && !roots.includes(node.contentDocument)) roots.push(node.contentDocument); } catch {}
+        }
       }
     }
+    return {roots, images: [...new Set(roots.flatMap(root => Array.from(root.querySelectorAll('img'))))]};
   }
-  const images = [...new Set(roots.flatMap(root => Array.from(root.querySelectorAll('img'))))];
   const srcOf = img => String(img?.currentSrc || img?.src || '');
-  const loaded = img => img?.isConnected && img.naturalWidth > 0 && img.naturalHeight > 0 && !!srcOf(img);
+  const loaded = img => img?.isConnected && img.complete !== false && img.naturalWidth > 0 && img.naturalHeight > 0 && !!srcOf(img);
   function visibleArea(img) {
     if (!loaded(img)) return 0;
     try {
@@ -360,11 +438,12 @@ async function saveImagePageOperation(payload = {}) {
   if (payload.target) {
     const t = payload.target, attr = 'data-nhd-save-image-target';
     if (typeof t.nonce !== 'string' || !/^[a-f0-9]{32}$/.test(t.nonce)) return fail('image_not_found','target_missing');
-    const matches = images.filter(node => node.getAttribute(attr) === t.nonce);
+    const matches = collectImages().images.filter(node => node.getAttribute(attr) === t.nonce);
     // Consume every matching marker synchronously before any validation/read.
     // Duplicate markers fail closed, and the same nonce can never be replayed.
     for (const node of matches) node.removeAttribute(attr);
-    if (!fresh()) return fail('image_read_failed');
+    const stale = staleReason();
+    if (stale) return fail('image_read_failed',stale);
     if (!matches.length) return fail('image_not_found','target_missing');
     if (matches.length !== 1) return fail('image_not_found','multiple_matches');
     img = matches[0];
@@ -373,25 +452,53 @@ async function saveImagePageOperation(payload = {}) {
     if (String(img.getAttribute('alt')??'') !== t.alt || String(img.getAttribute('aria-label')??'') !== t.ariaLabel) return fail('image_not_found','identity_changed');
     if (!loaded(img)) return fail('image_not_found','not_loaded');
     candidates = 1;
-  } else if (!fresh()) return fail('image_read_failed');
-  else if (payload.selector !== undefined) {
-    let matches;
-    try { matches = [...new Set(roots.flatMap(root => Array.from(root.querySelectorAll(payload.selector))))]; } catch { return fail('image_not_found'); }
-    if (matches.length !== 1 || String(matches[0].tagName || '').toLowerCase() !== 'img' || !loaded(matches[0])) return fail('image_not_found');
-    img = matches[0]; candidates = 1;
   } else {
+    const stale = staleReason();
+    if (stale) return fail('image_read_failed',stale);
+    const deadline = Math.min(Date.now() + 15000, payload.expiresAt || Infinity);
     const needle = String(payload.altContains ?? '').toLowerCase();
-    const matches = images.filter(node => !needle || [node.getAttribute('alt'),node.getAttribute('aria-label')].some(value => String(value || '').toLowerCase().includes(needle)))
-      .map(node => ({ node, area: visibleArea(node) })).filter(item => item.area > 0).sort((a,b) => b.area - a.area);
-    candidates = matches.length;
-    img = matches[0]?.node;
-    if (!img) return fail('image_not_found');
+    let reason = 'target_missing';
+    for (;;) {
+      // Recollect roots and images because ChatGPT may insert/replace them while loading.
+      const {roots, images} = collectImages();
+      if (payload.selector !== undefined) {
+        let matches;
+        try { matches = [...new Set(roots.flatMap(root => Array.from(root.querySelectorAll(payload.selector))))]; }
+        catch { return fail('image_not_found','target_missing'); }
+        if (matches.length > 1) return fail('image_not_found','multiple_matches');
+        const node = matches[0];
+        if (String(node?.tagName || '').toLowerCase() === 'img' && node.isConnected) {
+          if (loaded(node)) { img = node; candidates = 1; }
+          else reason = 'not_loaded';
+        } else reason = 'target_missing';
+      } else {
+        const matched = images.filter(node => node.isConnected && (!needle || [node.getAttribute('alt'),node.getAttribute('aria-label')].some(value => String(value || '').toLowerCase().includes(needle))));
+        const ranked = matched.map(node => ({node, area: visibleArea(node)})).filter(item => item.area > 0).sort((a,b) => b.area - a.area);
+        candidates = ranked.length;
+        img = ranked[0]?.node;
+        reason = matched.some(node => !loaded(node)) ? 'not_loaded' : 'target_missing';
+        // In a background tab, a fully loaded image may have zero visible area.
+        // Only an explicit alt query may select a hidden source; deduplicate copies by src.
+        if (!img && needle) {
+          const unique = new Map(matched.filter(loaded).map(node => [srcOf(node), node]));
+          if (unique.size > 1) return fail('image_not_found','multiple_matches');
+          if (unique.size === 1) { img = unique.values().next().value; candidates = 1; }
+        }
+      }
+      const changed = staleReason();
+      if (changed === 'url_changed') return fail('image_read_failed',changed);
+      if (Date.now() >= deadline) return fail('image_not_found',reason);
+      if (img) break;
+      await new Promise(resolve => setTimeout(resolve, Math.min(500, Math.max(0, deadline - Date.now()))));
+      if (location.href !== payload.expectedUrl) return fail('image_read_failed','url_changed');
+      if (Date.now() >= deadline) return fail('image_not_found',reason);
+    }
   }
   const src = srcOf(img);
   const kind = /^(blob|https|data):/i.exec(src)?.[1]?.toLowerCase();
-  if (!kind) return fail('image_read_failed');
+  if (!kind) return fail('image_read_failed','unsupported_src');
   const naturalWidth = img.naturalWidth, naturalHeight = img.naturalHeight;
-  const unchanged = () => fresh() && img.isConnected && srcOf(img) === src && img.naturalWidth === naturalWidth && img.naturalHeight === naturalHeight;
+  const changedReason = () => staleReason() || (!img.isConnected || srcOf(img) !== src || img.naturalWidth !== naturalWidth || img.naturalHeight !== naturalHeight ? 'image_changed' : null);
   const readBlob = blob => new Promise((resolve,reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('image_read_failed'));
@@ -424,24 +531,27 @@ async function saveImagePageOperation(payload = {}) {
     const mime = blob.type.toLowerCase().split(';')[0];
     if (!['image/png','image/jpeg','image/webp','image/gif'].includes(mime)) return fail('image_type_mismatch');
     const base64 = await readBlob(blob);
-    if (!unchanged()) return fail('image_read_failed');
+    const changed = changedReason();
+    if (changed) return fail('image_read_failed',changed);
     return {ok:true,base64,mime,naturalWidth,naturalHeight,src_kind:kind,method:'fetch',candidates};
   } catch {
     // Canvas fallback only for failed reads of the same image; tainted canvas
     // throws, and no alternate target is selected or clicked.
     try {
-      if (!unchanged()) return fail('image_read_failed');
+      const changed = changedReason();
+      if (changed) return fail('image_read_failed',changed);
       if (naturalWidth * naturalHeight > 64 * 1024 * 1024) return fail('image_too_large');
       const canvas = img.ownerDocument.createElement('canvas');
       canvas.width = naturalWidth; canvas.height = naturalHeight;
       canvas.getContext('2d').drawImage(img,0,0);
       const data = canvas.toDataURL('image/png'), prefix = 'data:image/png;base64,';
-      if (!data.startsWith(prefix)) return fail('image_read_failed');
+      if (!data.startsWith(prefix)) return fail('image_read_failed','read_failed');
       const base64 = data.slice(prefix.length);
       if (base64.length > Math.ceil(max/3)*4) return fail('image_too_large');
-      if (!unchanged()) return fail('image_read_failed');
+      const afterRead = changedReason();
+      if (afterRead) return fail('image_read_failed',afterRead);
       return {ok:true,base64,mime:'image/png',naturalWidth,naturalHeight,src_kind:kind,method:'canvas',candidates};
-    } catch { return fail('image_read_failed'); }
+    } catch { return fail('image_read_failed',changedReason() || 'read_failed'); }
   }
 }
 
@@ -451,7 +561,10 @@ async function executeSaveImage(command, tabId) {
   let release, nonce;
   try {
     const tab = await chrome.tabs.get(tabId);
-    if (tab.discarded || !/^https?:\/\//i.test(tab.url || '') || tab.url !== p.expectedUrl || (command.expiresAt && command.expiresAt <= Date.now())) return fail('image_read_failed');
+    const invalidTabReason = tab => tab.discarded ? 'tab_discarded' : !/^https?:\/\//i.test(tab.url || '') ? 'tab_not_http' : tab.url !== p.expectedUrl ? 'url_changed' : null;
+    const invalid = invalidTabReason(tab);
+    if (invalid) return fail('image_read_failed',invalid);
+    if (command.expiresAt && command.expiresAt <= Date.now()) return fail('image_read_failed','expired');
     release = await protectTab(tab);
     let target;
     if (p.selectorId) {
@@ -471,9 +584,13 @@ async function executeSaveImage(command, tabId) {
     }
     const results = await chrome.scripting.executeScript({target:{tabId},world:'MAIN',func:saveImagePageOperation,args:[{selector:p.selector,altContains:p.altContains,expectedUrl:p.expectedUrl,expiresAt:command.expiresAt||0,target}]});
     const after = await chrome.tabs.get(tabId);
-    if (after.url !== p.expectedUrl || after.discarded) return fail('image_read_failed');
-    return results.length === 1 && results[0].result ? results[0].result : fail('image_read_failed');
-  } catch { return fail('image_read_failed'); }
+    const afterInvalid = invalidTabReason(after);
+    if (afterInvalid) return fail('image_read_failed',afterInvalid);
+    const result = results.length === 1 ? results[0].result : null;
+    if (!result) return fail('image_read_failed','script_failed');
+    if (result.ok && command.expiresAt && command.expiresAt <= Date.now()) return fail('image_read_failed','expired');
+    return result;
+  } catch { return fail('image_read_failed','script_failed'); }
   finally {
     // This removes only our marker, even on injection/response failure. It is
     // not a retry of the capture; content-script expiry is the fallback.
@@ -506,36 +623,42 @@ function realKeySpec(key, literal=false) {
   const common={key:domKey,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk,modifiers};
   return [{...common,type:domKey.length===1?'keyDown':'rawKeyDown',...(domKey.length===1?{text:domKey,unmodifiedText:domKey}:{})},{...common,type:'keyUp'}];
 }
-function realKeysAfter(expectedUrl){
+function realKeysAfter(expectedUrl,limit=80){
   if(window!==top||location.href!==expectedUrl)return null;
   const el=document.activeElement;
   if(!el||el.ownerDocument!==document||['IFRAME','FRAME'].includes(el.tagName))return null;
   const tag=String(el.tagName||'').toLowerCase(),role=String(el.getAttribute('role')||'').slice(0,100);
   const hints=[el.type,el.name,el.id,el.getAttribute('autocomplete'),el.getAttribute('aria-label'),el.getAttribute('placeholder'),...Array.from(el.labels||[],l=>l.innerText)].join(' ');
   if(/\b(password|passcode|otp|cvv|cvc|card|bank|routing|secret|token|one-time-code|cc-number|cc-csc|current-password|new-password|file)\b/i.test(hints))return {tag,role,redacted:true};
-  const bounded=value=>String(value??'').slice(0,80);
-  return {tag,role,'aria-valuenow':bounded(el.getAttribute('aria-valuenow')),'aria-valuetext':bounded(el.getAttribute('aria-valuetext')),
+  const bounded=value=>String(value??'').slice(0,Math.min(limit,5000));
+  return {tag,role,contentEditable:Boolean(el.isContentEditable),'aria-valuenow':bounded(el.getAttribute('aria-valuenow')),'aria-valuetext':bounded(el.getAttribute('aria-valuetext')),
     ...('value' in el?{value:bounded(el.value)}:{}),innerText:['body','html'].includes(tag)?'':bounded(el.innerText)};
 }
 async function executeRealKeys(command,tabId){
   const p=command.payload||{},target={tabId},fail=error=>({ok:false,error});
-  let attached=false,release=null,sequence=0;
+  let attached=false,focusEmulated=false,release=null,sequence=0;
   try{
     if(typeof p.planId!=='string'||typeof p.expectedUrl!=='string'||!/^https?:\/\//i.test(p.expectedUrl))return fail('real_keys_failed');
+    const native=p.insertText!==undefined;
+    if(native&&(typeof p.insertText!=='string'||p.insertText.length<1||p.insertText.length>5000||/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(p.insertText)||p.text!==undefined||p.keys!==undefined||!p.point||p.continue===true))return fail('native_text_invalid');
     const literal=p.text!==undefined;
-    if(literal?(typeof p.text!=='string'||p.text.length<1||p.text.length>20||/[^0-9A-Za-z :.\/-]/.test(p.text)||p.keys!==undefined):(!Array.isArray(p.keys)||p.keys.length!==1))return fail('real_keys_failed');
-    const keys=literal?[...p.text]:p.keys;
+    if(!native&&(literal?(typeof p.text!=='string'||p.text.length<1||p.text.length>20||/[^0-9A-Za-z :.\/-]/.test(p.text)||p.keys!==undefined):(!Array.isArray(p.keys)||p.keys.length!==1)))return fail('real_keys_failed');
+    const keys=native?[]:literal?[...p.text]:p.keys;
     const events=keys.map(key=>realKeySpec(key,literal));
     if(events.length*2>40)return fail('real_keys_failed');
     const fresh=async()=>{
       const current=await chrome.tabs.get(tabId);
-      return !current.discarded&&current.url===p.expectedUrl&&Number(command.expiresAt)>Date.now();
+      return !current.discarded&&current.url===p.expectedUrl&&Number(command.expiresAt)>Date.now()&&(!native||isOwnedAgentTab(current,await getAgentWindow()));
     };
     if(!await fresh())return fail('real_keys_target_changed');
     const tab=await chrome.tabs.get(tabId);
     release=await protectTab(tab);
-    try {await chrome.debugger.attach(target,'1.3');attached=true;}
+    await ensureAgentVisibleIfOwned(tabId);
+    try {attached=await sharedDebuggerAttach(target);}
     catch(error){return fail(/already attached|another debugger|being debugged/i.test(String(error?.message||error))?'debugger_busy':'debugger_unavailable');}
+    // Emulate page focus for background tabs without activating the tab/window.
+    await chrome.debugger.sendCommand(target, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+    focusEmulated = true;
     const guard=async(phase,point)=>{
       if(!await fresh())return false;
       const id=command.id+'-real-'+(++sequence);
@@ -551,6 +674,21 @@ async function executeRealKeys(command,tabId){
       await chrome.debugger.sendCommand(target,'Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',buttons:0,clickCount:1});
       if(!await guard('active'))return fail('real_keys_target_changed');
     }else if(!await guard(p.continue===true?'active':'focus'))return fail('real_keys_target_changed');
+    if(native){
+      if(!await guard('active'))return fail('real_keys_target_changed');
+      const expression='('+realKeysAfter.toString()+')('+JSON.stringify(p.expectedUrl)+',5000)';
+      const before=await chrome.debugger.sendCommand(target,'Runtime.evaluate',{expression,returnByValue:true});
+      const field=before.result?.value;
+      if(before.exceptionDetails||!field||field.redacted||field.contentEditable!==true||typeof field.innerText!=='string'||field.innerText.trim()!=='')return fail('native_text_requires_empty_contenteditable');
+      if(!await guard('active'))return fail('real_keys_target_changed');
+      await chrome.debugger.sendCommand(target,'Input.insertText',{text:p.insertText});
+      await sleep(300);
+      if(!await guard('active'))return fail('real_keys_target_changed');
+      const after=await chrome.debugger.sendCommand(target,'Runtime.evaluate',{expression,returnByValue:true});
+      const actual=after.result?.value;
+      if(after.exceptionDetails||!actual||actual.redacted||actual.contentEditable!==true||actual.innerText!==p.insertText||!await fresh())return fail('native_text_mismatch');
+      return {ok:true,after:actual,keysSent:p.insertText.length};
+    }
     for(let i=0;i<events.length;i++){
       if(!await guard('active'))return fail('real_keys_target_changed');
       const [down,up]=events[i];
@@ -564,9 +702,251 @@ async function executeRealKeys(command,tabId){
     return {ok:true,after:after.result.value,keysSent:keys.length};
   }catch{return fail('real_keys_failed');}
   finally{
-    if(attached)await chrome.debugger.detach(target).catch(()=>{});
+    if(focusEmulated&&!visibilityHolds.has(tabId))await chrome.debugger.sendCommand(target, 'Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+    await sharedDebuggerDetach(target,attached);
     if(release)await release().catch(()=>{});
   }
+}
+
+// A native dialog is browser UI, not a DOM control. Never activate its tab.
+function dialogMissing(error) {
+  return /no (?:javascript )?dialog(?: is)? (?:showing|open)|no dialog/i.test(String(error?.message || error));
+}
+
+async function attachDialogDebugger(target) {
+  try { return await sharedDebuggerAttach(target); }
+  catch (error) {
+    const busy = /already attached|another debugger|being debugged/i.test(String(error?.message || error));
+    throw new Error(busy ? 'debugger_busy: dialog target already has a debugger.' : 'debugger_unavailable: ' + String(error?.message || error));
+  }
+}
+
+async function executeHandleDialog(command, tabId) {
+  const p = command.payload || {}, target = { tabId };
+  const accept = p.accept === undefined ? false : p.accept;
+  const promptText = p.promptText ?? p.prompt_text;
+  if (typeof accept !== 'boolean' || (promptText !== undefined && typeof promptText !== 'string')) throw new Error('dialog_payload_invalid');
+  const ownSession = await attachDialogDebugger(target);
+  try {
+    await chrome.debugger.sendCommand(target, 'Page.enable').catch(() => {});
+    try {
+      await chrome.debugger.sendCommand(target, 'Page.handleJavaScriptDialog', { accept, ...(promptText !== undefined ? { promptText } : {}) });
+      return { ok: true, tabId, handled: true, dialogOpen: true, accept };
+    } catch (error) {
+      if (dialogMissing(error)) return { ok: true, tabId, handled: false, dialogOpen: false, reason: 'no_dialog_showing' };
+      throw error;
+    }
+  } finally {
+    await sharedDebuggerDetach(target, ownSession);
+  }
+}
+
+async function executeTabWithDialog(command, tabId, action) {
+  const p = command.payload || {}, target = { tabId };
+  let preExistingDialogHandled = false, dialogHandled = false, dialogType, dialogMessage;
+  let phase = 'before', pending = Promise.resolve(), eventError, registered = false, stopped = false;
+  let blocked = false, timedOut = false, timer, stop;
+  const stopSignal = new Promise(resolve => { stop = resolve; });
+  const dialogFields = () => ({ dialogHandled, preExistingDialogHandled,
+    ...(dialogType !== undefined ? { dialogType } : {}), ...(dialogMessage !== undefined ? { dialogMessage } : {}) });
+  const blockedResult = () => ({ ok: false, tabId, ...dialogFields(), dialogHandled: false,
+    operationCompleted: false, reason: 'non_beforeunload_dialog_blocked' });
+  const timeoutResult = () => ({ ok: false, tabId, ...dialogFields(), operationCompleted: false,
+    reason: 'dialog_unclassified_or_tab_action_timeout' });
+  const listener = (source, method, params) => {
+    if (stopped || blocked || timedOut || source?.tabId !== tabId || method !== 'Page.javascriptDialogOpening') return;
+    dialogType = params?.type;
+    dialogMessage = params?.message;
+    // Never auto-accept an opaque or non-beforeunload modal. Do not retry it,
+    // dismiss it, or claim the tab operation finished. The caller may use
+    // explicit, task-authorized handle_dialog if appropriate.
+    if (params?.type !== 'beforeunload') {
+      blocked = true;
+      dialogHandled = false;
+      stop();
+      return;
+    }
+    const preExisting = phase === 'before';
+    pending = pending.then(async () => {
+      if (blocked || stopped || timedOut) return;
+      try {
+        await chrome.debugger.sendCommand(target, 'Page.handleJavaScriptDialog', { accept: true });
+        if (!blocked && !timedOut) {
+          dialogHandled = true;
+          if (preExisting) preExistingDialogHandled = true;
+        }
+      } catch (error) {
+        if (!dialogMissing(error)) { eventError = error; stop(); }
+      }
+    });
+  };
+  const ownSession = await attachDialogDebugger(target);
+  try {
+    chrome.debugger.onEvent.addListener(listener); registered = true;
+    // Bound a stalled tabs API / already-open dialog without blindly acting.
+    // The remaining window includes the 1200ms post-action event grace period.
+    timer = setTimeout(() => { timedOut = true; stop(); }, 8000);
+    await Promise.race([chrome.debugger.sendCommand(target, 'Page.enable'), stopSignal]);
+    await Promise.race([pending, stopSignal]);
+    if (blocked) return blockedResult();
+    if (timedOut) return timeoutResult();
+    if (eventError) throw eventError;
+    // No preflight Page.handleJavaScriptDialog call: only the verified event
+    // listener above can send accept=true.
+    phase = 'during';
+    const operate = async () => {
+      if (action === 'navigate_tab') {
+        await chrome.tabs.update(tabId, { url: String(p.url || ''), active: p.active === true });
+      } else if (action === 'reload_tab') {
+        await chrome.tabs.reload(tabId);
+      } else if (action === 'close_tab') {
+        try { await chrome.tabs.remove(tabId); }
+        catch (error) {
+          if (!preExistingDialogHandled || !/no tab with id|tab not found/i.test(String(error?.message || error))) throw error;
+        }
+      } else { throw new Error('dialog_tab_action_invalid'); }
+    };
+    await Promise.race([operate(), stopSignal]);
+    if (blocked) return blockedResult();
+    if (timedOut) return timeoutResult();
+    if (eventError) throw eventError;
+    await Promise.race([sleep(1200), stopSignal]);
+    await Promise.race([pending, stopSignal]);
+    if (blocked) return blockedResult();
+    if (timedOut) return timeoutResult();
+    if (eventError) throw eventError;
+    let result;
+    if (action === 'navigate_tab') {
+      const tab = await Promise.race([chrome.tabs.get(tabId), stopSignal]);
+      if (blocked) return blockedResult();
+      if (timedOut) return timeoutResult();
+      if (eventError) throw eventError;
+      result = { tab: tabMeta(tab) };
+    } else result = { ok: true, tabId, ...(action === 'close_tab' ? { closed: true } : {}) };
+    return { ...result, ...dialogFields() };
+  } finally {
+    stopped = true;
+    clearTimeout(timer);
+    if (registered) chrome.debugger.onEvent.removeListener(listener);
+    // Do not hang waiting for a CDP command on a blocked target.
+    await sharedDebuggerDetach(target, ownSession);
+  }
+}
+
+// Agent-window tabs keep one debugger session with page focus emulation so
+// Chrome treats them as visible even when the window is covered or behind the
+// user's window. Only tabs created by openAgentTab get a hold; never a user tab.
+const visibilityHolds = new Set();
+// TargetInfo.extensionId names a background page's own extension, not the
+// client that attached, so it cannot tell whose session a tab has. sendCommand
+// only succeeds when THIS extension is attached: use it as the ownership probe.
+async function ownsDebugger(tabId) {
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', { expression: '0', returnByValue: true });
+    return true;
+  } catch { return false; }
+}
+// Returns true when the caller created the session and must detach it.
+async function sharedDebuggerAttach(target) {
+  if (visibilityHolds.has(target.tabId)) {
+    if (await ownsDebugger(target.tabId)) return false;
+    visibilityHolds.delete(target.tabId);
+  }
+  try { await chrome.debugger.attach(target, '1.3'); }
+  catch (error) {
+    // After a service-worker restart the hold set is empty but the agent tab's
+    // session is still ours: adopt it instead of reporting debugger_busy.
+    // Probe only agent tabs: a user tab never receives a debugger command here.
+    const tab = await chrome.tabs.get(target.tabId).catch(() => null);
+    const agent = tab ? await getAgentWindow().catch(() => null) : null;
+    if (tab && isOwnedAgentTab(tab, agent) && await ownsDebugger(target.tabId)) { visibilityHolds.add(target.tabId); return false; }
+    throw error;
+  }
+  return true;
+}
+async function sharedDebuggerDetach(target, owned) {
+  if (owned && !visibilityHolds.has(target.tabId)) await chrome.debugger.detach(target).catch(() => {});
+}
+async function ensureAgentVisible(tabId) {
+  const target = { tabId };
+  if (!visibilityHolds.has(tabId) || !(await ownsDebugger(tabId))) {
+    visibilityHolds.delete(tabId);
+    try { await chrome.debugger.attach(target, '1.3'); }
+    catch (error) {
+      // Our own short-lived session (upload/keys) is fine; another client is not ours to touch.
+      if (!(await ownsDebugger(tabId))) return { visibilityHold: false, reason: 'debugger_unavailable' };
+    }
+    visibilityHolds.add(tabId);
+  }
+  try {
+    await chrome.debugger.sendCommand(target, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+    await chrome.debugger.sendCommand(target, 'Page.setWebLifecycleState', { state: 'active' }).catch(() => {});
+    return { visibilityHold: true };
+  } catch {
+    visibilityHolds.delete(tabId);
+    return { visibilityHold: false, reason: 'focus_emulation_failed' };
+  }
+}
+async function ensureAgentVisibleIfOwned(tabId) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (isOwnedAgentTab(tab, await getAgentWindow())) return ensureAgentVisible(tabId);
+  } catch {}
+  return null;
+}
+
+// The local id is profile-scoped; the session marker prevents adopting a
+// reused Chrome window id after a browser restart. Never adopt a user's window.
+const AGENT_WINDOW_KEY = 'nhdAgentWindowId';
+const AGENT_TAB_IDS_KEY = 'nhdAgentTabIds';
+async function getAgentWindow() {
+  const local = await chrome.storage.local.get([AGENT_WINDOW_KEY]);
+  const id = local[AGENT_WINDOW_KEY];
+  if (!Number.isInteger(id)) return null;
+  const session = await chrome.storage.session.get([AGENT_WINDOW_KEY, AGENT_TAB_IDS_KEY]);
+  if (session[AGENT_WINDOW_KEY] !== id) return null;
+  let win;
+  try { win = await chrome.windows.get(id); } catch { return null; }
+  if (win?.id !== id || win.type !== 'normal' || win.incognito !== false) return null;
+  const ids = session[AGENT_TAB_IDS_KEY];
+  return { ...win, ownedTabIds: new Set(Array.isArray(ids) ? ids.filter(Number.isInteger) : []) };
+}
+function isOwnedAgentTab(tab, win) {
+  return Boolean(win && tab.windowId === win.id && !tab.incognito && win.ownedTabIds?.has(tab.id));
+}
+function agentTabMeta(tab, win) {
+  return { ...tabMeta(tab), agentWindow: isOwnedAgentTab(tab, win) };
+}
+let agentWindowQueue = Promise.resolve();
+function openAgentTab(url) {
+  const work = agentWindowQueue.catch(() => {}).then(async () => {
+    let win = await getAgentWindow();
+    let tab;
+    // Do not reuse a window containing any user-created or moved-in tab.
+    if (win) {
+      const existing = await chrome.tabs.query({ windowId: win.id });
+      if (!existing.length || existing.some(t => !isOwnedAgentTab(t, win))) win = null;
+      else win.ownedTabIds = new Set(existing.map(t => t.id));
+    }
+    if (!win) {
+      win = await chrome.windows.create({ url, focused: false, state: 'normal', width: 1280, height: 900 });
+      if (!Number.isInteger(win?.id) || win.incognito !== false || win.type !== 'normal') throw new Error('agent_window_unconfirmed');
+      // Trust only the tab returned by this creation call, never a later active-tab lookup.
+      tab = win.tabs?.length === 1 ? win.tabs[0] : null;
+      win = { ...win, ownedTabIds: new Set() };
+    } else {
+      if (win.state === 'minimized') await chrome.windows.update(win.id, { state: 'normal' });
+      tab = await chrome.tabs.create({ windowId: win.id, url, active: true });
+    }
+    if (!Number.isInteger(tab?.id) || tab.windowId !== win.id || !tab.active || tab.incognito) throw new Error('agent_window_unconfirmed');
+    win.ownedTabIds.add(tab.id);
+    await chrome.storage.local.set({ [AGENT_WINDOW_KEY]: win.id });
+    await chrome.storage.session.set({ [AGENT_WINDOW_KEY]: win.id, [AGENT_TAB_IDS_KEY]: [...win.ownedTabIds] });
+    const hold = await ensureAgentVisible(tab.id);
+    return { tab: agentTabMeta(tab, win), ...hold };
+  });
+  agentWindowQueue = work;
+  return work;
 }
 
 async function executeBackgroundCommand(command) {
@@ -584,17 +964,45 @@ async function executeBackgroundCommand(command) {
   }
   if (command.type !== 'browser_command') throw new Error(`Unsupported background command ${command.type}`);
   const action = String(payload.action || '');
-  if (action === 'list_tabs') return { tabs: (await chrome.tabs.query({})).map(tabMeta) };
-  if (action === 'create_tab') return { tab: tabMeta(await chrome.tabs.create({ url: String(payload.url || ''), active: payload.active === true })) };
+  if (action === 'list_tabs') { const win = await getAgentWindow(); return { tabs: (await chrome.tabs.query({})).map(tab => agentTabMeta(tab, win)) }; }
+  if (action === 'create_tab') {
+    if (payload.agentWindow === true) {
+      const url = String(payload.url || '');
+      if (!/^https?:\/\//i.test(url)) throw new Error('HTTP/HTTPS only');
+      return openAgentTab(url);
+    }
+    return { tab: tabMeta(await chrome.tabs.create({ url: String(payload.url || ''), active: payload.active === true })) };
+  }
   const tabId = Number(payload.tabId);
   if (!Number.isInteger(tabId)) throw new Error(`tabId is required for ${action}.`);
   if (action === 'upload_file') return executeFileUpload(command, tabId);
   if (action === 'save_image') return executeSaveImage(command, tabId);
   if (action === 'real_keys') return executeRealKeys(command, tabId);
+  if (action === 'handle_dialog') return executeHandleDialog(command, tabId);
+  // Check current browser state immediately before any background mutation;
+  // cached server state cannot authorize a moved or newly active host tab.
+  let agentWin = null;
+  if (payload.backgroundMode === true || (action === 'activate_tab' && payload.agentWindow === true)) {
+    const tab = await chrome.tabs.get(tabId);
+    const win = await getAgentWindow();
+    if (isOwnedAgentTab(tab, win)) agentWin = win;
+    if (action === 'activate_tab' && (payload.agentWindow !== true || !agentWin)) throw new Error('not_in_agent_window');
+    if (payload.backgroundMode === true && ['navigate_tab','reload_tab','back_tab','forward_tab','close_tab'].includes(action)) {
+      if (tab.active && !agentWin) throw new Error('background_active_host_tab');
+      if (action === 'navigate_tab' && agentWin) payload.active = Boolean(tab.active);
+    }
+  }
+  if ((payload.acceptDialog === true || payload.accept_dialog === true) && ['navigate_tab','reload_tab','close_tab'].includes(action)) {
+    return executeTabWithDialog(command, tabId, action);
+  }
   if (action === 'activate_tab') {
+    if (payload.agentWindow === true) {
+      await chrome.tabs.update(tabId, { active: true });
+      return { tab: agentTabMeta(await chrome.tabs.get(tabId), agentWin) };
+    }
     const tab = await chrome.tabs.get(tabId); await chrome.tabs.update(tabId, { active: true }); await chrome.windows.update(tab.windowId, { focused: true }); return { tab: tabMeta(await chrome.tabs.get(tabId)) };
   }
-  if (action === 'navigate_tab') { await chrome.tabs.update(tabId, { url: String(payload.url || ''), active: payload.active === true }); return { tab: tabMeta(await chrome.tabs.get(tabId)) }; }
+  if (action === 'navigate_tab') { await chrome.tabs.update(tabId, { url: String(payload.url || ''), active: payload.active === true }); const hold = agentWin ? await ensureAgentVisible(tabId) : {}; return { tab: agentTabMeta(await chrome.tabs.get(tabId), agentWin), ...hold }; }
   if (action === 'reload_tab') { await chrome.tabs.reload(tabId); return { ok: true, tabId }; }
   if (action === 'back_tab') { await chrome.tabs.goBack(tabId); return { ok: true, tabId }; }
   if (action === 'forward_tab') { await chrome.tabs.goForward(tabId); return { ok: true, tabId }; }
@@ -617,7 +1025,8 @@ function syncTabs() {
   syncPending = (async () => {
     do {
       syncAgain = false;
-      const tabs = (await chrome.tabs.query({})).filter(tab => Number.isInteger(tab.id) && /^https?:\/\//i.test(tab.url || '')).map(tabMeta);
+      const win = await getAgentWindow();
+      const tabs = (await chrome.tabs.query({})).filter(tab => Number.isInteger(tab.id) && /^https?:\/\//i.test(tab.url || '')).map(tab => agentTabMeta(tab, win));
       await jsonFetch('/api/coc-coc-bridge/sync-tabs', { method: 'POST', body: JSON.stringify({ tabs }) });
       lastSync = Date.now();
     } while (syncAgain);
@@ -698,6 +1107,7 @@ async function executeDomCommand(command) {
   if (tab.discarded) throw new Error('tab_sleeping: Cốc Cốc tab is discarded.');
   if (!/^https?:\/\//i.test(tab.url || '')) throw new Error('bridge_missing: Cốc Cốc DOM bridge accepts HTTP/HTTPS pages only.');
   const release = await protectTab(tab);
+  await ensureAgentVisibleIfOwned(tabId);
   const message = { type: 'NHD_COC_COC_DOM_EXEC', command };
   const ensureFresh = () => {
     if (command.expiresAt && command.expiresAt <= Date.now()) throw new Error('page_slow: Cốc Cốc DOM command expired.');
@@ -726,6 +1136,11 @@ async function executeDomCommand(command) {
       }
     }
     if (!response || response.id !== command.id || typeof response.ok !== 'boolean') throw new Error('page_slow: Cốc Cốc DOM command did not return a valid response.');
+    if (response.ok && response.result && (command.type === 'page_info' || (command.type === 'snapshot' && response.result.page))) {
+      const agentWindow = agentTabMeta(await chrome.tabs.get(tabId), await getAgentWindow()).agentWindow;
+      if (command.type === 'page_info') response.result = { ...response.result, agentWindow };
+      else response.result = { ...response.result, page: { ...response.result.page, agentWindow } };
+    }
     return response;
   } finally { await release().catch(() => {}); }
 }
@@ -733,20 +1148,34 @@ async function executeDomCommand(command) {
 async function dispatchCommand(command) {
   let result;
   try {
-    if (command.expiresAt && command.expiresAt <= Date.now()) throw new Error('page_slow: Cốc Cốc DOM command expired.');
-    if (command.type === 'screenshot' || command.type === 'browser_command') {
+    if (command.expiresAt && command.expiresAt <= Date.now()) {
+      if (command.type === 'browser_command' && command.payload?.action === 'save_image') {
+        result = {id:command.id,ok:true,result:{ok:false,error:'image_read_failed',reason:'expired'}};
+      } else throw new Error('page_slow: Cốc Cốc DOM command expired.');
+    }
+    if (result) { /* expired image operation: do not dispatch */ }
+    else if (command.type === 'screenshot' || command.type === 'browser_command') {
       result = { id: command.id, ok: true, result: await executeBackgroundCommand(command) };
     } else {
       result = await executeDomCommand(command);
       if (!result.ok) result = { ...result, error: commandError(result.error) };
     }
-  } catch (error) { result = { id: command.id, ok: false, error: commandError(error) }; }
+  } catch (error) {
+    result = command.type === 'browser_command' && command.payload?.action === 'save_image'
+      ? {id:command.id,ok:true,result:{ok:false,error:'image_read_failed',reason:'script_failed'}}
+      : {id:command.id,ok:false,error:commandError(error)};
+  }
   // A failed result POST must not cause a command to be replayed.
   await sendDomResult(result, command.type === 'browser_command' && command.payload?.action === 'save_image');
 }
 
 const tabQueues = new Map();
 function queueCommand(command) {
+  // Explicit native-dialog recovery can unblock a previously stalled command.
+  // It has its own tab-scoped debugger attach and cannot activate a tab.
+  if (command.type === 'browser_command' && command.payload?.action === 'handle_dialog') {
+    return dispatchCommand(command).catch(() => {});
+  }
   const tabId = command.type === 'browser_command' || command.type === 'screenshot' ? Number(command.payload?.tabId ?? command.tabId) : command.tabId;
   const previous = tabQueues.get(tabId) || Promise.resolve();
   const work = previous.catch(() => {}).then(() => dispatchCommand(command));
@@ -844,8 +1273,53 @@ chrome.tabs.onRemoved.addListener(tabId => {
 chrome.tabs.onUpdated.addListener(() => { void syncTabs().catch(() => {}); });
 chrome.tabs.onActivated.addListener(() => { void syncTabs().catch(() => {}); });
 chrome.tabs.onCreated.addListener(() => { void syncTabs().catch(() => {}); });
+// Unpacked extensions do not pick up new files until reloaded. When the manifest
+// on disk carries a newer version and no DOM command is in flight, reload once so
+// a harness release reaches Chrome without a manual click in chrome://extensions.
+async function reloadIfDiskVersionChanged() {
+  try {
+    if (pulseReleases.size || tabQueues.size) return;
+    for (const state of protectedTabs.values()) if (state?.count > 0) return;
+    const response = await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' });
+    const disk = await response.json();
+    const loaded = chrome.runtime.getManifest().version;
+    if (disk?.version && disk.version !== loaded) {
+      // storage.session is wiped by reload: hand the agent window's tab ids to
+      // the next instance (one-shot, 2 minutes, same window only).
+      const s = await chrome.storage.session.get([AGENT_WINDOW_KEY, AGENT_TAB_IDS_KEY]);
+      if (Number.isInteger(s[AGENT_WINDOW_KEY]) && Array.isArray(s[AGENT_TAB_IDS_KEY])) {
+        await chrome.storage.local.set({ [AGENT_HANDOFF_KEY]: { windowId: s[AGENT_WINDOW_KEY], tabIds: s[AGENT_TAB_IDS_KEY].filter(Number.isInteger), at: Date.now() } });
+      }
+      chrome.runtime.reload();
+    }
+  } catch {}
+}
+const AGENT_HANDOFF_KEY = 'nhdAgentReloadHandoff';
+// Adopt only tabs that are still in the same normal, non-incognito agent window.
+// Consumed once; a browser restart drops it (onStartup) so reused ids never match.
+async function adoptAgentHandoff(maxAgeMs = 120000) {
+  try {
+    const local = await chrome.storage.local.get([AGENT_HANDOFF_KEY]);
+    const h = local[AGENT_HANDOFF_KEY];
+    if (!h) return null;
+    await chrome.storage.local.remove(AGENT_HANDOFF_KEY);
+    if (!Number.isInteger(h.windowId) || !Array.isArray(h.tabIds) || !(Date.now() - Number(h.at) <= maxAgeMs && Date.now() >= Number(h.at))) return null;
+    const session = await chrome.storage.session.get([AGENT_WINDOW_KEY]);
+    if (Number.isInteger(session[AGENT_WINDOW_KEY])) return null;
+    const local2 = await chrome.storage.local.get([AGENT_WINDOW_KEY]);
+    if (local2[AGENT_WINDOW_KEY] !== h.windowId) return null;
+    const win = await chrome.windows.get(h.windowId);
+    if (win?.type !== 'normal' || win.incognito !== false) return null;
+    const present = new Set((await chrome.tabs.query({ windowId: h.windowId })).map(t => t.id));
+    const tabIds = h.tabIds.filter(id => Number.isInteger(id) && present.has(id));
+    if (!tabIds.length) return null;
+    await chrome.storage.session.set({ [AGENT_WINDOW_KEY]: h.windowId, [AGENT_TAB_IDS_KEY]: tabIds });
+    return tabIds;
+  } catch { return null; }
+}
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === POLL_ALARM) {
+    void reloadIfDiskVersionChanged();
     void syncTabs().catch(() => {});
     void pollCommands();
   } else if (alarm.name.startsWith(DISCARD_ALARM_PREFIX)) {
@@ -853,7 +1327,9 @@ chrome.alarms.onAlarm.addListener(alarm => {
     if (Number.isInteger(tabId)) void restoreDiscardable(tabId).catch(() => {});
   }
 });
-chrome.runtime.onInstalled.addListener(() => { void injectScriptsIntoOpenTabs(); startBridge(); });
-chrome.runtime.onStartup.addListener(() => { void injectScriptsIntoOpenTabs(); startBridge(); });
+chrome.debugger?.onDetach?.addListener(source => { if (Number.isInteger(source?.tabId)) visibilityHolds.delete(source.tabId); });
+chrome.tabs.onRemoved?.addListener(tabId => { visibilityHolds.delete(tabId); });
+chrome.runtime.onInstalled.addListener(() => { void adoptAgentHandoff(); void injectScriptsIntoOpenTabs(); startBridge(); });
+chrome.runtime.onStartup.addListener(() => { void chrome.storage.local.remove(AGENT_HANDOFF_KEY).catch(() => {}); void injectScriptsIntoOpenTabs(); startBridge(); });
 void injectScriptsIntoOpenTabs();
 startBridge();

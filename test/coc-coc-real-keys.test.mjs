@@ -81,17 +81,26 @@ const dom=readFileSync(new URL('dom-bridge.js',extension),'utf8');
 const src=bg.slice(bg.indexOf('const REAL_KEY_MAP ='),bg.indexOf('async function executeBackgroundCommand('));
 
 test('debugger real key and mouse dispatch mapping; verified active target; detach on every attached exit',async()=>{
-  for(const mode of ['success','busy','stale','changed','dispatch-error']){
+  for(const mode of ['success','focus-success','busy','stale','changed','focus-changed','active-changed','dispatch-error','enable-error','disable-error']){
     const calls=[];
-    const tab={id:7,url,discarded:false};
-    const chrome={tabs:{get:async()=>mode==='stale'?{...tab,url:'https://other.example/'}:tab,sendMessage:async(_id,m)=>{
+    const tab={id:7,url,discarded:false,active:false,focused:false,visibilityState:'hidden'};
+    const focusMode=mode.startsWith('focus-');
+    let emulated=false;
+    const chrome={windows:{update:async()=>{calls.push(['window-update']);throw Error('unexpected window activation');}},tabs:{update:async()=>{calls.push(['tab-update']);throw Error('unexpected tab activation');},get:async()=>mode==='stale'?{...tab,url:'https://other.example/'}:tab,sendMessage:async(_id,m)=>{
       calls.push(['guard',m.command.payload.phase]);
-      return {id:m.command.id,ok:mode!=='changed',result:{ok:mode!=='changed'}};
+      const phase=m.command.payload.phase;
+      const ok=emulated&&mode!=='changed'&&!(mode==='focus-changed'&&phase==='focus')&&!(mode==='active-changed'&&phase==='active');
+      return {id:m.command.id,ok,result:{ok}};
     }},debugger:{
       attach:async(target,version)=>{calls.push(['attach',target.tabId,version]);if(mode==='busy')throw Error('Another debugger is already attached');},
       detach:async()=>calls.push(['detach']),
       sendCommand:async(_target,method,args)=>{
         calls.push([method,args]);
+        if(method==='Emulation.setFocusEmulationEnabled'){
+          if(args.enabled&&mode==='enable-error')throw Error('emulation unavailable');
+          if(!args.enabled&&mode==='disable-error')throw Error('cleanup failed');
+          emulated=args.enabled;
+        }
         if(mode==='dispatch-error'&&method==='Input.dispatchKeyEvent')throw Error('ambiguous');
         if(method==='Runtime.evaluate')return {result:{value:{tag:'input',value:'0'}}};
         return {};
@@ -103,21 +112,49 @@ test('debugger real key and mouse dispatch mapping; verified active target; deta
     assert.equal(spec('DIGIT_0')[0].windowsVirtualKeyCode,48);assert.equal(spec('DIGIT_0')[0].code,'Digit0');
     assert.equal(spec('ARROW_UP')[0].windowsVirtualKeyCode,38);assert.equal(spec('ARROW_UP')[0].type,'rawKeyDown');
     assert.equal(spec('SHIFT_TAB')[0].modifiers,8);assert.equal(spec(':',true)[0].code,'Semicolon');assert.equal(spec(':',true)[0].modifiers,8);
-    const r=await run({id:'cmd',expiresAt:Date.now()+60_000,payload:{expectedUrl:url,planId:'plan',keys:['DIGIT_0'],point:{x:35,y:20}}},7);
-    if(mode==='success'){
+    const r=await run({id:'cmd',expiresAt:Date.now()+60_000,payload:{expectedUrl:url,planId:'plan',keys:['DIGIT_0'],...(focusMode?{}:{point:{x:35,y:20}})}},7);
+    if(['success','focus-success','disable-error'].includes(mode)){
       assert.equal(r.ok,true);assert.equal(r.after.value,'0');
-      assert.deepEqual(calls.filter(x=>x[0]==='Input.dispatchMouseEvent').map(x=>x[1].type),['mouseMoved','mousePressed','mouseReleased']);
+      assert.deepEqual(calls.filter(x=>x[0]==='Input.dispatchMouseEvent').map(x=>x[1].type),focusMode?[]:['mouseMoved','mousePressed','mouseReleased']);
       assert.deepEqual(calls.filter(x=>x[0]==='Input.dispatchKeyEvent').map(x=>x[1].type),['keyDown','keyUp']);
       assert.equal(calls.filter(x=>x[0]==='Input.dispatchKeyEvent')[0][1].text,'0');
     }else assert.equal(r.ok,false);
     if(mode==='busy'){assert.equal(r.error,'debugger_busy');assert.ok(!calls.some(x=>x[0]==='detach'));}
     else if(mode!=='stale')assert.ok(calls.some(x=>x[0]==='detach'));
-    if(['busy','stale','changed'].includes(mode))assert.ok(!calls.some(x=>x[0]==='Input.dispatchKeyEvent'||x[0]==='Input.dispatchMouseEvent'));
+    if(['busy','stale','changed','focus-changed','enable-error'].includes(mode))assert.ok(!calls.some(x=>x[0]==='Input.dispatchKeyEvent'||x[0]==='Input.dispatchMouseEvent'));
+    if(mode==='active-changed')assert.ok(!calls.some(x=>x[0]==='Input.dispatchKeyEvent'));
+    if(['changed','focus-changed','active-changed'].includes(mode))assert.equal(r.error,'real_keys_target_changed');
+    if(['dispatch-error','enable-error'].includes(mode))assert.equal(r.error,'real_keys_failed');
+    const emulations=calls.filter(x=>x[0]==='Emulation.setFocusEmulationEnabled');
+    const attach=calls.findIndex(x=>x[0]==='attach'),detach=calls.findIndex(x=>x[0]==='detach');
+    assert.ok(!calls.some(x=>['tab-update','window-update'].includes(x[0])));
+    if(['busy','stale'].includes(mode)){
+      assert.equal(emulations.length,0);
+    }else{
+      const enable=calls.indexOf(emulations[0]);
+      assert.equal(emulations[0][1].enabled,true);
+      assert.equal(enable,attach+1);
+      for(let i=0;i<calls.length;i++){
+        if(calls[i][0]==='guard'||calls[i][0].startsWith('Input.dispatch'))assert.ok(enable<i);
+      }
+      if(mode==='enable-error'){
+        assert.equal(emulations.length,1);assert.ok(enable<detach);
+      }else{
+        assert.equal(emulations.length,2);assert.equal(emulations[1][1].enabled,false);
+        assert.equal(calls.indexOf(emulations[1])+1,detach);
+      }
+    }
   }
 });
 test('real extension uses top-frame identity and sensitive guards, detaches in finally and declares version',()=>{
   const manifest=JSON.parse(readFileSync(new URL('manifest.json',extension),'utf8'));
-  assert.equal(manifest.version,'0.5.7');assert.ok(manifest.permissions.includes('debugger'));
+  assert.equal(manifest.version,'0.5.18');assert.ok(manifest.permissions.includes('debugger'));
   assert.match(src,/finally\s*\{[\s\S]*?chrome\.debugger\.detach/);assert.match(src,/Input\.dispatchKeyEvent/);assert.match(src,/Input\.dispatchMouseEvent/);
   assert.match(dom,/real_keys_frame_unsupported/);assert.match(dom,/resolveSelector\(String\(payload\.selectorId\)\)/);assert.match(dom,/REAL_BLOCKED/);
+});
+
+test('real keys background focus emulation never activates tab or window',()=>{
+  const run=src.slice(src.indexOf('async function executeRealKeys('),src.indexOf('// A native dialog'));
+  assert.doesNotMatch(run,/chrome\.(?:tabs|windows)\.update\s*\(/);
+  assert.doesNotMatch(run,/\b(?:active|focused)\s*:\s*true\b/);
 });

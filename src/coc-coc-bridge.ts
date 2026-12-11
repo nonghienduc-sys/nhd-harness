@@ -16,12 +16,27 @@ function validNativeTabId(id: number) {
   return Number.isInteger(id) && id >= 0 && id <= MAX_NATIVE_TAB_ID;
 }
 
+/** First extension build whose agent window stays visible (focus-emulation hold). */
+export const MIN_AGENT_WINDOW_EXTENSION = "0.5.17";
+
+export function extensionAtLeast(version: string | undefined, minimum: string): boolean {
+  const parse = (v: string) => v.split(".").map(part => Number.parseInt(part, 10) || 0);
+  if (!version || !/^\d+(\.\d+)*$/.test(version)) return false;
+  const a = parse(version), b = parse(minimum);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  }
+  return true;
+}
+
 export type BrowserIdentity = {
   browserId: string;
   brand: string;
   label: string;
   slot: number;
   userAgent: string;
+  /** Extension manifest version reported by the browser; empty for old builds. */
+  extensionVersion: string;
   firstSeenAt: string;
   lastSeenAt: string;
 };
@@ -34,6 +49,7 @@ export type CocCocTabReport = {
   browser: string;
   browserLabel: string;
   windowId: number | null;
+  agentWindow: boolean;
   url: string;
   title: string;
   active: boolean;
@@ -335,6 +351,7 @@ export class CocCocBridgeService {
         label: "",
         slot: browserId ? this.nextBrowserSlot : 0,
         userAgent: "",
+        extensionVersion: "",
         firstSeenAt: now,
         lastSeenAt: now,
       };
@@ -344,6 +361,7 @@ export class CocCocBridgeService {
     if (browserId) {
       if (input.browser) identity.brand = normalizeBrand(input.browser);
       if (input.userAgent) identity.userAgent = boundedString(input.userAgent, 300);
+      if (input.extensionVersion) identity.extensionVersion = boundedString(input.extensionVersion, 40);
     }
     const label = boundedString(input.browserLabel, 60).trim();
     identity.label = label || (input.browserLabel === undefined ? identity.label : "") || (browserId ? (BRAND_DISPLAY[identity.brand] ?? identity.brand) : "Legacy");
@@ -369,6 +387,7 @@ export class CocCocBridgeService {
       slot: item.slot,
       tabIdOffset: item.slot * BROWSER_SLOT_BASE,
       userAgent: item.userAgent,
+      extensionVersion: item.extensionVersion || null,
       connectedTabs: [...this.tabs.values()].filter(tab => tab.browserId === item.browserId).length,
       lastSeenAt: item.lastSeenAt,
       default: this.defaultBrowserId === item.browserId,
@@ -504,7 +523,7 @@ export class CocCocBridgeService {
       current.add(tabId);
       this.tabs.set(tabId, {
         tabId, nativeTabId, browserId: browser.browserId, browser: browser.brand, browserLabel: browser.label, windowId: Number.isInteger(Number(item.windowId)) ? Number(item.windowId) : null,
-        url, title: boundedString(item.title, 1000), active: Boolean(item.active),
+        url, title: boundedString(item.title, 1000), active: Boolean(item.active), agentWindow: item.agentWindow === true,
         focused: previous?.focused === true && item.active === true,
         visible: Boolean(item.active), bridgeVersion: previous?.bridgeVersion ?? "",
         lastSeenAt: now, discarded: Boolean(item.discarded),
@@ -569,6 +588,7 @@ export class CocCocBridgeService {
       url: boundedString(input.url, 5000),
       title: boundedString(input.title, 1000),
       active: Boolean(input.active),
+      agentWindow: input.agentWindow === true,
       focused: Boolean(input.focused),
       visible: input.visible !== false,
       bridgeVersion: boundedString(input.bridgeVersion, 100),
@@ -716,7 +736,7 @@ export class CocCocBridgeService {
     }
   }
 
-  async fill(selectorId: string, text: string, taskRunId?: string, mode: "replace" | "paste" = "replace", clearFirst = true) {
+  async fill(selectorId: string, text: string, taskRunId?: string, mode: "replace" | "paste" | "native" = "replace", clearFirst = true) {
     if (text.length > 5000) throw new Error("Cốc Cốc fill text is limited to 5000 characters.");
     const cached = this.resolveSelector(selectorId);
     const description = `${cached.meta.type} ${cached.meta.name} ${cached.meta.text}`;
@@ -725,6 +745,12 @@ export class CocCocBridgeService {
     const tabUrl = this.tabs.get(cached.tabId)?.url ?? "";
     const canvaSemanticText = /^https:\/\/(?:[^/]+\.)?canva\.com\//i.test(tabUrl) && cached.meta.role === "group" && Boolean(cached.meta.text || cached.meta.name);
     const semanticText = cached.meta.contentEditable || canvaSemanticText;
+    // Native text is an explicit one-shot route for an empty agent-window contenteditable.
+    // It is never an automatic retry of paste and does not send keyboard Enter events.
+    if (mode === "native") {
+      if (!cached.meta.contentEditable || !clearFirst) throw new Error("Native text requires an empty contenteditable; no append or automatic clear.");
+      return this.realAction({ action: "insert_text", selectorId, value: text, taskRunId, xRatio: 0.5 });
+    }
     if (mode === "paste" && !semanticText) throw new Error("Paste mode requires a contenteditable control.");
     if (!(["input", "textarea", "select"].includes(cached.meta.tag) || cached.meta.role === "textbox" || semanticText)) throw new Error("Cốc Cốc fill is limited to editable text controls (plus semantic Canva text elements).");
     const effectiveTaskRunId = resolveTaskRunId(taskRunId);
@@ -806,16 +832,44 @@ export class CocCocBridgeService {
     this.requireAuthorization(risk, effectiveTaskRunId);
     const tabGuard = this.guardTabMutation(tabId, effectiveTaskRunId, "coc_coc_upload_file");
     const { canonical, fileName, size } = validated;
-    const waitMs = Math.max(0, Math.min(waitPreviewMs, 60_000));
+    const isVideo = /\.(mp4|mov|m4v|webm)$/i.test(fileName);
+    const waitMs = Math.max(0, Math.min(waitPreviewMs, isVideo ? 15_000 : 60_000));
     let actual: Exclude<UploadMethod, "auto"> = method === "datatransfer" ? "datatransfer" : "debugger";
     let verified = false, previewCount = 0;
-    const fail = (error: string) => ({ ok: false, method: actual, verified: false, previewCount, fileName, size, error });
+    let evidence: "video_preview" | "media_upload_progress" | undefined;
+    let unconfirmedReason: "page_acceptance_not_observed" | "video_evidence_missing" | "verification_interrupted" | undefined;
+    const fail = (error: string) => ({ ok: false, method: actual, verified: false, previewCount, fileName, size, error,
+      ...(unconfirmedReason ? { status: "unconfirmed", reason: unconfirmedReason,
+        nextStep: "Inspect this same tab for the video preview or media upload progress; do not repeat upload until the previous attempt is resolved. Acceptance is not completion." } : {}) });
     try {
       this.consumeTabCapabilityIfApplicable(tabId, risk, effectiveTaskRunId);
       const invoke = async (args: Record<string, unknown>) => {
-        const response = await this.issue(tabId, "browser_command", { action: "upload_file", tabId: tab.nativeTabId, expectedUrl: tab.url, selector, waitPreviewMs: waitMs, fileName, size, ...args }, waitMs + 25_000);
-        const result = response.result && typeof response.result === "object" ? response.result as Record<string, unknown> : {};
-        return { ok: response.ok && result.ok === true && result.verified === true, verified: result.verified === true, previewCount: Number(result.previewCount) || 0, error: String(result.error ?? response.error ?? "preview_not_seen"), fallbackSafe: result.fallbackSafe === true };
+        try {
+          const response = await this.issue(tabId, "browser_command", { action: "upload_file", tabId: tab.nativeTabId, expectedUrl: tab.url, selector, waitPreviewMs: waitMs, fileName, size, ...args }, waitMs + 25_000);
+          const result = response.result && typeof response.result === "object" ? response.result as Record<string, unknown> : {};
+          const count = Number(result.previewCount) || 0;
+          const reported = response.ok && result.ok === true && result.verified === true;
+          const videoEvidence = isVideo && result.videoAccepted === true && result.status !== "unconfirmed"
+            ? result.evidence === "video_preview" && Number.isSafeInteger(count) && count > 0 ? "video_preview" as const
+              : result.evidence === "media_upload_progress" ? "media_upload_progress" as const : undefined
+            : undefined;
+          const confirmed = reported && (!isVideo || videoEvidence !== undefined);
+          const error = String(result.error ?? response.error ?? "preview_not_seen");
+          const reason = isVideo && !confirmed
+            ? reported ? "video_evidence_missing" as const
+              : error === "preview_not_seen" || result.status === "unconfirmed" ? "page_acceptance_not_observed" as const
+                : ["upload_verification_failed", "upload_debugger_failed", "upload_datatransfer_failed", "upload_failed", "upload_target_changed", "bridge_timeout"].includes(error) && result.fallbackSafe !== true
+                  ? "verification_interrupted" as const : undefined
+            : undefined;
+          return { ok: confirmed, verified: confirmed, previewCount: count, error: reported && !confirmed ? "video_evidence_missing" : error,
+            fallbackSafe: result.fallbackSafe === true && !reported && reason === undefined,
+            videoAccepted: confirmed && videoEvidence !== undefined, evidence: confirmed ? videoEvidence : undefined, reason };
+        } catch (error) {
+          if (!isVideo) throw error;
+          // A lost response after dispatch is ambiguous; never retry it automatically.
+          return { ok: false, verified: false, previewCount: 0, error: "upload_verification_failed", fallbackSafe: false,
+            videoAccepted: false, evidence: undefined, reason: "verification_interrupted" as const };
+        }
       };
       let outcome;
       if (actual === "debugger") {
@@ -850,10 +904,13 @@ export class CocCocBridgeService {
       }
       verified = outcome?.ok === true && outcome.verified;
       previewCount = outcome?.previewCount ?? 0;
-      return verified ? { ok: true, method: actual, verified, previewCount, fileName, size } : fail(outcome?.error ?? "preview_not_seen");
+      evidence = outcome?.evidence;
+      unconfirmedReason = outcome?.reason;
+      return verified ? { ok: true, method: actual, verified, previewCount, fileName, size,
+        ...(outcome?.videoAccepted ? { videoAccepted: true, status: "confirmed", evidence } : {}) } : fail(outcome?.error ?? "preview_not_seen");
     } finally {
       this.clearTabSelectors(tabId);
-      try { this.store.audit("coc_coc_upload_file", verified ? "success" : "failure", { tabId, fileName, size, method: actual, verified, previewCount, taskRunId: effectiveTaskRunId ?? null }); }
+      try { this.store.audit("coc_coc_upload_file", verified ? "success" : "failure", { tabId, fileName, size, method: actual, verified, previewCount, evidence: evidence ?? null, reason: unconfirmedReason ?? null, taskRunId: effectiveTaskRunId ?? null }); }
       finally { tabGuard.releaseEphemeral(); }
     }
   }
@@ -867,12 +924,16 @@ export class CocCocBridgeService {
     const risk: CocCocClickRisk = { level: "high", category: "download", capabilityAction: "download", reason: "Saving an image requires explicit high-risk download scope.", taskAuthorizationRequired: true };
     this.requireAuthorization(risk, effectiveTaskRunId);
     const tabGuard = this.guardTabMutation(tabId, effectiveTaskRunId, "coc_coc_save_image");
-    let success = false, failure = "image_read_failed", size = 0, candidates = 0, mime = "";
+    let success = false, failure = "image_read_failed", failureReason: string | null = "read_failed", size = 0, candidates = 0, mime = "";
     let temporary: string | undefined;
     const imageReasons = ["selector_expired","identity_changed","not_img","src_changed","target_missing","not_loaded","multiple_matches"];
+    const readReasons = ["tab_discarded","tab_not_http","url_changed","expired","unsupported_src","image_changed","read_failed","script_failed","bridge_timeout"];
     const fail = (error: string, reason?: unknown) => {
       failure = error;
-      return { ok: false as const, error, ...(error === "image_not_found" && typeof reason === "string" && reason.length <= 40 && imageReasons.includes(reason) ? {reason} : {}) };
+      failureReason = error === "image_read_failed"
+        ? (typeof reason === "string" && readReasons.includes(reason) ? reason : "read_failed")
+        : (error === "image_not_found" && typeof reason === "string" && imageReasons.includes(reason) ? reason : null);
+      return { ok: false as const, error, ...(failureReason ? {reason: failureReason} : {}) };
     };
     try {
       if ([selectorId, selector, altContains].filter(value => value !== undefined).length > 1
@@ -892,7 +953,7 @@ export class CocCocBridgeService {
       let response: BridgeResult;
       try {
         response = await this.issue(tabId, "browser_command", { action: "save_image", tabId: tab.nativeTabId, expectedUrl: tab.url, selectorId, selector, altContains }, 90_000);
-      } catch { return fail("image_read_failed"); } // Never replay an uncertain command.
+      } catch { return fail("image_read_failed","bridge_timeout"); } // Never replay an uncertain command.
       const raw = response.result && typeof response.result === "object" ? response.result as Record<string, unknown> : {};
       if (!response.ok || raw.ok !== true) return fail(["image_not_found","image_too_large","image_type_mismatch","image_read_failed"].includes(String(raw.error)) ? String(raw.error) : "image_read_failed", raw.reason);
       const encoded = raw.base64;
@@ -959,16 +1020,23 @@ export class CocCocBridgeService {
     } finally {
       try {
         if (temporary) await unlink(temporary).catch(() => {});
-        this.store.audit("coc_coc_save_image", success ? "success" : "failure", { tabId, fileName: path.basename(filePath), size, mime, candidates, error: success ? null : failure, taskRunId: effectiveTaskRunId ?? null });
+        this.store.audit("coc_coc_save_image", success ? "success" : "failure", { tabId, fileName: path.basename(filePath), size, mime, candidates, error: success ? null : failure, reason: success ? null : failureReason, taskRunId: effectiveTaskRunId ?? null });
       } finally { tabGuard.releaseEphemeral(); }
     }
+  }
+
+  private agentPageInfo(page: unknown, tab: CocCocTabReport) {
+    if (!page || typeof page !== "object") return page;
+    const raw = page as Record<string, unknown>;
+    const agentWindow = typeof raw.agentWindow === "boolean" ? raw.agentWindow : this.tabs.get(tab.tabId)?.agentWindow === true;
+    return { ...raw, agentWindow, ...(agentWindow && raw.visibilityState === "hidden" ? { visibilityHint: "Cửa sổ làm việc đang bị che/thu nhỏ; nhờ người dùng để cửa sổ này hiện trên màn hình." } : {}) };
   }
 
   async pageInfo(tabId?: number, browser?: string) {
     const tab = this.chooseSpecificTab(tabId, browser);
     const response = await this.issue(tab.tabId, "page_info", {}, 5000);
     if (!response.ok) throw new Error(response.error || "Cốc Cốc page inspection failed.");
-    return response.result;
+    return this.agentPageInfo(response.result, tab);
   }
 
   async snapshot(tabId?: number, maxChars = 50_000, browser?: string) {
@@ -977,13 +1045,17 @@ export class CocCocBridgeService {
     const response = await this.issue(tab.tabId, "snapshot", { maxChars: boundedMax }, 10_000);
     if (!response.ok) throw new Error(response.error || "Cốc Cốc page snapshot failed.");
     this.store.audit("coc_coc_snapshot", "success", { tabId: tab.tabId, url: tab.url, maxChars: boundedMax });
-    return response.result;
+    const raw = response.result as Record<string, unknown> | undefined;
+    return raw?.page ? { ...raw, page: this.agentPageInfo(raw.page, tab) } : response.result;
   }
 
   private async realAction(input: { action: string; selectorId?: string; tabId?: number; browser?: string; value?: string; key?: string; taskRunId?: string; xRatio?: number }) {
     const key = String(input.key ?? "").toUpperCase();
     const validKey = /^(?:DIGIT_[0-9]|ESCAPE|ENTER|TAB|SHIFT_TAB|ARROW_UP|ARROW_DOWN|ARROW_LEFT|ARROW_RIGHT|PAGE_UP|PAGE_DOWN|HOME|END|SPACE|BACKSPACE|DELETE)$/;
-    if (input.action === "type") {
+    const nativeText = input.action === "insert_text";
+    if (nativeText) {
+      if (!input.selectorId || typeof input.value !== "string" || input.value.length < 1 || input.value.length > 5000 || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(input.value)) throw new Error("Native text requires a single line of printable Unicode, max 5000 characters.");
+    } else if (input.action === "type") {
       if (typeof input.value !== "string" || input.value.length < 1 || input.value.length > 32 || /[^0-9A-Za-z :.\/-]/.test(input.value)) throw new Error("type value must be 1–32 ASCII letters, digits, spaces or :./-.");
     } else if (!validKey.test(key)) throw new Error("Unsupported real key.");
     if (input.xRatio !== undefined && (!input.selectorId || !Number.isFinite(input.xRatio) || input.xRatio < 0 || input.xRatio > 1)) throw new Error("x_ratio requires selector_id and a number from 0 to 1.");
@@ -994,7 +1066,9 @@ export class CocCocBridgeService {
     const expectedUrl = tab.url;
     assertPaymentAction(expectedUrl);
     const task = resolveTaskRunId(input.taskRunId);
+    if (nativeText && (!selector?.meta.contentEditable || this.tabs.get(tab.tabId)?.agentWindow !== true || !task || !this.checkTabComposeCapabilityIfApplicable(tab.tabId, task))) throw new Error("Native text requires an explicit editable control in a verified agent window with an active compose capability.");
     let risk: CocCocClickRisk = { level: "low", category: "safe_navigation", reason: "Routine real keyboard/control action.", taskAuthorizationRequired: false };
+    if (nativeText) risk = { level: "moderate", category: "ordinary_commit", reason: "Native text insertion requires explicit task authorization.", taskAuthorizationRequired: true };
     if (input.action === "press" && key === "ENTER") risk = { level: "moderate", category: "ordinary_commit", reason: "Enter can submit or commit the focused form and therefore requires task scope.", taskAuthorizationRequired: true };
     let authorization = this.requireAuthorization(risk, task);
     const checked = new Map<string, CocCocClickRisk>();
@@ -1010,7 +1084,7 @@ export class CocCocBridgeService {
       if (next.capabilityAction) checked.set(next.capabilityAction, next);
     };
     if (selector) classify(selector.meta);
-    const editableOnly = input.action === "type" || /^DIGIT_/.test(key) || key === "BACKSPACE" || key === "DELETE";
+    const editableOnly = nativeText || input.action === "type" || /^DIGIT_/.test(key) || key === "BACKSPACE" || key === "DELETE";
     const tabGuard = this.guardTabMutation(tab.tabId, task, "coc_coc_action_" + input.action);
     let success = false, keysSent = 0;
     try {
@@ -1034,19 +1108,23 @@ export class CocCocBridgeService {
       for (const item of checked.values()) this.consumeTabCapabilityIfApplicable(tab.tabId, item, task);
       // 32 characters at the public schema; no background command exceeds
       // 40 actual CDP keyboard events. Never replay partial/failed chunks.
-      const parts = input.action === "type" ? input.value!.match(/.{1,20}/g)! : [key];
+      const parts = nativeText ? [input.value!] : input.action === "type" ? input.value!.match(/.{1,20}/g)! : [key];
       let after: unknown;
       for (let i = 0; i < parts.length; i++) {
         const response = await this.issue(tab.tabId, "browser_command", { action: "real_keys", tabId: tab.nativeTabId, expectedUrl, planId: plan.planId,
-          ...(input.action === "type" ? { text: parts[i] } : { keys: [parts[i]] }),
+          ...(nativeText ? { insertText: parts[i] } : input.action === "type" ? { text: parts[i] } : { keys: [parts[i]] }),
           ...(i === 0 && point ? { point } : {}), continue: i !== 0 }, 12_000);
         const outcome = response.result as { ok?: boolean; error?: string; keysSent?: number; after?: unknown } | undefined;
-        if (!response.ok || !outcome?.ok || outcome.keysSent !== (input.action === "type" ? parts[i].length : 1)) throw new Error(outcome?.error || response.error || "real_keys_failed");
+        if (!response.ok || !outcome?.ok || outcome.keysSent !== (nativeText || input.action === "type" ? parts[i].length : 1)) throw new Error(outcome?.error || response.error || "real_keys_failed");
         keysSent += outcome.keysSent;
         after = outcome.after;
       }
+      if (nativeText) {
+        const actual = (after as { innerText?: string; redacted?: boolean } | undefined);
+        if (!actual || actual.redacted || actual.innerText !== input.value) throw new Error("native_text_mismatch: exact verification failed; insertion was not replayed.");
+      }
       success = true;
-      return { ok: true, real: true, action: input.action, keysSent, after, risk };
+      return { ok: true, real: true, action: input.action, keysSent, after, risk, ...(nativeText ? { verified: true, strategy: "contenteditable-native-v1", actual: input.value } : {}) };
     } finally {
       this.clearTabSelectors(tab.tabId);
       try { this.store.audit("coc_coc_action", success ? "success" : "failure", { tabId: tab.tabId, action: input.action, real: true, selectorId: input.selectorId ?? null, risk, keysSent, taskRunId: task ?? null, taskAuthorizationId: authorization?.id ?? null }); }
@@ -1054,8 +1132,34 @@ export class CocCocBridgeService {
     }
   }
 
+  private async handleDialog(input: { tabId?: number; browser?: string; selectorId?: string; accept?: boolean; promptText?: string; taskRunId?: string }) {
+    if (!Number.isSafeInteger(input.tabId) || input.selectorId !== undefined) throw new Error("handle_dialog requires explicit tab_id, no selector_id.");
+    const accept = input.accept ?? false;
+    if (typeof accept !== "boolean" || (input.promptText !== undefined && (typeof input.promptText !== "string" || input.promptText.length > 5000))) throw new Error("dialog_payload_invalid");
+    const target = this.resolveTarget(input.tabId!, input.browser);
+    const risk: CocCocClickRisk = { level: "moderate", category: "ordinary_commit", reason: "Native dialog handling can commit or discard page state and requires task scope.", taskAuthorizationRequired: true, ...(accept ? { capabilityAction: "confirm" as const } : {}) };
+    const task = resolveTaskRunId(input.taskRunId);
+    const authorization = this.requireAuthorization(risk, task);
+    if (accept) assertPaymentAction(this.tabs.get(target.global)?.url);
+    const guard = this.guardTabMutation(target.global, task, "coc_coc_action_handle_dialog");
+    try {
+      this.consumeTabCapabilityIfApplicable(target.global, risk, task);
+      const response = await this.issueTransport("browser_command", { action: "handle_dialog", tabId: target.native, accept, ...(input.promptText !== undefined ? { promptText: input.promptText } : {}) }, 10_000, target.browser);
+      const outcome = response.result as { ok?: boolean; handled?: boolean; error?: string } | undefined;
+      if (!response.ok || !outcome?.ok) throw new Error(outcome?.error || response.error || "Cốc Cốc handle_dialog failed.");
+      this.store.audit("coc_coc_action", "success", { tabId: target.global, action: "handle_dialog", accept, handled: outcome.handled === true, risk, taskRunId: task ?? null, taskAuthorizationId: authorization?.id ?? null });
+      return { ...this.annotateResult(target.browser, outcome) as Record<string, unknown>, risk };
+    } catch (error) {
+      this.store.audit("coc_coc_action", "failure", { tabId: target.global, action: "handle_dialog", accept, risk, taskRunId: task ?? null, taskAuthorizationId: authorization?.id ?? null });
+      throw error;
+    } finally {
+      try { this.clearTabSelectors(target.global); }
+      finally { guard.releaseEphemeral(); }
+    }
+  }
+
   async action(input: {
-    action: "scroll" | "focus" | "hover" | "select" | "press" | "type";
+    action: "scroll" | "focus" | "hover" | "select" | "press" | "type" | "handle_dialog";
     selectorId?: string;
     tabId?: number;
     browser?: string;
@@ -1065,8 +1169,12 @@ export class CocCocBridgeService {
     key?: string;
     real?: boolean;
     xRatio?: number;
+    accept?: boolean;
+    promptText?: string;
     taskRunId?: string;
   }) {
+    if (input.action === "handle_dialog") return this.handleDialog(input);
+    if (input.accept !== undefined || input.promptText !== undefined) throw new Error("accept/prompt_text require handle_dialog.");
     if (input.xRatio !== undefined && input.action !== "press" && input.action !== "type") throw new Error("x_ratio is only supported for press/type.");
     if (input.action === "type" || (input.action === "press" && (input.real === true || input.xRatio !== undefined || /^(?:DIGIT_[0-9]|BACKSPACE|DELETE)$/i.test(String(input.key ?? ""))))) return this.realAction(input);
     const selector = input.selectorId ? this.resolveSelector(input.selectorId) : null;
@@ -1192,7 +1300,8 @@ export class CocCocBridgeService {
     return { tabs, browsers: this.listBrowsers(), ...(errors.length ? { errors } : {}) };
   }
 
-  async tabAction(input: { action: "list" | "open" | "activate" | "navigate" | "reload" | "back" | "forward" | "close"; tabId?: number; url?: string; active?: boolean; taskRunId?: string; browser?: string }) {
+  async tabAction(input: { action: "list" | "open" | "activate" | "navigate" | "reload" | "back" | "forward" | "close"; tabId?: number; url?: string; active?: boolean; agentWindow?: boolean; backgroundMode?: boolean; acceptDialog?: boolean; taskRunId?: string; browser?: string }) {
+    if (input.acceptDialog === true && !["navigate", "reload", "close"].includes(input.action)) throw new Error("accept_dialog is only supported for navigate/reload/close.");
     if (input.action === "list") return this.browserTabs(input.browser);
     if (["open", "navigate"].includes(input.action)) assertPaymentAction(input.url);
     if (["open", "navigate"].includes(input.action)) {
@@ -1208,6 +1317,12 @@ export class CocCocBridgeService {
     // Resolve the target browser BEFORE any side effect so a command can never go to a guessed browser.
     const existing = input.action !== "open" && Number.isInteger(input.tabId) ? this.resolveTarget(Number(input.tabId), input.browser) : null;
     const targetBrowser = existing ? existing.browser : this.pickBrowser(input.browser);
+    if (input.agentWindow === true && !extensionAtLeast(targetBrowser.extensionVersion, MIN_AGENT_WINDOW_EXTENSION)) {
+      throw new Error(`extension_outdated: browser ${targetBrowser.browserId || "legacy"} runs extension ${targetBrowser.extensionVersion || "unknown"}, agent window needs ${MIN_AGENT_WINDOW_EXTENSION}+. Ask the user to open chrome://extensions and click Reload on "NHD MCP Cốc Cốc Agent Sensor", then retry. No tab was opened.`);
+    }
+    // A legacy extension would focus the host window if sent activate_tab.
+    // Only send agent activation after a positive extension inventory/pulse.
+    if (input.action === "activate" && input.agentWindow === true && (!existing || this.tabs.get(existing.global)?.agentWindow !== true)) throw new Error("not_in_agent_window");
     let tabGuard: { releaseEphemeral: () => void } | null = null;
     if (existing) {
       tabGuard = this.guardTabMutation(existing.global, effectiveTaskRunId, `coc_coc_tab_${input.action}`);
@@ -1229,12 +1344,13 @@ export class CocCocBridgeService {
     }
     try {
       const actionMap: Record<string, string> = { open: "create_tab", activate: "activate_tab", navigate: "navigate_tab", reload: "reload_tab", back: "back_tab", forward: "forward_tab", close: "close_tab" };
-      const response = await this.issueTransport("browser_command", { action: actionMap[input.action], tabId: existing ? existing.native : undefined, url: input.url, active: input.active === true }, 10_000, targetBrowser);
+      const response = await this.issueTransport("browser_command", { action: actionMap[input.action], tabId: existing ? existing.native : undefined, url: input.url, active: input.active === true, ...(input.agentWindow === true ? { agentWindow: true } : {}), ...(input.backgroundMode === true ? { backgroundMode: true } : {}), ...(input.acceptDialog === true ? { acceptDialog: true } : {}) }, 10_000, targetBrowser);
       if (!response.ok) throw new Error(response.error || `Cốc Cốc tab ${input.action} failed.`);
       // Claim the actual created tab before releasing the creation slot.
       // All subsequent mutations use the existing durable per-tab guard.
       if (input.action === "open") {
-        const raw = response.result as { tab?: { tabId?: unknown } } | undefined;
+        const raw = response.result as { tab?: { tabId?: unknown; agentWindow?: boolean } } | undefined;
+        if (input.agentWindow === true && raw?.tab?.agentWindow !== true) throw new Error("agent_window_unconfirmed: extension did not confirm agent window; inspect tab list, do not replay.");
         const createdNative = raw?.tab?.tabId;
         if (typeof createdNative !== "number" || !validNativeTabId(createdNative)) {
           throw new Error("Cốc Cốc tab creation returned no valid tab id.");
@@ -1243,7 +1359,8 @@ export class CocCocBridgeService {
           this.guardTabMutation(targetBrowser.slot * BROWSER_SLOT_BASE + createdNative, effectiveTaskRunId, "coc_coc_tab_open_owned");
         }
       }
-      this.store.audit("coc_coc_tab", "success", { action: input.action, tabId: existing?.global ?? null, browser: targetBrowser.brand, browserId: targetBrowser.browserId || "legacy", risk, taskRunId: effectiveTaskRunId ?? null, taskAuthorizationId: authorization?.id ?? null });
+      const outcome = response.result as { ok?: boolean; reason?: string } | undefined;
+      this.store.audit("coc_coc_tab", outcome?.ok === false ? "failure" : "success", { action: input.action, tabId: existing?.global ?? null, browser: targetBrowser.brand, browserId: targetBrowser.browserId || "legacy", risk, taskRunId: effectiveTaskRunId ?? null, taskAuthorizationId: authorization?.id ?? null });
       const tabResult = this.annotateResult(targetBrowser, response.result);
       return { ...(tabResult && typeof tabResult === "object" ? tabResult as Record<string, unknown> : { ok: true }), browser: targetBrowser.brand, browserId: targetBrowser.browserId || "legacy", risk };
     } finally {

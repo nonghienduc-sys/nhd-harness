@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.24.66",
+  "version": "0.24.77",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
@@ -300,7 +300,7 @@
         "coc-coc-extension"
       ],
       "annotation": "webNavigation",
-      "description": "DOM control action; press/type can use real keyboard events via chrome.debugger. Digits and type always real; x_ratio does a real click inside the selected control. Enter requires moderate task authorization. No arbitrary JavaScript."
+      "description": "DOM/CDP controls; digits/type real, x_ratio real click. Enter/handle_dialog require moderate task authorization. handle_dialog: explicit tab_id; accept=false default, true accepts. No arbitrary JavaScript."
     },
     {
       "name": "coc_coc_browsers",
@@ -385,7 +385,7 @@
         "coc-coc-extension"
       ],
       "annotation": "webNavigation",
-      "description": "Fill inspected editable control; task lease presence only, no consumption. Password, file-upload and payment-sensitive fields are blocked."
+      "description": "Fill inspected editable control; native mode inserts a single line of Unicode once into an empty contenteditable in an agent window, with live authorization and compose lease. Password, file-upload and payment-sensitive fields are blocked."
     },
     {
       "name": "coc_coc_fill_verified",
@@ -453,7 +453,7 @@
         "coc-coc-extension"
       ],
       "annotation": "webRead",
-      "description": "Read title, URL, readiness and focus state from a connected Cốc Cốc tab."
+      "description": "Read title, URL, readiness, visibility and agent-window state from a connected Cốc Cốc tab."
     },
     {
       "name": "coc_coc_save_image",
@@ -470,7 +470,7 @@
         "coc-coc-extension"
       ],
       "annotation": "webNavigation",
-      "description": "Save one page img to allowed local path, max 25 MB. Explicit global tab; high-risk download authorization; no browser dialog or replay."
+      "description": "Save page img locally (max 25 MB), including background tabs. Explicit global tab; high-risk download; no dialog/replay. alt_contains: visible-first, unique loaded source fallback. tab_discarded: reload then retry."
     },
     {
       "name": "coc_coc_screenshot",
@@ -538,7 +538,7 @@
         "coc-coc-extension"
       ],
       "annotation": "webNavigation",
-      "description": "action=list enumerates ALL real open Cốc Cốc tabs via chrome.tabs.query, including inactive tabs across browsers; use FIRST for existing tabs. Select the matching tab_id and call coc_coc_page or coc_coc_snapshot directly without changing focus. If DOM unavailable, say tab is open but DOM not connected, not closed. Other actions: open/activate or task-authorized navigate/reload/back/forward/close. Only explicit HTTP/HTTPS navigation."
+      "description": "action=list enumerates ALL real open Cốc Cốc tabs; use FIRST. Select the matching tab_id and call coc_coc_page or coc_coc_snapshot directly. DOM missing is not closed. agent_window=true for live Zalo scrolling, Facebook media upload, image saving; no host focus. HTTP/HTTPS only. Task-authorized mutations; accept_dialog=true for verified beforeunload only."
     },
     {
       "name": "coc_coc_tabs",
@@ -572,7 +572,7 @@
         "coc-coc-extension"
       ],
       "annotation": "webNavigation",
-      "description": "Attach one allowed image/video from USERPROFILE Downloads/Videos in explicit global tab_id. Never opens native file dialog; may dispatch synthetic Add photo/video click with picker intercepted. Requires high-risk upload task authorization. Debugger shows warning bar. Never replay ambiguity."
+      "description": "Attach one allowed image/video from USERPROFILE Downloads/Videos to explicit global tab_id; intercepts picker, no dialog. Requires high-risk upload task authorization. Debugger warning bar. Video unconfirmed: inspect same tab, never replay. Acceptance is not completion."
     },
     {
       "name": "coc_coc_wait_for",

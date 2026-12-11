@@ -247,7 +247,10 @@
     if(!el.isContentEditable&&!/(^|\.)canva\.com$/i.test(location.hostname))throw new Error('Semantic text editing is currently limited to contenteditable controls and Canva.');
     const before=editableText(el); const target=el.isContentEditable?el:await enterCanvaTextEditor(el,before);
     if(!target)throw new Error('Canva text element was selected but text-edit mode could not be entered without visual fallback.');
-    if(payload.mode==='paste')return {selectorId,characters:value.length,semantic:true,...await pasteEditableText(target,value,payload.clear_first!==false)};
+    // Draft.js / Lexical keep text in their own state; execCommand edits only the DOM and
+    // corrupts the editor (Business Suite caption). Route them through the paste path.
+    const managedEditor=Boolean(target.closest?.('.DraftEditor-root,.public-DraftEditor-content,[data-contents="true"],[data-lexical-editor="true"]'));
+    if(payload.mode==='paste'||managedEditor)return {selectorId,characters:value.length,semantic:true,...(managedEditor&&payload.mode!=='paste'?{forcedPaste:'managed-editor'}:{}),...await pasteEditableText(target,value,payload.mode==='paste'?payload.clear_first!==false:true)};
     let current=replaceEditableText(target,value); await sleep(40);
     const refreshed=findSemanticEditable(el,value); if(refreshed)current=editableText(refreshed);
     const verified=current===value || editableText(el)===value;

@@ -115,7 +115,7 @@ test('rejects MIME/signature/extension mismatch and malformed base64, without wr
     [payload({base64:'abcd!'}),dest,'image_read_failed'],
   ]){
     const fake=bridge(data);
-    assert.deepEqual(await fake.service.saveImage(tabId,target),{ok:false,error});
+    assert.deepEqual(await fake.service.saveImage(tabId,target),{ok:false,error,...(error==='image_read_failed'?{reason:'read_failed'}:{})});
     assert.deepEqual(readdirSync(allowed),[]);
     assert.equal(fake.calls.length,1);assert.equal(fake.releases,1);
   }
@@ -149,7 +149,8 @@ test('selector_id is bound to a fresh inspected img in the exact tab; no retries
   assert.equal(fake.calls.length,0);
   let attempts=0;
   fake.service.issue=async()=>{attempts++;throw Error('ambiguous response');};
-  assert.deepEqual(await fake.service.saveImage(tabId,dest,'image'),{ok:false,error:'image_read_failed'});
+  assert.deepEqual(await fake.service.saveImage(tabId,dest,'image'),{ok:false,error:'image_read_failed',reason:'bridge_timeout'});
+  assert.equal(fake.audits.at(-1)[2].reason,'bridge_timeout');
   assert.equal(attempts,1);assert.deepEqual(readdirSync(allowed),[]);
 }));
 
@@ -196,10 +197,10 @@ test('MAIN-world fixed image selection chooses the largest visible image, preser
   let r=await run({expectedUrl:url,altContains:'new IMAGE'});
   assert.equal(r.ok,true);assert.equal(r.candidates,2);assert.equal(r.method,'fetch');assert.equal(r.base64,png.toString('base64'));
   assert.deepEqual(fetched,['blob:large']);assert.equal(canvasReads,0);
-  r=await run({expectedUrl:url,selector:'.multiple'});assert.equal(r.error,'image_not_found');assert.equal(fetched.length,1);
+  r=await run({expectedUrl:url,selector:'.multiple'});assert.equal(r.error,'image_not_found');assert.equal(r.reason,'multiple_matches');assert.equal(fetched.length,1);
   mode='canvas';r=await run({expectedUrl:url,selector:'#large'});assert.equal(r.method,'canvas');assert.equal(canvasReads,1);
-  mode='tainted';r=await run({expectedUrl:url,selector:'#large'});assert.equal(r.error,'image_read_failed');assert.equal(canvasReads,2);
-  r=await run({expectedUrl:'https://different.test'});assert.equal(r.error,'image_read_failed');
+  mode='tainted';r=await run({expectedUrl:url,selector:'#large'});assert.equal(r.error,'image_read_failed');assert.equal(r.reason,'read_failed');assert.equal(canvasReads,2);
+  r=await run({expectedUrl:'https://different.test'});assert.equal(r.error,'image_read_failed');assert.equal(r.reason,'url_changed');
 });
 
 
@@ -343,7 +344,7 @@ test('selector_id cleans up nonce on identity change, duplicate marker, navigati
     if(mode==='injection')w.failInjection();
     const r=await w.save(controls[1].selectorId);
     assert.equal(r.ok,false);assert.equal(r.error,['navigation','injection'].includes(mode)?'image_read_failed':'image_not_found');
-    if(!['navigation','injection'].includes(mode))assert.equal(r.reason,mode);
+    assert.equal(r.reason,mode==='navigation'?'url_changed':mode==='injection'?'script_failed':mode);
     assert.equal(w.first.hasAttribute(targetAttr),false);assert.equal(w.second.hasAttribute(targetAttr),false);
     assert.equal(w.releaseCount,1);assert.equal(w.fetched.length,0);
   }
@@ -371,7 +372,7 @@ test('server forwards only allowlisted image_not_found reason strings, never ima
     assert.equal(fake.calls.length,1);assert.deepEqual(readdirSync(allowed),[]);
   }
   const fake=bridge({ok:false,error:'image_read_failed',reason:'src_changed'});
-  assert.deepEqual(await fake.service.saveImage(tabId,dest),{ok:false,error:'image_read_failed'});
+  assert.deepEqual(await fake.service.saveImage(tabId,dest),{ok:false,error:'image_read_failed',reason:'read_failed'});
 }));
 
 test('extension and server use a dedicated bounded route, MAIN world and no download UI',()=>{
@@ -386,3 +387,99 @@ test('extension and server use a dedicated bounded route, MAIN world and no down
   assert.match(server,/limit: "35mb", inflate: false/);assert.match(server,/express\.json\(\{ limit: "6mb" \}\)/);
   assert.match(dom,/command\.type==='image_target'/);
 });
+function pollingImageWorld() {
+  const bg=readFileSync(new URL('../browser-extension/chat-health/background.js',import.meta.url),'utf8');
+  const source=bg.slice(bg.indexOf('async function saveImagePageOperation('),bg.indexOf('async function executeSaveImage('));
+  let now=1000, onTick=()=>{}, onFetch=()=>{};
+  const location={href:url}, waits=[], images=[], fetched=[];
+  const window={innerWidth:500,innerHeight:500,getComputedStyle:()=>({display:'block',visibility:'visible',opacity:'1'}),
+    fetch:async src=>{fetched.push(src);onFetch();return new Response(png,{headers:{'content-type':'image/png'}});}};
+  const document={defaultView:window,querySelectorAll:s=>s==='*'||s==='img'||s==='#target'?images:[]};
+  const node=(extra={})=>({tagName:'IMG',ownerDocument:document,isConnected:true,complete:false,naturalWidth:1,naturalHeight:1,currentSrc:'blob:late',
+    getAttribute:key=>key==='alt'?'New image':null,getBoundingClientRect:()=>({left:0,right:300,top:0,bottom:200}),...extra});
+  class FileReader {
+    readAsDataURL(blob){blob.arrayBuffer().then(bytes=>{this.result='data:'+blob.type+';base64,'+Buffer.from(bytes).toString('base64');this.onload();});}
+  }
+  const run=vm.runInNewContext(source+'\nsaveImagePageOperation',{document,window,location,Blob,FileReader,Date:{now:()=>now},
+    setTimeout(fn,ms){waits.push(ms);now+=ms;onTick();fn();}});
+  return {run,images,node,waits,fetched,location,get now(){return now;},tick(fn){onTick=fn;},fetch(fn){onFetch=fn;}};
+}
+
+test('selector and alt_contains re-collect images and wait 500ms until a late image loads',async()=>{
+  for(const options of [{selector:'#target'},{altContains:'new IMAGE'}]){
+    const w=pollingImageWorld();
+    w.tick(()=>{if(w.waits.length===1)w.images.push(w.node());else w.images[0].complete=true;});
+    const r=await w.run({expectedUrl:url,expiresAt:w.now+90000,...options});
+    assert.equal(r.ok,true);assert.deepEqual(w.waits,[500,500]);assert.deepEqual(w.fetched,['blob:late']);
+  }
+});
+
+test('polling stops at 15 seconds or earlier expiry with bounded not_loaded or target_missing',async()=>{
+  for(const options of [{selector:'#target'},{altContains:'new image'}]){
+    for(const present of [true,false]){
+      const w=pollingImageWorld();
+      if(present)w.images.push(w.node());
+      const r=await w.run({expectedUrl:url,expiresAt:w.now+90000,...options});
+      assert.equal(r.error,'image_not_found');assert.equal(r.reason,present?'not_loaded':'target_missing');
+      assert.equal(w.waits.length,30);assert.ok(w.waits.every(ms=>ms===500));assert.equal(w.fetched.length,0);
+    }
+    const w=pollingImageWorld();w.images.push(w.node());
+    const r=await w.run({expectedUrl:url,expiresAt:w.now+1200,...options});
+    assert.equal(r.error,'image_not_found');assert.equal(r.reason,'not_loaded');
+    assert.deepEqual(w.waits,[500,500,200]);assert.equal(w.fetched.length,0);
+  }
+});
+
+test('polling refuses multiple selector matches, stops on navigation, and reports expired, unsupported_src and image_changed',async()=>{
+  const call=async(w,extra={})=>w.run({expectedUrl:url,selector:'#target',...extra});
+  const duplicate=pollingImageWorld();duplicate.images.push(duplicate.node(),duplicate.node());
+  let r=await call(duplicate);assert.equal(r.reason,'multiple_matches');assert.equal(duplicate.waits.length,0);
+  const nav=pollingImageWorld();nav.tick(()=>{nav.location.href='https://example.test/other';});
+  r=await call(nav);assert.equal(r.error,'image_read_failed');assert.equal(r.reason,'url_changed');assert.deepEqual(nav.waits,[500]);
+  const expired=pollingImageWorld();
+  r=await call(expired,{expiresAt:expired.now});assert.equal(r.error,'image_read_failed');assert.equal(r.reason,'expired');assert.equal(expired.waits.length,0);
+  const unsupported=pollingImageWorld();unsupported.images.push(unsupported.node({complete:true,currentSrc:'file:///private.png'}));
+  r=await call(unsupported);assert.equal(r.error,'image_read_failed');assert.equal(r.reason,'unsupported_src');assert.equal(unsupported.fetched.length,0);
+  const changed=pollingImageWorld();changed.images.push(changed.node({complete:true}));
+  changed.fetch(()=>{changed.images[0].currentSrc='blob:changed';});
+  r=await call(changed);assert.equal(r.error,'image_read_failed');assert.equal(r.reason,'image_changed');
+});
+
+
+test('extension worker classifies discarded/non-http/changed/expired tab and missing or failed script result without retries',async()=>{
+  const bg=readFileSync(new URL('../browser-extension/chat-health/background.js',import.meta.url),'utf8');
+  const workerCode=bg.slice(bg.indexOf('async function executeSaveImage('),bg.indexOf('// Real keyboard input is bounded'));
+  for(const mode of ['tab_discarded','tab_not_http','url_changed','expired','script_failed','missing_result','discarded_after','changed_after']){
+    let gets=0,injections=0,releases=0;
+    const run=vm.runInNewContext('function saveImagePageOperation(){}\n'+workerCode+'\nexecuteSaveImage',{
+      Date:{now:()=>1000},protectTab:async()=>async()=>{releases++;},
+      chrome:{tabs:{get:async()=>{
+        gets++;
+        return {url:mode==='tab_not_http'?'chrome://settings':mode==='url_changed'||(mode==='changed_after'&&gets===2)?'https://example.test/other':url,
+          discarded:mode==='tab_discarded'||(mode==='discarded_after'&&gets===2)};
+      }},scripting:{executeScript:async()=>{injections++;if(mode==='script_failed')throw Error('private error');return mode==='missing_result'?[]:[{result:{ok:true}}];}}}
+    });
+    const r=await run({id:'capture',expiresAt:mode==='expired'?999:10000,payload:{expectedUrl:url}},42);
+    const reason=({missing_result:'script_failed',discarded_after:'tab_discarded',changed_after:'url_changed'})[mode]||mode;
+    assert.equal(r.ok,false);assert.equal(r.error,'image_read_failed');assert.equal(r.reason,reason);
+    const dispatched=['script_failed','missing_result','discarded_after','changed_after'].includes(mode);
+    assert.equal(injections,dispatched?1:0);assert.equal(releases,dispatched?1:0);
+  }
+});
+
+test('server allows exactly fixed image_read_failed reasons and audits only sanitized reason',async()=>fixture(async({dest,allowed})=>{
+  const allowedReasons=['tab_discarded','tab_not_http','url_changed','expired','unsupported_src','image_changed','read_failed','script_failed','bridge_timeout'];
+  for(const reason of [...allowedReasons,'https://private.test/signed-image','src_changed',null,123,{secret:'private'},undefined]){
+    const fake=bridge({ok:false,error:'image_read_failed',reason,base64:'must-not-leak'});
+    const expected=allowedReasons.includes(reason)?reason:'read_failed';
+    const r=await fake.service.saveImage(tabId,dest);
+    assert.deepEqual(r,{ok:false,error:'image_read_failed',reason:expected});
+    assert.equal(fake.audits[0][2].reason,expected);assert.equal(fake.audits[0][2].error,'image_read_failed');
+    assert.ok(!JSON.stringify(fake.audits).includes('must-not-leak'));assert.ok(!JSON.stringify(fake.audits).includes('private'));
+    assert.equal(fake.calls.length,1);assert.equal(fake.releases,1);assert.deepEqual(readdirSync(allowed),[]);
+  }
+  const fake=bridge({ok:false,error:'image_not_found',reason:'not_loaded'});
+  assert.deepEqual(await fake.service.saveImage(tabId,dest),{ok:false,error:'image_not_found',reason:'not_loaded'});
+  assert.equal(fake.audits[0][2].reason,'not_loaded');
+}));
+

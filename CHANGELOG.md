@@ -1,5 +1,49 @@
 ## Unreleased
 
+## 0.24.76
+
+- Fix `debugger_busy` on agent-window tabs (real keys after upload, repeated visibility holds): ownership of a tab's debugger session is now probed with `sendCommand` (which succeeds only for this extension's session) instead of `TargetInfo.extensionId`, which names a background page's own extension and is undefined for tabs. Sessions held by other clients (DevTools) are still never adopted.
+- Extension self-reload hands the agent window's tab ids to the next instance (one-shot, 2 minutes, same normal non-incognito window, local window id must match; dropped on browser start), so an open composer tab stays an owned agent tab across the update. Minimum extension for `agent_window` is now 0.5.17. Extension 0.5.17.
+
+## 0.24.75
+
+- Agent window tabs hold one extension-owned debugger session with `Emulation.setFocusEmulationEnabled` so Chrome keeps them `visible` when the window is covered (fixes Business Suite `page_slow` stalls). Holds apply only to tabs the harness created and tracks by id; user tabs never get a debugger, and short-lived upload/keys sessions share the hold without detaching it.
+- Draft.js / Lexical editors always use the paste path (select-all + Backspace, ClipboardEvent) for `fill`/`edit_text`; the execCommand replace path corrupted the Business Suite caption.
+- Extension reports `extensionVersion`; the server refuses `agent_window` with `extension_outdated` before opening any tab when the extension is older than 0.5.16. The extension reloads itself when the manifest on disk changes and no command is in flight. Extension 0.5.16.
+
+## 0.24.73
+
+- Add an opt-in, profile-local agent work window with active tabs but no host window focus. Verify membership live before activation or background tab mutation; preserve task authorization, HTTP/HTTPS and existing hard denies. Report agent window and page visibility; extension 0.5.14.
+
+## 0.24.72
+
+- Require fresh video preview source or explicit new media-upload status; generic progress, image thumbnails, empty video shells, repeated sources, filenames and editor controls are not proof. The server requires an allowlisted evidence code, records evidence/reason, and returns status=unconfirmed with inspect-first guidance when acceptance cannot be verified. Never automatically replay ambiguous attachment. Acceptance is not completion. Extension 0.5.13.
+- For `alt_contains`, prefer the largest loaded visible match; if none is visible, accept exactly one loaded distinct source (deduplicated by src), reject multiple distinct loaded sources with `multiple_matches`, and wait for unmatched/unloaded images within the 15-second selection deadline. Without an explicit selector or alt query, never guess a hidden image.
+
+## 0.24.71
+
+- Wait up to 15 seconds for a loaded page image on selector/alt_contains capture, polling fresh DOM roots every 500 ms within command expiry; reject ambiguous selectors immediately and preserve one-shot selector_id behavior.
+- Return and audit allowlisted image capture failure reasons without page data; support background tabs without activating, reloading or replaying them. Extension 0.5.12.
+
+## 0.24.70
+
+- Enable CDP page focus emulation only while real_keys owns its debugger attachment, supporting background tabs without tab/window activation; disable in finally before detach. Existing target, sensitive-control, and key-length guards remain fail closed. Extension 0.5.11.
+
+## 0.24.69
+
+- Select compatible video inputs and unique video-specific pickers before combined media controls; reject image-only inputs for video.
+- Verify new video sources and new Meta Business upload signals without waiting for metadata; video acceptance is not upload completion. Bound video preview waits to 15 seconds; preserve image behavior and debugger cleanup. Extension 0.5.10.
+
+## 0.24.68
+
+- Add explicit, task-scoped native JavaScript dialog handling via CDP Page.handleJavaScriptDialog, including accept/cancel/prompt text and no-dialog success. Default cancel; accepting requires explicit true.
+- Opt in to verified beforeunload event recovery for navigate/reload/close without foreground activation; never blindly dismiss an existing or unclassified dialog, block all other dialog types, bound stalled operations, and remove listeners/detach on every exit. Background restrictions retained. Extension 0.5.9.
+
+## 0.24.67
+
+- Capture detached file inputs from a unique visible, enabled Upload photo / Tải ảnh lên menuitem, including cover-photo labels, without opening the native picker.
+- Verify changed cover image sources and newly available Facebook Profile Save changes controls without clicking Save; preserve Composer preview checks. Extension 0.5.8.
+
 ## 0.24.66
 
 - Fix selector_id image capture across isolated/MAIN DOM worlds: bind to the inspected image with a one-use nonce, consume and clean up the marker on all paths, and reject stale or changed targets without replay.
