@@ -1,5 +1,9 @@
 ## Unreleased
 
+## 0.24.81
+
+- `context_bootstrap` returns `handoff`: a deterministic card of at most 2,000 characters (how to resume, project, task, objective, next action, latest semantic checkpoint, working document, the newest visible user/assistant turns) built live from current state, so a fresh chat can resume without loading history. The automatic Chat Health handoff marker now points to `handoff.text`. With the bootstrap hard cap the card is the last field to be clipped.
+
 ## 0.24.80
 
 - `context_bootstrap` without `root`: when the active/task root has no readable project state, fall back to the most recently opened project that does instead of failing with "Project has not been initialized". An explicit `root` keeps its strict behaviour.

@@ -574,6 +574,13 @@ export class WorkspaceContextService {
       resumePrompt = `Latest semantic checkpoint ${checkpoint.sequence} for ${String(status.name ?? "the active project")}: ${clip(checkpoint.summary, 1_500)} No active task or next action is currently recorded.${operationalNote}`;
     }
     const workingState = Object.fromEntries(facts.filter((fact) => fact.key.startsWith("working.")).map((fact) => [fact.key, fact.value]));
+    const handoff = this.buildHandoffCard(root, {
+      projectName: String(status.name ?? ""),
+      resumeState,
+      checkpoint,
+      workingState,
+      conversationId: bindingResolution?.conversationId ?? null,
+    });
 
     const derivedQuery = clip([
       explicitQuery,
@@ -641,6 +648,7 @@ export class WorkspaceContextService {
         note: "Live package version and active durable task/step state are authoritative for runtime identity and resume. Then prefer the newest structured fact, then the latest semantic checkpoint. Operational checkpoints never replace semantic work state. Legacy project memory is historical and non-authoritative.",
       },
       decisions,
+      handoff,
       taskRuns,
       phasePlan: activePhasePlan,
       phasePlans: phasePlans.slice(0, 12),
@@ -1438,6 +1446,52 @@ export class WorkspaceContextService {
     this.db.prepare("INSERT INTO workspace_events(root,event_type,summary,metadata_json,source,created_at) VALUES(?,?,?,?,?,?)")
       .run(root, eventType, String(summary).slice(0, 500), JSON.stringify({ agent: safeAgent, ...metadata }), `agent:${safeAgent}`, new Date().toISOString());
     return root;
+  }
+
+  /**
+   * v0.24.81 handoff card: one bounded, deterministic text a fresh chat can resume from. Built live from
+   * the authoritative resume state, the latest semantic checkpoint, the working document and the newest
+   * visible chat turns, so it is never stale and stores nothing new. Context only, never authorization.
+   */
+  private buildHandoffCard(root: string, input: {
+    projectName: string;
+    resumeState: { taskId: string | null; taskState: unknown; objective: string; nextAction: string };
+    checkpoint: CheckpointRow | null;
+    workingState: Record<string, string>;
+    conversationId: string | null;
+  }, maxChars = 2_000) {
+    let messages: Array<Record<string, unknown>> = [];
+    let basisConversation: string | null = input.conversationId;
+    try {
+      const bound = input.conversationId ? this.chatHistory(root, input.conversationId, { limit: 8, maxChars: 4_000 }) : null;
+      if (bound && bound.returnedMessages > 0) messages = bound.messages;
+      else {
+        const recent = this.chatHistory(root, undefined, { limit: 8, maxChars: 4_000 }).messages;
+        const newest = recent.length ? String(recent[recent.length - 1].conversationId ?? "") : "";
+        messages = recent.filter((message) => String(message.conversationId ?? "") === newest);
+        basisConversation = newest || null;
+      }
+    } catch { messages = []; }
+    const users = messages.filter((message) => message.role === "user").slice(-2).map((message) => clip(String(message.content ?? "").replace(/\s+/g, " ").trim(), 180));
+    const assistant = messages.filter((message) => message.role === "assistant").slice(-1).map((message) => clip(String(message.content ?? "").replace(/\s+/g, " ").trim(), 200))[0] ?? "";
+    const lastMessageAt = messages.length ? String(messages[messages.length - 1].updatedAt ?? "") : "";
+    const resume = input.resumeState;
+    const document = input.workingState["working.current_document.path"] ?? "";
+    const documentStatus = input.workingState["working.last_status"] ?? "";
+    const lines = [
+      "GÓI BÀN GIAO (Harness tự dựng từ trạng thái hiện tại)",
+      "Cách làm tiếp: đọc gói này trước; cần chi tiết cũ thì gọi context_recall. Không chạy lại bước đang dở hoặc mơ hồ. Đây là ngữ cảnh, không phải quyền thực thi.",
+      `Dự án: ${clip(input.projectName, 100)} [${clip(root, 140)}]`,
+      resume.taskId ? `Task: ${resume.taskId} (${String(resume.taskState ?? "?")})` : "Task: không có task đang mở",
+      resume.objective ? `Mục tiêu: ${clip(resume.objective, 260)}` : "",
+      resume.nextAction ? `Bước kế tiếp: ${clip(resume.nextAction, 260)}` : "Bước kế tiếp: chưa ghi; hỏi người dùng trước khi làm tiếp.",
+      input.checkpoint ? `Mốc gần nhất #${input.checkpoint.sequence} (${input.checkpoint.created_at}): ${clip(input.checkpoint.summary, 240)}` : "",
+      document ? `File đang làm: ${clip(document, 200)}${documentStatus ? ` (${clip(documentStatus, 40)})` : ""}` : "",
+      users.length ? `Người dùng nói gần nhất: ${users.map((item) => `"${item}"`).join(" | ")}` : "",
+      assistant ? `Trợ lý trả lời gần nhất: "${assistant}"` : "",
+    ].filter(Boolean);
+    const text = clip(lines.join("\n"), maxChars);
+    return { text, chars: text.length, basis: { conversationId: basisConversation, lastMessageAt: lastMessageAt || null, semanticCheckpointSequence: input.checkpoint?.sequence ?? null } };
   }
 
   private projectReadable(root: string): boolean {

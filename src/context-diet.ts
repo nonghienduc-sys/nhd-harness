@@ -92,7 +92,7 @@ export function compactInspectResult(value: any, budgetChars: number = DEFAULT_C
 
 const BOOTSTRAP_PROTECTED = new Set([
   "available", "runtimeVersion", "bindingResolution", "resumeState", "activeProject", "checkpoint",
-  "resumePrompt", "contextMode", "workingState", "budget",
+  "resumePrompt", "contextMode", "workingState", "budget", "handoff",
 ]);
 
 function shrink(value: unknown): unknown {
@@ -145,6 +145,13 @@ export function enforceBootstrapBudget(value: any, maxChars: number) {
     if (nextSize >= targetSize) { out[targetKey] = Array.isArray(out[targetKey]) ? [] : null; }
     else out[targetKey] = next;
     trimmed[targetKey] = { fromChars: trimmed[targetKey]?.fromChars ?? targetSize, toChars: sizeOf(out[targetKey]) };
+  }
+  const excess = JSON.stringify(out).length + 600 - maxChars;
+  const card = out.handoff as { text?: unknown } | null | undefined;
+  if (excess > 0 && card && typeof card === "object" && typeof card.text === "string" && card.text.length > 600) {
+    // The handoff card is the last thing to give way, and never below its instruction and project lines.
+    const text = card.text.slice(0, Math.max(600, card.text.length - excess)).trimEnd() + "…";
+    out.handoff = { ...card, text, chars: text.length, clippedByBudget: true };
   }
   out.budget = {
     enforced: true,

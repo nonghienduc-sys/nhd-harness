@@ -626,7 +626,7 @@ app.post("/api/chat-health/report", (request, response) => {
         const checkpoint = workspaceMemory.checkpoint(undefined, {
           kind: "operational",
           summary: `Automatic Chat Health handoff marker for tab "${tabLabel}" (${result.tabKey}). Performance crossed the configured threshold with score ${result.score}/100 (${result.level}), FPS ${result.fps ?? "n/a"}, heap ${result.heapMb ?? "n/a"} MB, DOM ${result.domNodes ?? "n/a"}, long tasks ${result.longTasksPerMin ?? "n/a"}/min.${previous}${chatJournal?.stored ? " Focused visible user/assistant messages were persisted in the project chat journal." : " No focused project-bound chat snapshot was persisted in this report."}`,
-          nextAction: "Open a fresh ChatGPT chat and use context_bootstrap; resume from the latest semantic checkpoint.",
+          nextAction: "Open a fresh ChatGPT chat and use context_bootstrap; resume from handoff.text and the latest semantic checkpoint.",
           objective: "Operational handoff only; do not replace the project's semantic objective.",
         });
         result = chatHealth.markAutoCheckpoint(result, checkpoint.sequence);

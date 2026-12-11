@@ -131,3 +131,33 @@ test('root-less bootstrap falls back when the active project lost its state', as
   alive.delete(good);
   assert.equal(service.bootstrap(undefined, { activate: false }).available, false);
 });
+
+test('bootstrap carries a bounded handoff card that survives the hard cap', async () => {
+  const { mkdtemp } = await import('node:fs/promises');
+  const { WorkspaceContextService } = await import('../dist/workspace-memory.js');
+  const dataDir = await mkdtemp(join(tmpdir(), 'nhd-handoff-card-'));
+  const root = join(dataDir, 'xuong-noi-that');
+  const projects = {
+    status(input) { if (input !== root) throw new Error('Project has not been initialized.'); return { projectId: 'p-1', name: 'Marketing xưởng nội thất', root, type: 'mixed', stateDir: root + '.nhd', updatedAt: '2026-01-01T00:00:00.000Z', documents: 0, decisions: [], unresolved: 0, currentEdit: null, lastQa: null }; },
+    readMemory() { return { section: 'memory', text: '# memory\n' + 'x'.repeat(6000) }; },
+    listDecisions() { return []; },
+  };
+  const service = new WorkspaceContextService({ dataDir }, projects, undefined, { maxFactHistory: 20 });
+  service.checkpoint(root, {
+    summary: 'Đã soạn xong bài "Gỗ sáng hay tối", chờ lên lịch.',
+    nextAction: 'Lên lịch bài lúc 19:30 rồi kiểm tra ở danh sách bài đã lên lịch.',
+    objective: 'Đăng bài tuần 2 tháng 12',
+    facts: Array.from({ length: 30 }, (_, i) => ({ key: 'note.' + i, value: 'v'.repeat(500), category: 'working_state' })),
+  });
+  const boot = service.bootstrap(undefined, { activate: false });
+  assert.match(boot.handoff.text, /^GÓI BÀN GIAO/);
+  assert.match(boot.handoff.text, /Marketing xưởng nội thất/);
+  assert.match(boot.handoff.text, /Bước kế tiếp: Lên lịch bài lúc 19:30/);
+  assert.match(boot.handoff.text, /Mốc gần nhất #1/);
+  assert.ok(boot.handoff.text.length <= 2000);
+  assert.equal(boot.handoff.basis.semanticCheckpointSequence, 1);
+  const capped = enforceBootstrapBudget(boot, 6000);
+  assert.ok(JSON.stringify(capped).length <= 6000);
+  assert.match(capped.handoff.text, /Bước kế tiếp: Lên lịch bài lúc 19:30/, 'the card outlives bulk collections');
+  assert.equal(capped.facts.length < boot.facts.length, true);
+});
