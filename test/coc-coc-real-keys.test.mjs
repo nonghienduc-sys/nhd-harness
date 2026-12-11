@@ -148,7 +148,7 @@ test('debugger real key and mouse dispatch mapping; verified active target; deta
 });
 test('real extension uses top-frame identity and sensitive guards, detaches in finally and declares version',()=>{
   const manifest=JSON.parse(readFileSync(new URL('manifest.json',extension),'utf8'));
-  assert.equal(manifest.version,'0.5.18');assert.ok(manifest.permissions.includes('debugger'));
+  assert.equal(manifest.version,'0.5.20');assert.ok(manifest.permissions.includes('debugger'));
   assert.match(src,/finally\s*\{[\s\S]*?chrome\.debugger\.detach/);assert.match(src,/Input\.dispatchKeyEvent/);assert.match(src,/Input\.dispatchMouseEvent/);
   assert.match(dom,/real_keys_frame_unsupported/);assert.match(dom,/resolveSelector\(String\(payload\.selectorId\)\)/);assert.match(dom,/REAL_BLOCKED/);
 });

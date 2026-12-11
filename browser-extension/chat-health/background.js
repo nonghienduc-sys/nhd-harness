@@ -621,7 +621,10 @@ function realKeySpec(key, literal=false) {
   if(!spec)throw new Error('real_keys_failed');
   const [domKey,code,vk,modifiers=0]=spec;
   const common={key:domKey,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk,modifiers};
-  return [{...common,type:domKey.length===1?'keyDown':'rawKeyDown',...(domKey.length===1?{text:domKey,unmodifiedText:domKey}:{})},{...common,type:'keyUp'}];
+  // A physical Enter also produces a keypress (char "\r"); rawKeyDown alone never
+  // reaches keypress handlers or the default action (search boxes, form submit).
+  const text=domKey==='Enter'?'\r':domKey.length===1?domKey:'';
+  return [{...common,type:text?'keyDown':'rawKeyDown',...(text?{text,unmodifiedText:text}:{})},{...common,type:'keyUp'}];
 }
 function realKeysAfter(expectedUrl,limit=80){
   if(window!==top||location.href!==expectedUrl)return null;
@@ -632,7 +635,8 @@ function realKeysAfter(expectedUrl,limit=80){
   if(/\b(password|passcode|otp|cvv|cvc|card|bank|routing|secret|token|one-time-code|cc-number|cc-csc|current-password|new-password|file)\b/i.test(hints))return {tag,role,redacted:true};
   const bounded=value=>String(value??'').slice(0,Math.min(limit,5000));
   return {tag,role,contentEditable:Boolean(el.isContentEditable),'aria-valuenow':bounded(el.getAttribute('aria-valuenow')),'aria-valuetext':bounded(el.getAttribute('aria-valuetext')),
-    ...('value' in el?{value:bounded(el.value)}:{}),innerText:['body','html'].includes(tag)?'':bounded(el.innerText)};
+    ...('value' in el?{value:bounded(el.value)}:{}),innerText:['body','html'].includes(tag)?'':bounded(el.innerText),
+    ...(el.closest?.('[role="application"]')?{widgetText:bounded(el.closest('[role="application"]').innerText).replace(/\s+/g,' ').trim()}:{})};
 }
 async function executeRealKeys(command,tabId){
   const p=command.payload||{},target={tabId},fail=error=>({ok:false,error});

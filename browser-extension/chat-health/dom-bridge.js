@@ -296,14 +296,54 @@
     const type=String(el.type||'').toLowerCase();
     return Boolean(el.isContentEditable||el.tagName==='TEXTAREA'||(el.tagName==='INPUT'&&['','text','search','number','tel','url','email','date','time','datetime-local','month','week'].includes(type))||['textbox','spinbutton','application'].includes(el.getAttribute?.('role')));
   }
+  // Interactive ancestors are classified too, so a nested span cannot disguise a
+  // submit button, link, or sensitive control.
+  function realInteractiveAncestors(target) {
+    const found=[];
+    for(let node=target.parentElement;node&&node!==document.body;node=node.parentElement){
+      if(node.matches('a[href],button,input,textarea,select,[contenteditable],[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="switch"],[role="menuitem"],[role="tab"],[role="option"],[role="spinbutton"],[role="textbox"],[tabindex]'))found.push(node);
+    }
+    return found;
+  }
+  // Segmented time widgets (role=application, e.g. Business Suite "09 : 15") re-mount
+  // their node when a segment takes focus or a digit lands. Follow the plan to the
+  // re-mounted widget only when it is the same control: same fingerprint, same
+  // interactive ancestors, same place on screen. Anything else stays a changed target.
+  function realShape(el) {
+    const m=realMeta(el);
+    return JSON.stringify([m.tag,m.role,m.type,m.href,m.disabled,m.formAssociated,m.download,m.contentEditable]);
+  }
+  function realReanchorWidget(plan) {
+    const fail=()=>{throw new Error('real_keys_target_changed');};
+    const active=document.activeElement;
+    const at=plan.point?document.elementFromPoint(plan.point.x,plan.point.y):null;
+    // Keyboard focus on one of the widget's own segments identifies it even when a
+    // validation message shifted the layout; without focus the place must match.
+    const viaFocus=active?.matches?.('input[role="spinbutton"]')?active.closest('[role="application"]'):null;
+    const cand=plan.target.isConnected?plan.target:(viaFocus||at?.closest?.('[role="application"]')||null);
+    if(!cand||!cand.isConnected||cand.ownerDocument!==document||cand.getRootNode()!==document||!visible(cand))fail();
+    if(cand!==viaFocus){
+      const r=cand.getBoundingClientRect();
+      if(Math.abs(r.left-plan.rect.left)>24||Math.abs(r.top-plan.rect.top)>24||Math.abs(r.height-plan.rect.height)>12)fail();
+      if(plan.point&&(plan.point.x<r.left-2||plan.point.x>r.right+2||plan.point.y<r.top-2||plan.point.y>r.bottom+2))fail();
+    }
+    if(realFingerprint(cand)!==plan.targetFingerprint)fail();
+    // Ancestor text may gain a validation message; the kind of each ancestor may not change.
+    const ancestors=realInteractiveAncestors(cand),shapes=ancestors.map(realShape);
+    if(shapes.length!==plan.ancestorShapes.length||shapes.some((p,i)=>p!==plan.ancestorShapes[i]))fail();
+    plan.target=cand;plan.hit=cand;plan.path=[cand,...ancestors];plan.fingerprints=[plan.targetFingerprint,...ancestors.map(realFingerprint)];
+  }
   function realTarget(payload={}) {
     if(window!==top)throw new Error('real_keys_frame_unsupported');
     if(location.href!==payload.expectedUrl)throw new Error('real_keys_target_changed');
     const now=Date.now();
-    for(const [id,plan] of realPlans)if(plan.expiresAt<=now||!plan.target.isConnected)realPlans.delete(id);
+    for(const [id,plan] of realPlans)if(plan.expiresAt<=now||!plan.target.isConnected&&!plan.widget)realPlans.delete(id);
     const phase=payload.phase||'prepare';
     if(phase==='prepare'){
-      const target=payload.selectorId?resolveSelector(String(payload.selectorId)):document.activeElement;
+      const focused=payload.selectorId?null:document.activeElement;
+      // A focused segment of a time widget (transparent spinbutton input) stands for its visible widget.
+      const segmentWidget=focused?.matches?.('input[role="spinbutton"]')?focused.closest('[role="application"]'):null;
+      const target=payload.selectorId?resolveSelector(String(payload.selectorId)):(segmentWidget||focused);
       if(!target||target.ownerDocument!==document||target.getRootNode()!==document||['IFRAME','FRAME'].includes(target.tagName))throw new Error('real_keys_frame_unsupported');
       if(payload.selectorId)target.scrollIntoView?.({block:'center',inline:'center',behavior:'auto'});
       const r=target.getBoundingClientRect(),rect={left:r.left,top:r.top,width:r.width,height:r.height};
@@ -324,17 +364,19 @@
       if(path.at(-1)!==target||payload.editableOnly===true&&!path.some(realEditable))throw new Error('real_keys_target_changed');
       // Include interactive ancestors so a nested span cannot disguise a
       // submit button, link, or sensitive control.
-      for(let node=target.parentElement;node&&node!==document.body;node=node.parentElement){
-        if(node.matches('a[href],button,input,textarea,select,[contenteditable],[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="switch"],[role="menuitem"],[role="tab"],[role="option"],[role="spinbutton"],[role="textbox"],[tabindex]'))path.push(node);
-      }
+      const ancestors=realInteractiveAncestors(target);
+      path.push(...ancestors);
       const controls=path.map(realMeta);
       if(controls.some(m=>m.disabled))throw new Error('real_keys_target_changed');
       const planId=randomSelectorId(),fingerprints=path.map(realFingerprint);
-      realPlans.set(planId,{target,hit,path,fingerprints,point,expiresAt:now+30000,editableOnly:payload.editableOnly===true,explicitSelector:Boolean(payload.selectorId)});
+      const widget=target.getAttribute?.('role')==='application';
+      realPlans.set(planId,{target,hit,path,fingerprints,point,expiresAt:now+30000,editableOnly:payload.editableOnly===true,explicitSelector:Boolean(payload.selectorId),widget,rect,targetFingerprint:realFingerprint(target),ancestorShapes:ancestors.map(realShape)});
       return {ok:true,planId,url:location.href,rect,point,controls};
     }
     const plan=realPlans.get(String(payload.planId||''));
-    if(!plan||plan.expiresAt<=now||plan.path.some((el,i)=>!el.isConnected||realFingerprint(el)!==plan.fingerprints[i]))throw new Error('real_keys_target_changed');
+    if(!plan||plan.expiresAt<=now)throw new Error('real_keys_target_changed');
+    if(plan.widget&&phase!=='point'&&plan.path.some((el,i)=>!el.isConnected||realFingerprint(el)!==plan.fingerprints[i]))realReanchorWidget(plan);
+    if(plan.path.some((el,i)=>!el.isConnected||realFingerprint(el)!==plan.fingerprints[i]))throw new Error('real_keys_target_changed');
     if(phase==='point'){
       const p=plan.point;
       if(!p||p.x!==payload.point?.x||p.y!==payload.point?.y||document.elementFromPoint(p.x,p.y)!==plan.hit)throw new Error('real_keys_target_changed');
@@ -343,7 +385,8 @@
     if(phase==='focus'&&plan.explicitSelector&&!plan.point)plan.target.focus?.();
     if(phase==='focus'||phase==='active'){
       const active=document.activeElement;
-      if(!active||active.ownerDocument!==document||active.getRootNode()!==document||!plan.path.includes(active)||!plan.target.contains(active)||['IFRAME','FRAME'].includes(active.tagName))throw new Error('real_keys_target_changed');
+      const segment=plan.widget&&plan.target.contains(active)&&active?.matches?.('input[role="spinbutton"]');
+      if(!active||active.ownerDocument!==document||active.getRootNode()!==document||!plan.path.includes(active)&&!segment||!plan.target.contains(active)||['IFRAME','FRAME'].includes(active.tagName))throw new Error('real_keys_target_changed');
       realMeta(active);
       if(plan.editableOnly&&!realEditable(active))throw new Error('real_keys_target_changed');
       return {ok:true};

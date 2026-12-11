@@ -20,6 +20,15 @@ function validNativeTabId(id: number) {
 /** First extension build whose agent window stays visible (focus-emulation hold). */
 export const MIN_AGENT_WINDOW_EXTENSION = "0.5.17";
 
+// A search/filter box is a read query, not a message draft, so typing into it never
+// needs a compose lease. Deliberately narrow: single-line <input> only, recognised by
+// type/role or a label that starts with a search word. Enter stays task-authorized.
+export function isSearchInputMeta(meta?: { tag?: string; type?: string; role?: string; name?: string; contentEditable?: boolean } | null): boolean {
+  if (!meta || meta.contentEditable || meta.tag !== "input") return false;
+  if (meta.type === "search" || meta.role === "searchbox") return true;
+  return (meta.type === "text" || meta.type === "") && /^\s*(?:tìm kiếm|tìm|search|filter|lọc)(?![\p{L}\p{N}])/iu.test(meta.name ?? "");
+}
+
 export function extensionAtLeast(version: string | undefined, minimum: string): boolean {
   const parse = (v: string) => v.split(".").map(part => Number.parseInt(part, 10) || 0);
   if (!version || !/^\d+(\.\d+)*$/.test(version)) return false;
@@ -768,10 +777,10 @@ export class CocCocBridgeService {
       if (nativeGuard) await this.rememberComposerFill(cached, text);
       return nativeResult;
     }
-    if (mode === "paste" && !semanticText) throw new Error("Paste mode requires a contenteditable control.");
+    if (mode === "paste" && !semanticText) throw new Error("Paste mode requires a contenteditable control. For an input or textarea use coc_coc_fill with mode=replace.");
     if (!(["input", "textarea", "select"].includes(cached.meta.tag) || cached.meta.role === "textbox" || semanticText)) throw new Error("Cốc Cốc fill is limited to editable text controls (plus semantic Canva text elements).");
     const effectiveTaskRunId = resolveTaskRunId(taskRunId);
-    const capabilityPresence = this.checkTabComposeCapabilityIfApplicable(cached.tabId, effectiveTaskRunId);
+    const capabilityPresence = isSearchInputMeta(cached.meta) ? null : this.checkTabComposeCapabilityIfApplicable(cached.tabId, effectiveTaskRunId);
     const tabGuard = this.guardTabMutation(cached.tabId, effectiveTaskRunId, "coc_coc_fill");
     try {
       const draftGuard = this.composerFillGuardApplies(cached) ? await this.guardComposerBeforeFill(cached, "coc_coc_fill") : null;
@@ -822,7 +831,7 @@ export class CocCocBridgeService {
     const cached = this.resolveSelector(selectorId);
     const tabUrl = this.tabs.get(cached.tabId)?.url ?? "";
     const allowed = cached.meta.contentEditable || (/^https:\/\/(?:[^/]+\.)?canva\.com\//i.test(tabUrl) && cached.meta.role === "group" && Boolean(cached.meta.text || cached.meta.name));
-    if (!allowed) throw new Error("Semantic text edit requires a contenteditable control or a semantic Canva text element.");
+    if (!allowed) throw new Error("Semantic text edit requires a contenteditable control or a semantic Canva text element." + (["input", "textarea"].includes(cached.meta.tag) ? " This control is an input field: use coc_coc_fill with mode=replace." : ""));
     const effectiveTaskRunId = resolveTaskRunId(taskRunId);
     const capabilityPresence = this.checkTabComposeCapabilityIfApplicable(cached.tabId, effectiveTaskRunId);
     const tabGuard = this.guardTabMutation(cached.tabId, effectiveTaskRunId, "coc_coc_edit_text");
@@ -1125,7 +1134,7 @@ export class CocCocBridgeService {
         point = { x: rect.left + rect.width * input.xRatio, y: rect.top + rect.height / 2 };
         if (!plan.point || point.x !== plan.point.x || point.y !== plan.point.y) throw new Error("real_keys_target_changed");
       } else if (plan.point) throw new Error("real_keys_target_changed");
-      if (editableOnly) this.checkTabComposeCapabilityIfApplicable(tab.tabId, task);
+      if (editableOnly && !isSearchInputMeta(selector?.meta ?? plan.controls[0])) this.checkTabComposeCapabilityIfApplicable(tab.tabId, task);
       // Same capability gates as click, with one use per classified action.
       for (const item of checked.values()) this.consumeTabCapabilityIfApplicable(tab.tabId, item, task);
       // 32 characters at the public schema; no background command exceeds

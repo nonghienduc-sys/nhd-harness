@@ -1,5 +1,15 @@
 ## Unreleased
 
+## 0.24.83
+
+Incident 2026-12-11 (Business Suite: search box, schedule time, "page stuck"). Reproduced in a throw-away agent tab; nothing was scheduled, posted or deleted. Extension 0.5.20.
+
+- Real keys on segmented time widgets (role=application, Business Suite schedule time "09 : 15"): the widget re-mounts or shifts when a segment takes focus or a validation message appears, which made every second keystroke and every click on the minute segment fail with real_keys_target_changed. The plan now follows the re-mounted widget only when it is the same control (same fingerprint, same kind of interactive ancestors, focus on one of its own spinbutton segments or same place on screen). Keys without selector_id reach the focused (transparent) segment, so hour, ARROW_RIGHT, minute works without re-inspecting. The result carries widgetText (for example "07 : 37").
+- Real ENTER now also produces the keypress/char event of a physical Enter (it was a bare rawKeyDown). Enter keeps its moderate task authorization and the composer send check.
+- A search/filter input (type=search, role=searchbox, or a single-line input whose label starts with Tìm/Search/Lọc/Filter) no longer needs a compose lease for fill or real typing; message boxes, textareas and contenteditable controls are unchanged.
+- coc_coc_tab action=activate without agent_window=true on an agent-window tab still refuses (unchanged contract), but the error now says to retry with agent_window=true instead of the misleading host-tab message.
+- Clearer errors when paste/edit_text is used on an input field (use coc_coc_fill mode=replace).
+
 ## 0.24.82
 
 - Composer draft guard (opt-in through `config.composerDraftGuard`, legacy behaviour stays the default; live switch through `PATCH /api/config`). Incident 2026-12-11: an AI client filled the ChatGPT chat box while the user's unsent draft was in it and clicked Send; nothing in the fill/click path looked at what the box already held (paste clears silently, append keeps it, Send submits whatever is there). With `mode: "block"` on the guarded chat hosts (`chatgpt.com`, `chat.openai.com`, `claude.ai`, `gemini.google.com`, `copilot.microsoft.com`, `chat.deepseek.com`, `grok.com`; configurable `hosts`): `coc_coc_fill` / `coc_coc_edit_text` / `coc_coc_fill_verified` re-read the chat box live and refuse with `composer_has_draft` when it holds text the harness did not put there (nothing is typed or cleared); a Send/Submit click and Enter refuse with `composer_changed_before_send` unless the chat box holds exactly the last harness fill (`sendCheck`, default true). The harness may still replace or extend its own text. Reads use the ordinary `inspect` command, so no extension update is needed; previews are 500 characters, so text appended after the first 500 characters of a longer harness fill is not detected. Other hosts (Facebook, Business Suite, Canva, Zalo) are untouched. Blocks are audited as `composer_draft_guard`.
