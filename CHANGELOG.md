@@ -1,5 +1,11 @@
 ## Unreleased
 
+## 0.24.78
+
+- Context diet (opt-in through `config.contextDiet`, legacy output stays the default): `coc_coc_inspect` gains `detail=compact|full`; compact rows drop empty fields, clip name/text/value/href, replace bounds with `box`, and stop at `inspectBudgetChars` (default 12,000) with `omittedByBudget` and a hint. With `browserReads: "compact"` the `coc_coc_snapshot` default `max_chars` becomes `snapshotDefaultMaxChars` (15,000) instead of 50,000; an explicit `max_chars` or `detail=full` always wins. The server-side selector cache and click/fill policy are unchanged.
+- `context_bootstrap`: with `contextDiet.bootstrapHardCap` an explicit `max_chars` is enforced on the whole result. Resume state, active project, latest semantic checkpoint and working state are never trimmed; the result carries a `budget` block naming what was trimmed and how to hydrate it.
+- MCP client identity is refreshed on use, kept for 7 days and persisted (hashed keys only) in `telemetry/mcp-client-identity.json`, so chats longer than two hours or continued after a backend restart keep structured-only output and the lightweight tool catalogue. Unknown clients fall back to the transport agent label. Disable persistence with `NHD_MCP_CLIENT_IDENTITY_PERSIST=0`.
+
 ## 0.24.76
 
 - Fix `debugger_busy` on agent-window tabs (real keys after upload, repeated visibility holds): ownership of a tab's debugger session is now probed with `sendCommand` (which succeeds only for this extension's session) instead of `TargetInfo.extensionId`, which names a background page's own extension and is undefined for tabs. Sessions held by other clients (DevTools) are still never adopted.

@@ -15,7 +15,7 @@ import { OpenAISecureTunnelService } from "./openai-secure-tunnel.js";
 import { FirstRunCloudflare, cloudflareSetupPlan } from "./setup-wizard.js";
 import { createOAuthRouter, validateBearer } from "./oauth.js";
 import { createWorkstationMcp, getWorkstationToolInventory } from "./mcp.js";
-import { rememberMcpClient, resolveMcpClientIdentityKey } from "./mcp-client-identity.js";
+import { configureMcpClientIdentityStore, rememberMcpClient, resolveMcpClientIdentityKey } from "./mcp-client-identity.js";
 import { SkillService } from "./skills.js";
 import { ScreenService } from "./screen.js";
 import { ProjectService } from "./project.js";
@@ -54,6 +54,7 @@ import { ProjectRagWatcher, ragWatchStatePath } from "./project-rag-watch.js";
 import { brainModeFile, isBrainOnlyTransport, readBrainMode, writeBrainMode } from "./brain-only.js";
 
 const config = loadConfig();
+configureMcpClientIdentityStore(resolve(config.dataDir, "telemetry", "mcp-client-identity.json"));
 const store = new Store();
 const files = new FileService(config, store);
 const taskRuns = new TaskRunManager(store, { roots: config.roots });

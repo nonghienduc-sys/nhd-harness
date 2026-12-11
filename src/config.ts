@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { DEFAULT_TOOL_CATALOG_CORE_TOOLS, type ToolCatalogSettings } from "./tool-catalog.js";
+import { DEFAULT_CONTEXT_DIET, type ContextDietSettings } from "./context-diet.js";
 
 export type AppConfig = {
   instanceId: string;
@@ -29,6 +30,7 @@ export type AppConfig = {
   disabledSkills: string[];
   structuredOnlyClients?: string[];
   toolCatalog?: ToolCatalogSettings;
+  contextDiet?: ContextDietSettings;
   documentTemplateTools?: { python?: string; buildScript?: string; formatCheckScript?: string };
   tunnelEnabled: boolean;
   openAiSecureTunnelEnabled: boolean;
@@ -104,6 +106,7 @@ function defaults(): AppConfig {
     disabledSkills: [],
     structuredOnlyClients: [],
     toolCatalog: { mode: "full", clients: [], coreTools: [...DEFAULT_TOOL_CATALOG_CORE_TOOLS] },
+    contextDiet: { ...DEFAULT_CONTEXT_DIET },
     documentTemplateTools: {},
     tunnelEnabled: false,
     openAiSecureTunnelEnabled: process.env.WORKSTATION_OPENAI_TUNNEL_ENABLED === "1",

@@ -201,7 +201,9 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
             if (["context_checkpoint", "task_run_checkpoint", "task_run_step"].includes(name)) (workspaceMemory as any).recordAgentEvent?.(agent, "agent_action", `${agent}: ${name}`, { tool: name, taskRunId });
           } catch { /* Context handshake is best-effort and never breaks a tool call. */ }
         }
-        const clientName = client?.name;
+        // v0.24.78: when the declared client identity is unknown, fall back to the transport agent label
+        // (harness id or user-agent) so per-client output shaping still applies.
+        const clientName = client?.name ?? (typeof requestContext.agent === "string" && requestContext.agent ? requestContext.agent : undefined);
         if (finalOutput == null) return finalOutput;
         return formatForClient(name, finalOutput, clientName, config.structuredOnlyClients ?? []);
       };
@@ -290,7 +292,8 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
   const coreTools = toolCatalogCore(config.toolCatalog);
   const currentClientName = () => {
     const localClient = server.server.getClientVersion();
-    return localClient?.name ?? getMcpClient(requestContext.clientIdentityKey ?? null)?.name;
+    return localClient?.name ?? getMcpClient(requestContext.clientIdentityKey ?? null)?.name
+      ?? (typeof requestContext.agent === "string" && requestContext.agent ? requestContext.agent : undefined);
   };
   const catalogActive = () => toolCatalogMode(config.toolCatalog, currentClientName()) === "catalog";
   if (typeof originalList === "function") {
