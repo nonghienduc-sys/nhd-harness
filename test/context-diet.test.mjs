@@ -105,3 +105,29 @@ test('client identity survives a restart through hashed-key persistence', () => 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('root-less bootstrap falls back when the active project lost its state', async () => {
+  const { mkdtemp } = await import('node:fs/promises');
+  const { WorkspaceContextService } = await import('../dist/workspace-memory.js');
+  const dataDir = await mkdtemp(join(tmpdir(), 'nhd-bootstrap-fallback-'));
+  const good = join(dataDir, 'good');
+  const gone = join(dataDir, 'gone');
+  const alive = new Set([good, gone]);
+  const guard = (input) => { if (!alive.has(input)) throw new Error('Project has not been initialized.'); };
+  const projects = {
+    status(input) { guard(input); return { projectId: input === good ? 'p-good' : 'p-gone', name: input === good ? 'Good' : 'Gone', root: input, type: 'software', stateDir: input + '.nhd', updatedAt: '2026-01-01T00:00:00.000Z', documents: 0, decisions: [], unresolved: 0, currentEdit: null, lastQa: null }; },
+    readMemory(input) { guard(input); return { section: 'memory', text: '# memory' }; },
+    listDecisions() { return []; },
+  };
+  const service = new WorkspaceContextService({ dataDir }, projects, undefined, { maxFactHistory: 20 });
+  service.checkpoint(good, { summary: 'Good project checkpoint.' });
+  service.checkpoint(gone, { summary: 'Gone project checkpoint.' });
+  alive.delete(gone);
+  const boot = service.bootstrap(undefined, { activate: false });
+  assert.equal(boot.available, true);
+  assert.equal(boot.activeProject.root, good);
+  assert.equal(boot.bindingResolution.source, 'global_active_fallback');
+  assert.throws(() => service.bootstrap(gone), /not been initialized/, 'an explicit root stays strict');
+  alive.delete(good);
+  assert.equal(service.bootstrap(undefined, { activate: false }).available, false);
+});

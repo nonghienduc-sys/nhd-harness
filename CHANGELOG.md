@@ -1,5 +1,9 @@
 ## Unreleased
 
+## 0.24.80
+
+- `context_bootstrap` without `root`: when the active/task root has no readable project state, fall back to the most recently opened project that does instead of failing with "Project has not been initialized". An explicit `root` keeps its strict behaviour.
+
 ## 0.24.79
 
 - `PATCH /api/config` accepts `contextDiet` (merged with the current value and validated), so the context diet can be switched on or off live without a restart.

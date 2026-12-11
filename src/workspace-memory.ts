@@ -487,13 +487,16 @@ export class WorkspaceContextService {
       if (root) this.register(root, options.activate !== false);
     } else {
       const taskRoot = this.singleActiveTaskRoot();
-      root = taskRoot ?? this.activeRoot();
-      if (!root) {
-        const recent = this.db.prepare("SELECT root FROM workspace_projects ORDER BY last_opened_at DESC LIMIT 1").get() as { root: string } | undefined;
-        root = recent?.root ?? null;
-      }
+      // v0.24.80: an implicit root whose project state is gone (deleted or never initialized folder) made every
+      // root-less bootstrap throw "Project has not been initialized". Fall back to the most recently opened
+      // project that is still readable; an explicit root keeps its strict behaviour.
+      const preferred = taskRoot ?? this.activeRoot();
+      const recentRoots = (this.db.prepare("SELECT root FROM workspace_projects ORDER BY last_opened_at DESC LIMIT 12").all() as Array<{ root: string }>).map((row) => row.root);
+      const candidates = [...new Set([preferred, ...recentRoots].filter((item): item is string => Boolean(item)))];
+      root = candidates.find((candidate) => this.projectReadable(candidate)) ?? null;
+      const usedTaskRoot = Boolean(taskRoot) && root === taskRoot;
       if (root) this.register(root, options.activate !== false);
-      if (root) bindingResolution = { available: true, conversationId: null, root, taskId: null, taskState: null, taskObjective: null, source: taskRoot ? "active_task_project" : "global_active_fallback", globalFallbackUsed: !taskRoot };
+      if (root) bindingResolution = { available: true, conversationId: null, root, taskId: null, taskState: null, taskObjective: null, source: usedTaskRoot ? "active_task_project" : "global_active_fallback", globalFallbackUsed: !usedTaskRoot };
     }
 
     const recentProjects = this.recentProjects(options.recentLimit ?? 8);
@@ -1435,6 +1438,14 @@ export class WorkspaceContextService {
     this.db.prepare("INSERT INTO workspace_events(root,event_type,summary,metadata_json,source,created_at) VALUES(?,?,?,?,?,?)")
       .run(root, eventType, String(summary).slice(0, 500), JSON.stringify({ agent: safeAgent, ...metadata }), `agent:${safeAgent}`, new Date().toISOString());
     return root;
+  }
+
+  private projectReadable(root: string): boolean {
+    try {
+      this.projects.status(root);
+      if (typeof (this.projects as { readMemory?: unknown }).readMemory === "function") this.projects.readMemory(root, "memory", 200);
+      return true;
+    } catch { return false; }
   }
 
   private activeRoot(): string | null {
