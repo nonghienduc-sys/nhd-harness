@@ -16,6 +16,7 @@ import { FirstRunCloudflare, cloudflareSetupPlan } from "./setup-wizard.js";
 import { createOAuthRouter, validateBearer } from "./oauth.js";
 import { createWorkstationMcp, getWorkstationToolInventory } from "./mcp.js";
 import { configureMcpClientIdentityStore, rememberMcpClient, resolveMcpClientIdentityKey } from "./mcp-client-identity.js";
+import { resolveContextDiet } from "./context-diet.js";
 import { SkillService } from "./skills.js";
 import { ScreenService } from "./screen.js";
 import { ProjectService } from "./project.js";
@@ -736,6 +737,8 @@ app.get("/api/config", (_request, response) => {
 });
 app.patch("/api/config", (request, response) => {
   for (const key of ["writeEnabled", "terminalEnabled", "skillsEnabled", "screenEnabled", "desktopEnabled", "browserEnabled", "visualDesktopEnabled", "intakeEnabled", "ocrEnabled", "openAiSecureTunnelEnabled"] as const) if (typeof request.body?.[key] === "boolean") config[key] = request.body[key];
+  // v0.24.79: live switch for the context diet; takes effect on the next tool call, no restart.
+  if (request.body?.contextDiet && typeof request.body.contextDiet === "object" && !Array.isArray(request.body.contextDiet)) config.contextDiet = resolveContextDiet({ ...(config.contextDiet ?? {}), ...request.body.contextDiet });
   if (Array.isArray(request.body?.intakeRoots)) config.intakeRoots = request.body.intakeRoots.map(String).filter(Boolean).slice(0, 20);
   if (typeof request.body?.projectWorkspaceRoot === "string" && request.body.projectWorkspaceRoot.trim()) config.projectWorkspaceRoot = files.resolvePath(request.body.projectWorkspaceRoot.trim());
   if (typeof request.body?.openAiSecureTunnelProfile === "string" && request.body.openAiSecureTunnelProfile.trim()) config.openAiSecureTunnelProfile = request.body.openAiSecureTunnelProfile.trim().slice(0,120);

@@ -1,5 +1,9 @@
 ## Unreleased
 
+## 0.24.79
+
+- `PATCH /api/config` accepts `contextDiet` (merged with the current value and validated), so the context diet can be switched on or off live without a restart.
+
 ## 0.24.78
 
 - Context diet (opt-in through `config.contextDiet`, legacy output stays the default): `coc_coc_inspect` gains `detail=compact|full`; compact rows drop empty fields, clip name/text/value/href, replace bounds with `box`, and stop at `inspectBudgetChars` (default 12,000) with `omittedByBudget` and a hint. With `browserReads: "compact"` the `coc_coc_snapshot` default `max_chars` becomes `snapshotDefaultMaxChars` (15,000) instead of 50,000; an explicit `max_chars` or `detail=full` always wins. The server-side selector cache and click/fill policy are unchanged.
