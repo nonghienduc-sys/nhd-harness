@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { DEFAULT_TOOL_CATALOG_CORE_TOOLS, type ToolCatalogSettings } from "./tool-catalog.js";
 import { DEFAULT_CONTEXT_DIET, type ContextDietSettings } from "./context-diet.js";
+import { DEFAULT_COMPOSER_DRAFT_GUARD, type ComposerDraftGuardSettings } from "./composer-draft-guard.js";
 
 export type AppConfig = {
   instanceId: string;
@@ -31,6 +32,7 @@ export type AppConfig = {
   structuredOnlyClients?: string[];
   toolCatalog?: ToolCatalogSettings;
   contextDiet?: ContextDietSettings;
+  composerDraftGuard?: ComposerDraftGuardSettings;
   documentTemplateTools?: { python?: string; buildScript?: string; formatCheckScript?: string };
   tunnelEnabled: boolean;
   openAiSecureTunnelEnabled: boolean;
@@ -107,6 +109,7 @@ function defaults(): AppConfig {
     structuredOnlyClients: [],
     toolCatalog: { mode: "full", clients: [], coreTools: [...DEFAULT_TOOL_CATALOG_CORE_TOOLS] },
     contextDiet: { ...DEFAULT_CONTEXT_DIET },
+    composerDraftGuard: { ...DEFAULT_COMPOSER_DRAFT_GUARD, hosts: [...DEFAULT_COMPOSER_DRAFT_GUARD.hosts] },
     documentTemplateTools: {},
     tunnelEnabled: false,
     openAiSecureTunnelEnabled: process.env.WORKSTATION_OPENAI_TUNNEL_ENABLED === "1",

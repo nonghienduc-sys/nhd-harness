@@ -17,6 +17,7 @@ import { createOAuthRouter, validateBearer } from "./oauth.js";
 import { createWorkstationMcp, getWorkstationToolInventory } from "./mcp.js";
 import { configureMcpClientIdentityStore, rememberMcpClient, resolveMcpClientIdentityKey } from "./mcp-client-identity.js";
 import { resolveContextDiet } from "./context-diet.js";
+import { resolveComposerDraftGuard } from "./composer-draft-guard.js";
 import { SkillService } from "./skills.js";
 import { ScreenService } from "./screen.js";
 import { ProjectService } from "./project.js";
@@ -88,6 +89,8 @@ void backgroundTurbo.prewarm().catch((error) => console.error("Background Turbo 
 const chatHealth = new ChatHealthService({ dataDir: config.dataDir });
 const responseSpeed = new ResponseSpeedStore(resolve(config.projectWorkspaceRoot, "Model Benchmark MCP", "ChatGPT Plus UI"));
 const cocCocBridge = new CocCocBridgeService(store, taskRuns.authorizations);
+// v0.24.82: read live so PATCH /api/config switches the composer draft guard without a restart.
+cocCocBridge.composerDraftGuardSettings = () => config.composerDraftGuard;
 const localIntelligence = new LocalIntelligenceService();
 const executionLanes = new ExecutionLaneService(store);
 const isolatedAgent = new IsolatedAgentService(store, taskRuns.authorizations, executionLanes.exchangeRoot);
@@ -739,6 +742,8 @@ app.patch("/api/config", (request, response) => {
   for (const key of ["writeEnabled", "terminalEnabled", "skillsEnabled", "screenEnabled", "desktopEnabled", "browserEnabled", "visualDesktopEnabled", "intakeEnabled", "ocrEnabled", "openAiSecureTunnelEnabled"] as const) if (typeof request.body?.[key] === "boolean") config[key] = request.body[key];
   // v0.24.79: live switch for the context diet; takes effect on the next tool call, no restart.
   if (request.body?.contextDiet && typeof request.body.contextDiet === "object" && !Array.isArray(request.body.contextDiet)) config.contextDiet = resolveContextDiet({ ...(config.contextDiet ?? {}), ...request.body.contextDiet });
+  // v0.24.82: live switch for the composer draft guard (mode off|block, hosts, sendCheck).
+  if (request.body?.composerDraftGuard && typeof request.body.composerDraftGuard === "object" && !Array.isArray(request.body.composerDraftGuard)) config.composerDraftGuard = resolveComposerDraftGuard({ ...(config.composerDraftGuard ?? {}), ...request.body.composerDraftGuard });
   if (Array.isArray(request.body?.intakeRoots)) config.intakeRoots = request.body.intakeRoots.map(String).filter(Boolean).slice(0, 20);
   if (typeof request.body?.projectWorkspaceRoot === "string" && request.body.projectWorkspaceRoot.trim()) config.projectWorkspaceRoot = files.resolvePath(request.body.projectWorkspaceRoot.trim());
   if (typeof request.body?.openAiSecureTunnelProfile === "string" && request.body.openAiSecureTunnelProfile.trim()) config.openAiSecureTunnelProfile = request.body.openAiSecureTunnelProfile.trim().slice(0,120);

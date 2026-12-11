@@ -3,6 +3,7 @@ import { randomBytes, createHash } from "node:crypto";
 import { realpath, stat, open, lstat, mkdir, rename, link, unlink } from "node:fs/promises";
 import path from "node:path";
 import { Store } from "./db.js";
+import { classifyComposerText, composerChangedMessage, composerHasDraftMessage, isComposerLikeControl, isGuardedComposerUrl, resolveComposerDraftGuard, squashComposerText, COMPOSER_PREVIEW_LIMIT, type ComposerDraftGuardSettings, type OwnComposerFill } from "./composer-draft-guard.js";
 import { canonicalizeBrowserResource, createEphemeralOwnerId, resolveEphemeralOwnerId, resolveTaskRunId, runWithIndependentResourceContext } from "./resource-guard.js";
 import { HARD_DENY_CAPABILITIES, isHardDeniedCapability, TaskAuthorizationService, TaskCapabilityAction, TaskCapabilityLeaseView, TaskCapabilityUse } from "./task-authorization.js";
 
@@ -207,6 +208,8 @@ type BridgeCommand = {
   expiresAt: number;
 };
 
+type ComposerDescriptor = { tag: string; role: string; name: string; type: string; contentEditable: boolean };
+
 type BridgeResult = {
   id: string;
   ok: boolean;
@@ -250,6 +253,10 @@ const HIGH_ACTION_RULES: Array<{ category: string; capabilityAction: TaskCapabil
   { category: "authentication", capabilityAction: "login", test: /\b(sign\s*in|log\s*in|login|sign\s*out|log\s*out|logout)\b/i, objective: /\b(sign\s*in|log\s*in|login|sign\s*out|log\s*out|logout|đăng\s*nhập|đăng\s*xuất)\b/i },
 ];
 
+function safeHost(url: string) {
+  try { return new URL(url).hostname.toLowerCase(); } catch { return ""; }
+}
+
 function boundedString(value: unknown, max: number) {
   return String(value ?? "").slice(0, max);
 }
@@ -283,6 +290,9 @@ export class CocCocBridgeService {
   private readonly selectors = new Map<string, SelectorCache>();
   private readonly sensorSmokeTabs = new Set<number>();
   private readonly fallbackTabLocks = new Map<string, { taskRunId: string; expiresAt: number }>();
+  /** v0.24.82 composer draft guard: live settings getter (config.composerDraftGuard) and the last harness fill per tab. */
+  composerDraftGuardSettings: () => ComposerDraftGuardSettings | null | undefined = () => undefined;
+  private readonly composerFills = new Map<number, OwnComposerFill & { at: number; descriptor: ComposerDescriptor }>();
 
   constructor(readonly store: Store, private readonly taskAuthorizations?: CocCocTaskAuthorizer) {}
 
@@ -698,9 +708,13 @@ export class CocCocBridgeService {
     const authorization = this.requireAuthorization(risk, effectiveTaskRunId);
     const tabGuard = this.guardTabMutation(cached.tabId, effectiveTaskRunId, "coc_coc_click");
     try {
+      const isSend = risk.capabilityAction === "send" || risk.capabilityAction === "submit";
+      // No await unless the guard applies: callers and tests rely on the click command being queued in the same tick.
+      if (isSend && this.composerSendCheckApplies(cached.tabId)) await this.assertComposerSafeToSend(cached.tabId, "coc_coc_click");
       const capabilityUse = this.consumeTabCapabilityIfApplicable(cached.tabId, risk, effectiveTaskRunId);
       const response = await this.issue(cached.tabId, "click", { selectorId }, 8000);
       if (!response.ok) throw new Error(response.error || "Cốc Cốc click failed.");
+      if (isSend) this.composerFills.delete(cached.tabId);
       this.clearTabSelectors(cached.tabId);
       this.store.audit("coc_coc_click", "success", {
         tabId: cached.tabId,
@@ -749,7 +763,10 @@ export class CocCocBridgeService {
     // It is never an automatic retry of paste and does not send keyboard Enter events.
     if (mode === "native") {
       if (!cached.meta.contentEditable || !clearFirst) throw new Error("Native text requires an empty contenteditable; no append or automatic clear.");
-      return this.realAction({ action: "insert_text", selectorId, value: text, taskRunId, xRatio: 0.5 });
+      const nativeGuard = this.composerFillGuardApplies(cached) ? await this.guardComposerBeforeFill(cached, "coc_coc_fill") : null;
+      const nativeResult = await this.realAction({ action: "insert_text", selectorId, value: text, taskRunId, xRatio: 0.5 });
+      if (nativeGuard) await this.rememberComposerFill(cached, text);
+      return nativeResult;
     }
     if (mode === "paste" && !semanticText) throw new Error("Paste mode requires a contenteditable control.");
     if (!(["input", "textarea", "select"].includes(cached.meta.tag) || cached.meta.role === "textbox" || semanticText)) throw new Error("Cốc Cốc fill is limited to editable text controls (plus semantic Canva text elements).");
@@ -757,6 +774,7 @@ export class CocCocBridgeService {
     const capabilityPresence = this.checkTabComposeCapabilityIfApplicable(cached.tabId, effectiveTaskRunId);
     const tabGuard = this.guardTabMutation(cached.tabId, effectiveTaskRunId, "coc_coc_fill");
     try {
+      const draftGuard = this.composerFillGuardApplies(cached) ? await this.guardComposerBeforeFill(cached, "coc_coc_fill") : null;
       const response = await this.issue(cached.tabId, semanticText ? "edit_text" : "fill", { selectorId, text, mode, clear_first: clearFirst }, 8000);
       const baseResult = response.result && typeof response.result === "object"
         ? response.result as Record<string, unknown>
@@ -777,6 +795,7 @@ export class CocCocBridgeService {
       if (!response.ok) throw new Error(response.error || "Cốc Cốc fill failed.");
       if (mode === "paste" && !verified) throw new Error("paste_mismatch: paste verification failed; it was not replayed.");
       if (semanticText && !verified) throw new Error("Cốc Cốc semantic text edit executed exactly once but exact text verification failed; it was not replayed.");
+      if (draftGuard) await this.rememberComposerFill(cached, typeof baseResult.expected === "string" ? baseResult.expected : text);
       return capabilityPresence
         ? {
             ...baseResult,
@@ -808,6 +827,7 @@ export class CocCocBridgeService {
     const capabilityPresence = this.checkTabComposeCapabilityIfApplicable(cached.tabId, effectiveTaskRunId);
     const tabGuard = this.guardTabMutation(cached.tabId, effectiveTaskRunId, "coc_coc_edit_text");
     try {
+      const draftGuard = this.composerFillGuardApplies(cached) ? await this.guardComposerBeforeFill(cached, "coc_coc_edit_text") : null;
       const response = await this.issue(cached.tabId, "edit_text", { selectorId, text, mode, clear_first: clearFirst }, 10000);
       const result = response.result && typeof response.result === "object" ? response.result as Record<string, unknown> : {};
       const verified = result.verified === true && (mode !== "paste" || result.strategy === "contenteditable-paste-v1");
@@ -815,6 +835,7 @@ export class CocCocBridgeService {
       if (!response.ok) throw new Error(response.error || "Cốc Cốc semantic text edit failed.");
       if (mode === "paste" && !verified) throw new Error("paste_mismatch: paste verification failed; it was not replayed.");
       if (!verified) throw new Error("Cốc Cốc semantic text edit executed exactly once but exact text verification failed; it was not replayed.");
+      if (draftGuard) await this.rememberComposerFill(cached, typeof result.expected === "string" ? result.expected : text);
       return result;
     } finally { tabGuard.releaseEphemeral(); }
   }
@@ -1071,6 +1092,7 @@ export class CocCocBridgeService {
     if (nativeText) risk = { level: "moderate", category: "ordinary_commit", reason: "Native text insertion requires explicit task authorization.", taskAuthorizationRequired: true };
     if (input.action === "press" && key === "ENTER") risk = { level: "moderate", category: "ordinary_commit", reason: "Enter can submit or commit the focused form and therefore requires task scope.", taskAuthorizationRequired: true };
     let authorization = this.requireAuthorization(risk, task);
+    if (input.action === "press" && key === "ENTER" && this.composerSendCheckApplies(tab.tabId)) await this.assertComposerSafeToSend(tab.tabId, "coc_coc_action_press");
     const checked = new Map<string, CocCocClickRisk>();
     const levels: Record<CocCocClickRiskLevel, number> = { low: 0, moderate: 1, high: 2, critical: 3 };
     const classify = (meta: Omit<CocCocControl, "selectorId">) => {
@@ -1200,6 +1222,7 @@ export class CocCocBridgeService {
     const authorization = this.requireAuthorization(risk, effectiveTaskRunId);
     const tabGuard = this.guardTabMutation(tab.tabId, effectiveTaskRunId, `coc_coc_action_${input.action}`);
     try {
+      if (input.action === "press" && key === "ENTER" && this.composerSendCheckApplies(tab.tabId)) await this.assertComposerSafeToSend(tab.tabId, "coc_coc_action_press");
       const payload: Record<string, unknown> = { action: input.action };
       if (input.selectorId) payload.selectorId = input.selectorId;
       if (input.deltaX != null) payload.deltaX = Math.max(-20_000, Math.min(20_000, Number(input.deltaX)));
@@ -1576,6 +1599,96 @@ export class CocCocBridgeService {
     return tabs.find((item) => item.active && (!requireFresh || now - Date.parse(item.lastSeenAt) < 30_000))
       ?? tabs.find((item) => !requireFresh || now - Date.parse(item.lastSeenAt) < 30_000)
       ?? null;
+  }
+
+  // ---- v0.24.82 composer draft guard -------------------------------------------------------
+  private composerGuard() { return resolveComposerDraftGuard(this.composerDraftGuardSettings()); }
+
+  private composerFillGuardApplies(cached: SelectorCache) {
+    return isGuardedComposerUrl(this.tabs.get(cached.tabId)?.url ?? "", this.composerGuard()) && isComposerLikeControl(cached.meta);
+  }
+
+  private composerSendCheckApplies(tabId: number) {
+    const settings = this.composerGuard();
+    return settings.sendCheck && isGuardedComposerUrl(this.tabs.get(tabId)?.url ?? "", settings);
+  }
+
+  private ownComposerFill(tabId: number) {
+    const record = this.composerFills.get(tabId);
+    if (record && Date.now() - record.at > 30 * 60_000) { this.composerFills.delete(tabId); return null; }
+    return record ?? null;
+  }
+
+  /**
+   * Live previews (collapsed, at most 500 characters each) of the chat boxes on a tab, read with the
+   * ordinary inspect command so no extension update is needed. With a descriptor only the matching
+   * control is returned; server-side selectors handed to the client are left untouched.
+   */
+  private async readComposerPreviews(tabId: number, descriptor?: ComposerDescriptor | null, bounds?: CocCocControl["bounds"]): Promise<string[]> {
+    const queries = descriptor ? [descriptor.name || descriptor.role || descriptor.tag] : ["textbox", "textarea", ""];
+    const found = new Map<string, { text: string; distance: number }>();
+    for (const query of queries) {
+      const response = await this.issue(tabId, "inspect", { query: String(query ?? "").slice(0, 500), limit: 500 }, 8000);
+      if (!response.ok) throw new Error(response.error || "Cốc Cốc DOM inspection failed.");
+      const controls = Array.isArray((response.result as { controls?: unknown[] } | undefined)?.controls) ? (response.result as { controls: Array<Record<string, unknown>> }).controls : [];
+      for (const item of controls) {
+        const meta = { tag: boundedString(item.tag, 60), role: boundedString(item.role, 100), name: boundedString(item.name, 300), type: boundedString(item.type, 100), contentEditable: Boolean(item.contentEditable) };
+        if (!isComposerLikeControl(meta)) continue;
+        if (descriptor && (meta.tag !== descriptor.tag || meta.role !== descriptor.role || meta.name !== descriptor.name || meta.type !== descriptor.type || meta.contentEditable !== descriptor.contentEditable)) continue;
+        const box = item.bounds && typeof item.bounds === "object" ? item.bounds as { x?: number; y?: number; width?: number; height?: number } : null;
+        const key = [meta.tag, meta.role, meta.name, Math.round(Number(box?.x ?? 0)), Math.round(Number(box?.y ?? 0)), Math.round(Number(box?.width ?? 0))].join("|");
+        const distance = box && bounds ? Math.abs(Number(box.x ?? 0) - bounds.x) + Math.abs(Number(box.y ?? 0) - bounds.y) : 0;
+        found.set(key, { text: squashComposerText(boundedString(item.text, COMPOSER_PREVIEW_LIMIT) || boundedString(item.value, COMPOSER_PREVIEW_LIMIT)), distance });
+      }
+    }
+    const list = [...found.values()];
+    if (descriptor && bounds && list.length > 1) return [list.sort((a, b) => a.distance - b.distance)[0].text];
+    return list.map((item) => item.text);
+  }
+
+  /** Returns null when the guard does not apply; throws composer_has_draft when a foreign draft is in the chat box. */
+  private async guardComposerBeforeFill(cached: SelectorCache, operation: string): Promise<{ state: "empty" | "own" } | null> {
+    const settings = this.composerGuard();
+    const url = this.tabs.get(cached.tabId)?.url ?? "";
+    if (!isGuardedComposerUrl(url, settings) || !isComposerLikeControl(cached.meta)) return null;
+    const descriptor: ComposerDescriptor = { tag: cached.meta.tag, role: cached.meta.role, name: cached.meta.name, type: cached.meta.type, contentEditable: cached.meta.contentEditable };
+    let live = squashComposerText(cached.meta.text || cached.meta.value), source = "inspect_cache";
+    try {
+      const previews = await this.readComposerPreviews(cached.tabId, descriptor, cached.meta.bounds);
+      if (previews.length) { live = previews[0]; source = "live"; }
+    } catch { /* The text seen at inspect time is still a valid, slightly older reading. */ }
+    const state = classifyComposerText(live, this.ownComposerFill(cached.tabId));
+    if (state === "foreign") {
+      this.store.audit("composer_draft_guard", "blocked_fill", { tabId: cached.tabId, operation, source, draftChars: live.length, host: safeHost(url) });
+      throw new Error(composerHasDraftMessage(live));
+    }
+    return { state };
+  }
+
+  private async rememberComposerFill(cached: SelectorCache, text: string) {
+    const descriptor: ComposerDescriptor = { tag: cached.meta.tag, role: cached.meta.role, name: cached.meta.name, type: cached.meta.type, contentEditable: cached.meta.contentEditable };
+    let preview = "";
+    try { preview = (await this.readComposerPreviews(cached.tabId, descriptor, cached.meta.bounds))[0] ?? ""; } catch { /* The filled text itself is the fallback reference. */ }
+    this.composerFills.set(cached.tabId, { text, preview, at: Date.now(), descriptor });
+  }
+
+  /** Before Send/Enter on a guarded chat host: every non-empty chat box must hold exactly the last harness fill. */
+  private async assertComposerSafeToSend(tabId: number, operation: string) {
+    const settings = this.composerGuard();
+    const url = this.tabs.get(tabId)?.url ?? "";
+    if (!settings.sendCheck || !isGuardedComposerUrl(url, settings)) return;
+    const own = this.ownComposerFill(tabId);
+    let previews: string[];
+    // With a harness fill on record only that chat box is compared; other editable surfaces (canvas, message edit) are not chat boxes being sent.
+    try { previews = await this.readComposerPreviews(tabId, own?.descriptor ?? null); }
+    catch (error) {
+      this.store.audit("composer_draft_guard", "blocked_send", { tabId, operation, reason: "unreadable", host: safeHost(url) });
+      throw new Error("composer_unverified_before_send: the chat box could not be read, so nothing was sent. Inspect the tab and try again. " + (error instanceof Error ? error.message : String(error)));
+    }
+    const foreign = previews.find((text) => classifyComposerText(text, own) === "foreign");
+    if (foreign === undefined) return;
+    this.store.audit("composer_draft_guard", "blocked_send", { tabId, operation, hadOwnFill: Boolean(own), draftChars: foreign.length, host: safeHost(url) });
+    throw new Error(composerChangedMessage(foreign, Boolean(own)));
   }
 
   private resolveSelector(selectorId: string) {

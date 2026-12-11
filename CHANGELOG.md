@@ -1,5 +1,9 @@
 ## Unreleased
 
+## 0.24.82
+
+- Composer draft guard (opt-in through `config.composerDraftGuard`, legacy behaviour stays the default; live switch through `PATCH /api/config`). Incident 2026-12-11: an AI client filled the ChatGPT chat box while the user's unsent draft was in it and clicked Send; nothing in the fill/click path looked at what the box already held (paste clears silently, append keeps it, Send submits whatever is there). With `mode: "block"` on the guarded chat hosts (`chatgpt.com`, `chat.openai.com`, `claude.ai`, `gemini.google.com`, `copilot.microsoft.com`, `chat.deepseek.com`, `grok.com`; configurable `hosts`): `coc_coc_fill` / `coc_coc_edit_text` / `coc_coc_fill_verified` re-read the chat box live and refuse with `composer_has_draft` when it holds text the harness did not put there (nothing is typed or cleared); a Send/Submit click and Enter refuse with `composer_changed_before_send` unless the chat box holds exactly the last harness fill (`sendCheck`, default true). The harness may still replace or extend its own text. Reads use the ordinary `inspect` command, so no extension update is needed; previews are 500 characters, so text appended after the first 500 characters of a longer harness fill is not detected. Other hosts (Facebook, Business Suite, Canva, Zalo) are untouched. Blocks are audited as `composer_draft_guard`.
+
 ## 0.24.81
 
 - `context_bootstrap` returns `handoff`: a deterministic card of at most 2,000 characters (how to resume, project, task, objective, next action, latest semantic checkpoint, working document, the newest visible user/assistant turns) built live from current state, so a fresh chat can resume without loading history. The automatic Chat Health handoff marker now points to `handoff.text`. With the bootstrap hard cap the card is the last field to be clipped.
