@@ -4,9 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>NHD MCP Control Center</title>
-  <script>(function(){var t=null;try{t=localStorage.getItem('nhdTheme')}catch(_){}if(t!=='light'&&t!=='dark')t=window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.setAttribute('data-bs-theme',t)})();</script>
+  <script>(function(){var t=null;try{t=localStorage.getItem('nhdTheme')}catch(_){}if(t!=='light'&&t!=='dark')t=window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.setAttribute('data-bs-theme',t);var k=null;try{k=localStorage.getItem('nhdSkin')}catch(_){}if(k!=='classic')document.documentElement.setAttribute('data-nhd-skin','v3')})();</script>
   <link rel="stylesheet" href="/vendor/tabler/tabler.min.css?v=1.4.0">
   <link rel="stylesheet" href="/nhd-tabler.css?v=20261113-ck">
+  <link rel="stylesheet" href="/nhd-theme-v3.css?v=20261211">
 </head>
 <body>
   <div class="page">
@@ -518,6 +519,7 @@
   <script src="/brain-mode-panel.js?v=20261114"></script>
   <script src="/dual-lanes.js?v=20261113-vi"></script>
   <script src="/vi-labels.js?v=20261113-vi"></script>
+  <script src="/skin-switch.js?v=20261211"></script>
   <script src="/auto-reload.js?v=20261113"></script>
 </body>
 </html>
