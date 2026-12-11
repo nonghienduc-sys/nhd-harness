@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.24.83",
+  "version": "0.24.84",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
@@ -385,7 +385,7 @@
         "coc-coc-extension"
       ],
       "annotation": "webNavigation",
-      "description": "Fill inspected editable control; native mode inserts a single line of Unicode once into an empty contenteditable in an agent window, with live authorization and compose lease. Password, file-upload and payment-sensitive fields are blocked."
+      "description": "Fill inspected editable control; native: one Unicode line, once, into an empty contenteditable (compose lease) or search box (replaces query, no lease); agent window + task authorization. Password, file-upload and payment-sensitive fields are blocked."
     },
     {
       "name": "coc_coc_fill_verified",

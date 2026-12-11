@@ -62,3 +62,45 @@ test('native CDP input rejects nonagent tabs, stale targets, nonempty or sensiti
   if(mode==='ok')assert.equal(r.after.innerText,message);
  }
 });
+const caption='Tủ bếp gỗ công nghiệp có phải loại nào cũng sợ nước?';
+const searchMeta={...control,tag:'input',role:'',type:'text',name:'Tìm theo ID hoặc phụ đề',contentEditable:false};
+test('native fill accepts Vietnamese in a search input without a compose lease, but not an ordinary input, host tab or unauthorized task',async()=>{
+ const build=(opts,meta)=>{
+  const f=fixture({lease:false,...opts});f.service.selectors.get('s').meta=meta;
+  f.service.issue=async(id,type,payload)=>{f.sent.push({id,type,payload});
+   if(type==='real_target')return {ok:true,result:{ok:true,planId:'cocsel-'+'a'.repeat(24),url,rect:{left:10,top:20,width:100,height:30},point:{x:60,y:35},controls:[meta]}};
+   return {ok:true,result:{ok:true,keysSent:caption.length,after:{tag:'input',value:opts.mismatch?'':caption,innerText:''}}};};
+  return f;
+ };
+ const f=build({},searchMeta),r=await f.service.fill('s',caption,'task-native','native');
+ assert.equal(r.strategy,'search-input-native-v1');assert.equal(r.actual,caption);
+ assert.equal(f.sent[1].payload.insertText,caption);assert.equal(f.sent[1].payload.searchInput,true);
+ for(const [opts,meta] of [[{},{...searchMeta,name:'Viết bình luận'}],[{agent:false},searchMeta],[{authorized:false},searchMeta]]){
+  const q=build(opts,meta);await assert.rejects(q.service.fill('s',caption,'task-native','native'));assert.equal(q.sent.length,0);
+ }
+ await assert.rejects(build({mismatch:true},searchMeta).service.fill('s',caption,'task-native','native'),/native_text_mismatch/);
+});
+test('native CDP search insertion replaces the old query once, tolerates a query-string change and rejects other fields',async()=>{
+ for(const mode of ['empty','replace','query','navigated','textarea','password','sensitive','ignored']){
+  const calls=[];let value=mode==='replace'?'cũ':'',selected=false,current=url;
+  const chrome={tabs:{get:async()=>({id:7,url:current,discarded:false,windowId:77}),sendMessage:async(_id,m)=>({id:m.command.id,ok:true,result:{ok:true}})},debugger:{sendCommand:async(_t,method,args)=>{
+    calls.push([method,args]);
+    if(method==='Runtime.evaluate'){
+      if(args.expression.includes('.select()')&&!args.expression.includes('function')){selected=true;return {result:{}};}
+      return {result:{value:{tag:mode==='textarea'?'textarea':'input',type:mode==='password'?'password':'text',contentEditable:false,innerText:'',value,redacted:mode==='sensitive'}}};
+    }
+    if(method==='Input.insertText'){
+      if(mode!=='ignored')value=selected?args.text:value+args.text;
+      if(mode==='query')current=url+'?q=1';
+      if(mode==='navigated')current='https://example.test/other';
+    }
+    return {};
+  }}};
+  const context=vm.createContext({URL,chrome,protectTab:async()=>async()=>{},sleep:async()=>{},getAgentWindow:async()=>({id:77}),isOwnedAgentTab:()=>true,ensureAgentVisibleIfOwned:async()=>{},sharedDebuggerAttach:async()=>true,sharedDebuggerDetach:async()=>{},visibilityHolds:new Map()});
+  const run=vm.runInContext(source+'\nexecuteRealKeys',context);
+  const r=await run({id:'cmd',expiresAt:Date.now()+60000,payload:{expectedUrl:url,planId:'plan',insertText:caption,searchInput:true,point:{x:35,y:20}}},7);
+  assert.equal(r.ok,['empty','replace','query'].includes(mode),mode);
+  assert.equal(calls.filter(x=>x[0]==='Input.insertText').length,['textarea','password','sensitive'].includes(mode)?0:1,mode);
+  if(r.ok)assert.equal(r.after.value,caption);
+ }
+});

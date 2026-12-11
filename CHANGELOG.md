@@ -1,5 +1,11 @@
 ## Unreleased
 
+## 0.24.84
+
+Extension 0.5.21.
+
+- `coc_coc_fill mode=native` now also works on a search/filter input (same narrow recognition as 0.24.83): the text, including Vietnamese, arrives as one trusted browser insertion and replaces the previous query, then the field value is read back. Agent window and task authorization stay required; no compose lease, because a query is not a message. Before this, `replace` set the value with a synthetic event that a page may ignore, and real `type` only takes ASCII. Ordinary inputs, textareas, message boxes and sensitive fields are unchanged.
+
 ## 0.24.83
 
 Incident 2026-12-11 (Business Suite: search box, schedule time, "page stuck"). Reproduced in a throw-away agent tab; nothing was scheduled, posted or deleted. Extension 0.5.20.

@@ -768,10 +768,11 @@ export class CocCocBridgeService {
     const tabUrl = this.tabs.get(cached.tabId)?.url ?? "";
     const canvaSemanticText = /^https:\/\/(?:[^/]+\.)?canva\.com\//i.test(tabUrl) && cached.meta.role === "group" && Boolean(cached.meta.text || cached.meta.name);
     const semanticText = cached.meta.contentEditable || canvaSemanticText;
-    // Native text is an explicit one-shot route for an empty agent-window contenteditable.
+    // Native text is an explicit one-shot route for an empty agent-window contenteditable,
+    // or for a search/filter input (whose previous query is replaced, as a person would).
     // It is never an automatic retry of paste and does not send keyboard Enter events.
     if (mode === "native") {
-      if (!cached.meta.contentEditable || !clearFirst) throw new Error("Native text requires an empty contenteditable; no append or automatic clear.");
+      if (!clearFirst || (!cached.meta.contentEditable && !isSearchInputMeta(cached.meta))) throw new Error("Native text requires an empty contenteditable or a search input; no append.");
       const nativeGuard = this.composerFillGuardApplies(cached) ? await this.guardComposerBeforeFill(cached, "coc_coc_fill") : null;
       const nativeResult = await this.realAction({ action: "insert_text", selectorId, value: text, taskRunId, xRatio: 0.5 });
       if (nativeGuard) await this.rememberComposerFill(cached, text);
@@ -1083,10 +1084,11 @@ export class CocCocBridgeService {
     const key = String(input.key ?? "").toUpperCase();
     const validKey = /^(?:DIGIT_[0-9]|ESCAPE|ENTER|TAB|SHIFT_TAB|ARROW_UP|ARROW_DOWN|ARROW_LEFT|ARROW_RIGHT|PAGE_UP|PAGE_DOWN|HOME|END|SPACE|BACKSPACE|DELETE)$/;
     const nativeText = input.action === "insert_text";
+    let nativeSearch = false;
     if (nativeText) {
       if (!input.selectorId || typeof input.value !== "string" || input.value.length < 1 || input.value.length > 5000 || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(input.value)) throw new Error("Native text requires a single line of printable Unicode, max 5000 characters.");
     } else if (input.action === "type") {
-      if (typeof input.value !== "string" || input.value.length < 1 || input.value.length > 32 || /[^0-9A-Za-z :.\/-]/.test(input.value)) throw new Error("type value must be 1–32 ASCII letters, digits, spaces or :./-.");
+      if (typeof input.value !== "string" || input.value.length < 1 || input.value.length > 32 || /[^0-9A-Za-z :.\/-]/.test(input.value)) throw new Error("type value must be 1–32 ASCII letters, digits, spaces or :./-. For Vietnamese or longer text in a search box use coc_coc_fill mode=native in an agent window.");
     } else if (!validKey.test(key)) throw new Error("Unsupported real key.");
     if (input.xRatio !== undefined && (!input.selectorId || !Number.isFinite(input.xRatio) || input.xRatio < 0 || input.xRatio > 1)) throw new Error("x_ratio requires selector_id and a number from 0 to 1.");
     const selector = input.selectorId ? this.resolveSelector(input.selectorId) : null;
@@ -1096,7 +1098,9 @@ export class CocCocBridgeService {
     const expectedUrl = tab.url;
     assertPaymentAction(expectedUrl);
     const task = resolveTaskRunId(input.taskRunId);
-    if (nativeText && (!selector?.meta.contentEditable || this.tabs.get(tab.tabId)?.agentWindow !== true || !task || !this.checkTabComposeCapabilityIfApplicable(tab.tabId, task))) throw new Error("Native text requires an explicit editable control in a verified agent window with an active compose capability.");
+    // A search query is not a message draft: agent window and task stay required, the compose lease does not.
+    nativeSearch = nativeText && isSearchInputMeta(selector?.meta);
+    if (nativeText && (!(selector?.meta.contentEditable || nativeSearch) || this.tabs.get(tab.tabId)?.agentWindow !== true || !task || (!nativeSearch && !this.checkTabComposeCapabilityIfApplicable(tab.tabId, task)))) throw new Error("Native text requires an explicit editable control in a verified agent window with an active compose capability.");
     let risk: CocCocClickRisk = { level: "low", category: "safe_navigation", reason: "Routine real keyboard/control action.", taskAuthorizationRequired: false };
     if (nativeText) risk = { level: "moderate", category: "ordinary_commit", reason: "Native text insertion requires explicit task authorization.", taskAuthorizationRequired: true };
     if (input.action === "press" && key === "ENTER") risk = { level: "moderate", category: "ordinary_commit", reason: "Enter can submit or commit the focused form and therefore requires task scope.", taskAuthorizationRequired: true };
@@ -1143,7 +1147,7 @@ export class CocCocBridgeService {
       let after: unknown;
       for (let i = 0; i < parts.length; i++) {
         const response = await this.issue(tab.tabId, "browser_command", { action: "real_keys", tabId: tab.nativeTabId, expectedUrl, planId: plan.planId,
-          ...(nativeText ? { insertText: parts[i] } : input.action === "type" ? { text: parts[i] } : { keys: [parts[i]] }),
+          ...(nativeText ? { insertText: parts[i], ...(nativeSearch ? { searchInput: true } : {}) } : input.action === "type" ? { text: parts[i] } : { keys: [parts[i]] }),
           ...(i === 0 && point ? { point } : {}), continue: i !== 0 }, 12_000);
         const outcome = response.result as { ok?: boolean; error?: string; keysSent?: number; after?: unknown } | undefined;
         if (!response.ok || !outcome?.ok || outcome.keysSent !== (nativeText || input.action === "type" ? parts[i].length : 1)) throw new Error(outcome?.error || response.error || "real_keys_failed");
@@ -1151,11 +1155,11 @@ export class CocCocBridgeService {
         after = outcome.after;
       }
       if (nativeText) {
-        const actual = (after as { innerText?: string; redacted?: boolean } | undefined);
-        if (!actual || actual.redacted || actual.innerText !== input.value) throw new Error("native_text_mismatch: exact verification failed; insertion was not replayed.");
+        const actual = (after as { innerText?: string; value?: string; redacted?: boolean } | undefined);
+        if (!actual || actual.redacted || (nativeSearch ? actual.value : actual.innerText) !== input.value) throw new Error("native_text_mismatch: exact verification failed; insertion was not replayed.");
       }
       success = true;
-      return { ok: true, real: true, action: input.action, keysSent, after, risk, ...(nativeText ? { verified: true, strategy: "contenteditable-native-v1", actual: input.value } : {}) };
+      return { ok: true, real: true, action: input.action, keysSent, after, risk, ...(nativeText ? { verified: true, strategy: nativeSearch ? "search-input-native-v1" : "contenteditable-native-v1", actual: input.value } : {}) };
     } finally {
       this.clearTabSelectors(tab.tabId);
       try { this.store.audit("coc_coc_action", success ? "success" : "failure", { tabId: tab.tabId, action: input.action, real: true, selectorId: input.selectorId ?? null, risk, keysSent, taskRunId: task ?? null, taskAuthorizationId: authorization?.id ?? null }); }

@@ -634,7 +634,7 @@ function realKeysAfter(expectedUrl,limit=80){
   const hints=[el.type,el.name,el.id,el.getAttribute('autocomplete'),el.getAttribute('aria-label'),el.getAttribute('placeholder'),...Array.from(el.labels||[],l=>l.innerText)].join(' ');
   if(/\b(password|passcode|otp|cvv|cvc|card|bank|routing|secret|token|one-time-code|cc-number|cc-csc|current-password|new-password|file)\b/i.test(hints))return {tag,role,redacted:true};
   const bounded=value=>String(value??'').slice(0,Math.min(limit,5000));
-  return {tag,role,contentEditable:Boolean(el.isContentEditable),'aria-valuenow':bounded(el.getAttribute('aria-valuenow')),'aria-valuetext':bounded(el.getAttribute('aria-valuetext')),
+  return {tag,role,type:String(el.type||'').toLowerCase(),contentEditable:Boolean(el.isContentEditable),'aria-valuenow':bounded(el.getAttribute('aria-valuenow')),'aria-valuetext':bounded(el.getAttribute('aria-valuetext')),
     ...('value' in el?{value:bounded(el.value)}:{}),innerText:['body','html'].includes(tag)?'':bounded(el.innerText),
     ...(el.closest?.('[role="application"]')?{widgetText:bounded(el.closest('[role="application"]').innerText).replace(/\s+/g,' ').trim()}:{})};
 }
@@ -645,6 +645,7 @@ async function executeRealKeys(command,tabId){
     if(typeof p.planId!=='string'||typeof p.expectedUrl!=='string'||!/^https?:\/\//i.test(p.expectedUrl))return fail('real_keys_failed');
     const native=p.insertText!==undefined;
     if(native&&(typeof p.insertText!=='string'||p.insertText.length<1||p.insertText.length>5000||/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(p.insertText)||p.text!==undefined||p.keys!==undefined||!p.point||p.continue===true))return fail('native_text_invalid');
+    const search=native&&p.searchInput===true;
     const literal=p.text!==undefined;
     if(!native&&(literal?(typeof p.text!=='string'||p.text.length<1||p.text.length>20||/[^0-9A-Za-z :.\/-]/.test(p.text)||p.keys!==undefined):(!Array.isArray(p.keys)||p.keys.length!==1)))return fail('real_keys_failed');
     const keys=native?[]:literal?[...p.text]:p.keys;
@@ -683,6 +684,24 @@ async function executeRealKeys(command,tabId){
       const expression='('+realKeysAfter.toString()+')('+JSON.stringify(p.expectedUrl)+',5000)';
       const before=await chrome.debugger.sendCommand(target,'Runtime.evaluate',{expression,returnByValue:true});
       const field=before.result?.value;
+      if(search){
+        // Decided here too, never on the caller's flag alone: single-line search/text input only.
+        if(before.exceptionDetails||!field||field.redacted||field.tag!=='input'||!['search','text'].includes(field.type)||typeof field.value!=='string')return fail('native_text_requires_search_input');
+        if(!await guard('active'))return fail('real_keys_target_changed');
+        // Selecting the old query makes the single trusted insertion replace it.
+        if(field.value!=='')await chrome.debugger.sendCommand(target,'Runtime.evaluate',{expression:'document.activeElement.select()',returnByValue:true});
+        if(!await guard('active'))return fail('real_keys_target_changed');
+        await chrome.debugger.sendCommand(target,'Input.insertText',{text:p.insertText});
+        await sleep(600);
+        // Filtering legitimately re-renders the surroundings and may put the query in the
+        // URL, so only the focused field itself and the page path are verified here.
+        const current=await chrome.tabs.get(tabId),was=new URL(p.expectedUrl),now=new URL(current.url);
+        if(now.origin!==was.origin||now.pathname!==was.pathname)return fail('real_keys_target_changed');
+        const check=await chrome.debugger.sendCommand(target,'Runtime.evaluate',{expression:'('+realKeysAfter.toString()+')('+JSON.stringify(current.url)+',5000)',returnByValue:true});
+        const typed=check.result?.value;
+        if(check.exceptionDetails||!typed||typed.redacted||typed.tag!=='input'||typed.value!==p.insertText)return fail('native_text_mismatch');
+        return {ok:true,after:typed,keysSent:p.insertText.length};
+      }
       if(before.exceptionDetails||!field||field.redacted||field.contentEditable!==true||typeof field.innerText!=='string'||field.innerText.trim()!=='')return fail('native_text_requires_empty_contenteditable');
       if(!await guard('active'))return fail('real_keys_target_changed');
       await chrome.debugger.sendCommand(target,'Input.insertText',{text:p.insertText});

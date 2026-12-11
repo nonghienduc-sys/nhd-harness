@@ -230,7 +230,7 @@ test('MAIN-world DataTransfer captures picker from button or role=menuitem (Tả
 test('extension has debugger permission, detached picker capture with finally restore, MAIN-world upload and no direct clicks', () => {
   const extension=new URL('../browser-extension/chat-health/',import.meta.url);
   const manifest=JSON.parse(readFileSync(new URL('manifest.json',extension),'utf8'));
-  assert.equal(manifest.version,'0.5.20'); assert.ok(manifest.permissions.includes('debugger'));
+  assert.equal(manifest.version,'0.5.21'); assert.ok(manifest.permissions.includes('debugger'));
   const bg=readFileSync(new URL('background.js',extension),'utf8');
   const upload=bg.slice(bg.indexOf('async function uploadPageOperation('),bg.indexOf('async function executeBackgroundCommand('));
   assert.match(upload,/chrome\.debugger\.attach/); assert.match(upload,/DOM\.setFileInputFiles/);
