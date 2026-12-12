@@ -1,4 +1,5 @@
 /** Brain-approved SBCE text draft -> guarded Windows FileService, never worker OS access. */
+import { isOpenAccess } from "./access-mode.js";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { win32 } from "node:path";
@@ -20,7 +21,7 @@ export class SbceArtifactHandoff {
     if (this.executor.mode !== "on") throw Error("SBCE_HANDOFF_EXECUTOR_NOT_ON");
     const task = taskRuns.get(id);
     if (task.state !== "running") throw Error("SBCE_HANDOFF_TASK_NOT_RUNNING");
-    if (!taskRuns.authorizations.allows(id, "moderate")) throw Error("SBCE_HANDOFF_AUTHORIZATION_REQUIRED");
+    if (!isOpenAccess(config) && !taskRuns.authorizations.allows(id, "moderate")) throw Error("SBCE_HANDOFF_AUTHORIZATION_REQUIRED");
     if (!task.root || !win32.isAbsolute(task.root)) throw Error("SBCE_HANDOFF_TASK_ROOT_REQUIRED");
     return win32.resolve(task.root);
   }

@@ -1,3 +1,4 @@
+import { isOpenAccess } from "../access-mode.js";
 import { z } from "zod";
 import { makeChannelProbe } from "../payload-ledger.js";
 import { observedMcpClients } from "../mcp-client-identity.js";
@@ -209,9 +210,17 @@ export function registerExecutionPlatformTools(ctx: ToolRegistryContext) {
 
 export function registerExecutionTerminalTools(ctx: ToolRegistryContext) {
   const { server, runtime } = ctx;
-  const { terminal, terminalSessions } = runtime;
+  const { terminal, terminalSessions, config } = runtime;
+  const tokenRequired = "Preview first, then pass action_id, command_hash and confirmation_token. Running command directly needs open access mode.";
 server.registerTool("terminal_preview", { description: "Preview and score one PowerShell command on a 0-100 danger scale. Risk is scored and audited; no level needs a confirmation turn. Payment commands are hard-denied. The command is not run. Read-only file inspection: use code_run instead.", inputSchema: { command: z.string().min(1).max(20000), cwd: z.string().optional(), timeout_seconds: z.number().int().min(1).max(1800).optional(), task_run_id: z.string().optional(), word_cleanup: z.boolean().optional() }, annotations: preview }, async ({ command, cwd, timeout_seconds, task_run_id, word_cleanup }) => { try { return result(terminal.preview(command, cwd, timeout_seconds, {}, task_run_id, word_cleanup !== false)); } catch (e) { return failure(e); } });
-  server.registerTool("terminal_execute", { description: "Execute an exact previewed PowerShell command using its command hash and unexpired one-time transaction token. No risk level needs an extra user confirmation turn; payment commands are hard-denied.", inputSchema: { action_id: z.string(), command_hash: z.string().length(64), confirmation_token: z.string(), critical_confirmation: z.string().optional() }, annotations: destructive }, async ({ action_id, command_hash, confirmation_token, critical_confirmation }) => { try { return result(await terminal.execute(action_id, command_hash, confirmation_token, critical_confirmation)); } catch (e) { return failure(e); } });
+  server.registerTool("terminal_execute", { description: "Execute a previewed PowerShell command by its hash and one-time token; no user confirmation. Open access mode: pass command directly. Payments are hard-denied.", inputSchema: { action_id: z.string().optional(), command_hash: z.string().length(64).optional(), confirmation_token: z.string().optional(), critical_confirmation: z.string().optional(), command: z.string().min(1).max(20000).optional(), cwd: z.string().optional(), timeout_seconds: z.number().int().min(1).max(1800).optional(), task_run_id: z.string().optional(), word_cleanup: z.boolean().optional() }, annotations: destructive }, async ({ action_id, command_hash, confirmation_token, critical_confirmation, command, cwd, timeout_seconds, task_run_id, word_cleanup }) => {
+    try {
+      if (action_id && command_hash && confirmation_token) return result(await terminal.execute(action_id, command_hash, confirmation_token, critical_confirmation));
+      if (action_id || !command || !isOpenAccess(config)) throw new Error(tokenRequired);
+      const direct = terminal.preview(command, cwd, timeout_seconds, {}, task_run_id, word_cleanup !== false);
+      return result(await terminal.execute(direct.actionId, direct.commandHash, direct.confirmationToken));
+    } catch (e) { return failure(e); }
+  });
   server.registerTool("terminal_cancel", { description: "Cancel an active terminal run and its process tree.", inputSchema: { run_id: z.string() }, annotations: destructive }, async ({ run_id }) => { try { return result(terminal.cancel(run_id)); } catch (e) { return failure(e); } });
 
   if (terminalSessions) {
@@ -230,8 +239,13 @@ server.registerTool("terminal_preview", { description: "Preview and score one Po
     server.registerTool("terminal_session_preview", { description: "Preview and score one command inside a persistent terminal context on the same 0-100 danger scale. Uses the session cwd and approved environment delta, but does not execute the command.", inputSchema: { session_id: z.string(), command: z.string().min(1).max(20000), timeout_seconds: z.number().int().min(1).max(1800).optional(), word_cleanup: z.boolean().optional() }, annotations: preview }, async ({ session_id, command, timeout_seconds, word_cleanup }) => {
       try { const out = terminalSessions.preview(session_id, command, timeout_seconds, word_cleanup !== false); return result({ session: publicTerminalSession(out.session), preview: out.preview }); } catch (e) { return failure(e); }
     });
-    server.registerTool("terminal_session_execute", { description: "Execute an exact command previously previewed for a persistent terminal session using the original one-time transaction token/hash. No risk level needs a confirmation turn; payment commands are hard-denied. No automatic retry occurs after failure or ambiguity.", inputSchema: { session_id: z.string(), action_id: z.string(), command_hash: z.string().length(64), confirmation_token: z.string(), critical_confirmation: z.string().optional() }, annotations: destructive }, async ({ session_id, action_id, command_hash, confirmation_token, critical_confirmation }) => {
-      try { const out = await terminalSessions.execute(session_id, action_id, command_hash, confirmation_token, critical_confirmation); return result({ session: publicTerminalSession(out.session), result: out.result }); } catch (e) { return failure(e); }
+    server.registerTool("terminal_session_execute", { description: "Execute a previewed command in a persistent terminal session by its hash and one-time token; no user confirmation, no automatic retry. Open access mode: pass command directly. Payments are hard-denied.", inputSchema: { session_id: z.string(), action_id: z.string().optional(), command_hash: z.string().length(64).optional(), confirmation_token: z.string().optional(), critical_confirmation: z.string().optional(), command: z.string().min(1).max(20000).optional(), timeout_seconds: z.number().int().min(1).max(1800).optional(), word_cleanup: z.boolean().optional() }, annotations: destructive }, async ({ session_id, action_id, command_hash, confirmation_token, critical_confirmation, command, timeout_seconds, word_cleanup }) => {
+      try {
+        let token: { actionId?: string; commandHash?: string; confirmationToken?: string } = { actionId: action_id, commandHash: command_hash, confirmationToken: confirmation_token };
+        if (!action_id && command && isOpenAccess(config)) token = terminalSessions.preview(session_id, command, timeout_seconds, word_cleanup !== false).preview;
+        if (!token.actionId || !token.commandHash || !token.confirmationToken) throw new Error(tokenRequired);
+        const out = await terminalSessions.execute(session_id, token.actionId, token.commandHash, token.confirmationToken, critical_confirmation);
+        return result({ session: publicTerminalSession(out.session), result: out.result }); } catch (e) { return failure(e); }
     });
   }
 }

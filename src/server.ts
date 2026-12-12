@@ -18,6 +18,7 @@ import { createWorkstationMcp, getWorkstationToolInventory } from "./mcp.js";
 import { configureMcpClientIdentityStore, rememberMcpClient, resolveMcpClientIdentityKey } from "./mcp-client-identity.js";
 import { resolveContextDiet } from "./context-diet.js";
 import { resolveComposerDraftGuard } from "./composer-draft-guard.js";
+import { isOpenAccess, resolveAccessMode } from "./access-mode.js";
 import { SkillService } from "./skills.js";
 import { ScreenService } from "./screen.js";
 import { ProjectService } from "./project.js";
@@ -60,6 +61,7 @@ configureMcpClientIdentityStore(resolve(config.dataDir, "telemetry", "mcp-client
 const store = new Store();
 const files = new FileService(config, store);
 const taskRuns = new TaskRunManager(store, { roots: config.roots });
+taskRuns.openAccess = () => isOpenAccess(config);
 const sbceModeResolved = resolveSbceMode(process.env.NHD_SBCE_MODE, config.dataDir);
 const sbceExecutor = new SbceProcess(config.dataDir, sbceModeResolved.mode);
 const plans = new PlanStateService(store, taskRuns);
@@ -91,9 +93,11 @@ const responseSpeed = new ResponseSpeedStore(resolve(config.projectWorkspaceRoot
 const cocCocBridge = new CocCocBridgeService(store, taskRuns.authorizations);
 // v0.24.82: read live so PATCH /api/config switches the composer draft guard without a restart.
 cocCocBridge.composerDraftGuardSettings = () => config.composerDraftGuard;
+cocCocBridge.accessModeSettings = () => config.accessMode;
 const localIntelligence = new LocalIntelligenceService();
 const executionLanes = new ExecutionLaneService(store);
 const isolatedAgent = new IsolatedAgentService(store, taskRuns.authorizations, executionLanes.exchangeRoot);
+isolatedAgent.accessModeSettings = () => config.accessMode;
 const runtimeIdentity = new RuntimeIdentityService();
 const runtimeLifecycle = new RuntimeLifecycleService(config.dataDir, VERSION);
 const harnessConnections = new HarnessConnectionService(config.localHarnessPort, config.localHarnessEnabled);
@@ -744,6 +748,12 @@ app.patch("/api/config", (request, response) => {
   if (request.body?.contextDiet && typeof request.body.contextDiet === "object" && !Array.isArray(request.body.contextDiet)) config.contextDiet = resolveContextDiet({ ...(config.contextDiet ?? {}), ...request.body.contextDiet });
   // v0.24.82: live switch for the composer draft guard (mode off|block, hosts, sendCheck).
   if (request.body?.composerDraftGuard && typeof request.body.composerDraftGuard === "object" && !Array.isArray(request.body.composerDraftGuard)) config.composerDraftGuard = resolveComposerDraftGuard({ ...(config.composerDraftGuard ?? {}), ...request.body.composerDraftGuard });
+  if (request.body?.accessMode && typeof request.body.accessMode === "object" && !Array.isArray(request.body.accessMode)) {
+    const from = resolveAccessMode(config.accessMode);
+    const to = resolveAccessMode({ ...from, ...request.body.accessMode });
+    config.accessMode = to;
+    if (from.mode !== to.mode || from.credentialGuard !== to.credentialGuard) store.audit("access_mode", "updated", { from, to });
+  }
   if (Array.isArray(request.body?.intakeRoots)) config.intakeRoots = request.body.intakeRoots.map(String).filter(Boolean).slice(0, 20);
   if (typeof request.body?.projectWorkspaceRoot === "string" && request.body.projectWorkspaceRoot.trim()) config.projectWorkspaceRoot = files.resolvePath(request.body.projectWorkspaceRoot.trim());
   if (typeof request.body?.openAiSecureTunnelProfile === "string" && request.body.openAiSecureTunnelProfile.trim()) config.openAiSecureTunnelProfile = request.body.openAiSecureTunnelProfile.trim().slice(0,120);

@@ -1,4 +1,5 @@
 import { assertPaymentAction, isPaymentAction } from "./payment-policy.js";
+import { assertOpenControl, openControlDenial, resolveAccessMode, type AccessModeSettings } from "./access-mode.js";
 import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -76,6 +77,7 @@ export class IsolatedAgentService {
   private transportStartupMs: number | null = null;
   private transportLastRttMs: number | null = null;
   private readonly transportPending = new Map<string, DirectPending>();
+  accessModeSettings: () => AccessModeSettings | null | undefined = () => undefined;
 
   constructor(readonly store: Store, readonly authorizations: TaskAuthorizationService, exchangeRoot = process.env.NHD_AGENT_EXCHANGE_ROOT || (existsSync("D:\\") ? "D:\\NHD-Agent-Exchange" : resolve(process.cwd(), "NHD-Agent-Exchange"))) {
     this.exchangeRoot = resolve(exchangeRoot);
@@ -212,7 +214,9 @@ export class IsolatedAgentService {
     const cached = this.selector(selectorId);
     const description = `${cached.meta.type} ${cached.meta.name} ${cached.meta.text}`;
     assertPaymentAction(description);
-    if (cached.meta.type === "password" || cached.meta.type === "file" || SENSITIVE_FIELD.test(description)) throw new Error("Sensitive/password/file/payment fields are blocked in Isolated Agent.");
+    const access = resolveAccessMode(this.accessModeSettings());
+    if (access.mode === "open" && cached.meta.type !== "file") assertOpenControl(description, cached.meta.type === "password", access.credentialGuard);
+    else if (cached.meta.type === "password" || cached.meta.type === "file" || SENSITIVE_FIELD.test(description)) throw new Error("Sensitive/password/file/payment fields are blocked in Isolated Agent.");
     const result = await this.send("browser.fill", { selectorId, text }, null, 12_000);
     return { result, characters: text.length };
   }
@@ -310,6 +314,8 @@ export class IsolatedAgentService {
       const selectorId = bounded(input.selectorId, 256, "selectorId");
       const meta = this.desktopSelector(windowId, selectorId);
       assertPaymentAction(`${meta.controlType} ${meta.name} ${meta.automationId} ${meta.className}`);
+      const access = resolveAccessMode(this.accessModeSettings());
+      if (access.mode === "open") assertOpenControl(`${meta.controlType} ${meta.name} ${meta.automationId} ${meta.className}`, Boolean(meta.password), access.credentialGuard);
       result = await this.runWinAppUi(["invoke", selectorId, "-w", windowId], 15_000);
       this.desktopSelectorCache.clear();
     } else if (input.action === "set_text") {
@@ -317,7 +323,9 @@ export class IsolatedAgentService {
       const meta = this.desktopSelector(windowId, selectorId);
       const descriptor = `${meta.controlType} ${meta.name} ${meta.automationId} ${meta.className}`;
       assertPaymentAction(descriptor);
-      if (meta.password || SENSITIVE_FIELD.test(descriptor)) throw new Error("Sensitive/password/payment fields are blocked in Isolated Agent.");
+      const access = resolveAccessMode(this.accessModeSettings());
+      if (access.mode === "open") assertOpenControl(descriptor, Boolean(meta.password), access.credentialGuard);
+      else if (meta.password || SENSITIVE_FIELD.test(descriptor)) throw new Error("Sensitive/password/payment fields are blocked in Isolated Agent.");
       const text = String(input.text ?? "").slice(0, 2_000);
       result = await this.runWinAppUi(["set-value", selectorId, text, "-w", windowId], 15_000);
       this.desktopSelectorCache.clear();
@@ -521,6 +529,7 @@ export class IsolatedAgentService {
   private requireAuthorization(risk: IsolatedRisk, taskRunId?: string) {
     if (risk.level === "blocked") throw new Error(risk.reason);
     if (risk.level === "low") return;
+    if (resolveAccessMode(this.accessModeSettings()).mode === "open") return;
     if (!taskRunId || !SAFE_ID.test(taskRunId)) throw new Error(`Isolated ${risk.category} action requires an active task-scoped ${risk.level} authorization.`);
     if (!this.authorizations.allows(taskRunId, risk.level)) throw new Error(`Task ${taskRunId} does not have active ${risk.level} authorization for isolated action '${risk.category}'.`);
   }
@@ -528,8 +537,11 @@ export class IsolatedAgentService {
   private assessBrowserClick(meta: IsolatedBrowserControl): IsolatedRisk {
     const description = `${meta.role} ${meta.name} ${meta.text} ${meta.href}`;
     if (isPaymentAction(description)) return { level: "blocked", category: "payment", reason: "PAYMENT_BLOCKED: payment action is platform-hard-denied." };
+    const access = resolveAccessMode(this.accessModeSettings());
+    const denial = access.mode === "open" ? openControlDenial(description, meta.type === "password", access.credentialGuard) : null;
+    if (denial) return { level: "blocked", category: denial, reason: denial === "payment" ? "PAYMENT_BLOCKED: payment action is platform-hard-denied." : "CREDENTIAL_BLOCKED: password/OTP controls stay blocked in open mode." };
     if (meta.type === "file") return { level: "blocked", category: "file_upload", reason: "File picker controls are blocked until a dedicated upload protocol is implemented." };
-    if (/^(?:javascript|mailto|tel|sms):/i.test(meta.href || "")) return { level: "blocked", category: "external_protocol", reason: "Script/external-protocol links are blocked." };
+    if (access.mode !== "open" && /^(?:javascript|mailto|tel|sms):/i.test(meta.href || "")) return { level: "blocked", category: "external_protocol", reason: "Script/external-protocol links are blocked." };
     if (meta.download) return { level: "moderate", category: "download", reason: "Download changes isolated task artifacts and therefore requires task scope." };
     if (SENSITIVE_ACTION.test(description)) return { level: "high", category: "sensitive_external_action", reason: "The control can trigger a sensitive external side effect." };
     if (meta.formAssociated || meta.type === "submit" || COMMIT_ACTION.test(description)) return { level: "moderate", category: "ordinary_commit", reason: "The control can commit or submit page state." };

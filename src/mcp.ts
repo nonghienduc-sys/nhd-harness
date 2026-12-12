@@ -1,4 +1,4 @@
-import { SERVER_INSTRUCTIONS } from "./server-instructions.js";
+import { SERVER_INSTRUCTIONS_FOR } from "./server-instructions.js";
 import { assertPaymentTool } from "./payment-policy.js";
 import { ContextHandshakeService, buildContextHeader, prependText, shapeToolOutput, formatForClient, omitAdvertisedSchema } from "./output-shaping.js";
 import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -118,7 +118,7 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
     resultPayloadGateway: sharedResultPayloadGateway,
   } = runtimeContext;
   const server = new McpServer({ name: "chatgpt-workstation-bridge", version: VERSION }, {
-    instructions: SERVER_INSTRUCTIONS,
+    instructions: SERVER_INSTRUCTIONS_FOR(config),
   });
   const workstationRouter = new WorkstationRouter();
   const runtimeIdentity = new RuntimeIdentityService();

@@ -249,7 +249,9 @@
     if(!target)throw new Error('Canva text element was selected but text-edit mode could not be entered without visual fallback.');
     // Draft.js / Lexical keep text in their own state; execCommand edits only the DOM and
     // corrupts the editor (Business Suite caption). Route them through the paste path.
-    const managedEditor=Boolean(target.closest?.('.DraftEditor-root,.public-DraftEditor-content,[data-contents="true"],[data-lexical-editor="true"]'));
+    const managedEditor=Boolean(target.closest?.('.DraftEditor-root,.public-DraftEditor-content,[data-contents="true"],[data-lexical-editor="true"]'))
+      // Facebook editors also keep their own state: a DOM-only replace looks done but is not saved.
+      ||(target.isContentEditable&&/(^|\.)(facebook|messenger)\.com$/i.test(location.hostname));
     if(payload.mode==='paste'||managedEditor)return {selectorId,characters:value.length,semantic:true,...(managedEditor&&payload.mode!=='paste'?{forcedPaste:'managed-editor'}:{}),...await pasteEditableText(target,value,payload.mode==='paste'?payload.clear_first!==false:true)};
     let current=replaceEditableText(target,value); await sleep(40);
     const refreshed=findSemanticEditable(el,value); if(refreshed)current=editableText(refreshed);
@@ -314,7 +316,7 @@
     return JSON.stringify([m.tag,m.role,m.type,m.href,m.disabled,m.formAssociated,m.download,m.contentEditable]);
   }
   function realReanchorWidget(plan) {
-    const fail=()=>{throw new Error('real_keys_target_changed');};
+    const fail=()=>{throw new Error('real_keys_target_changed:widget_remounted_elsewhere');};
     const active=document.activeElement;
     const at=plan.point?document.elementFromPoint(plan.point.x,plan.point.y):null;
     // Keyboard focus on one of the widget's own segments identifies it even when a
@@ -335,7 +337,7 @@
   }
   function realTarget(payload={}) {
     if(window!==top)throw new Error('real_keys_frame_unsupported');
-    if(location.href!==payload.expectedUrl)throw new Error('real_keys_target_changed');
+    if(location.href!==payload.expectedUrl)throw new Error('real_keys_target_changed:url_changed');
     const now=Date.now();
     for(const [id,plan] of realPlans)if(plan.expiresAt<=now||!plan.target.isConnected&&!plan.widget)realPlans.delete(id);
     const phase=payload.phase||'prepare';
@@ -347,51 +349,54 @@
       if(!target||target.ownerDocument!==document||target.getRootNode()!==document||['IFRAME','FRAME'].includes(target.tagName))throw new Error('real_keys_frame_unsupported');
       if(payload.selectorId)target.scrollIntoView?.({block:'center',inline:'center',behavior:'auto'});
       const r=target.getBoundingClientRect(),rect={left:r.left,top:r.top,width:r.width,height:r.height};
-      if(!visible(target))throw new Error('real_keys_target_changed');
+      if(!visible(target))throw new Error('real_keys_target_changed:target_not_visible');
       let point=null,hit=target;
       if(payload.xRatio!=null){
-        if(typeof payload.xRatio!=='number'||!Number.isFinite(payload.xRatio)||payload.xRatio<0||payload.xRatio>1)throw new Error('real_keys_target_changed');
+        if(typeof payload.xRatio!=='number'||!Number.isFinite(payload.xRatio)||payload.xRatio<0||payload.xRatio>1)throw new Error('real_keys_target_changed:x_ratio_invalid');
         point={x:r.left+r.width*payload.xRatio,y:r.top+r.height/2};
-        if(point.x<0||point.y<0||point.x>=innerWidth||point.y>=innerHeight)throw new Error('real_keys_target_changed');
+        if(point.x<0||point.y<0||point.x>=innerWidth||point.y>=innerHeight)throw new Error('real_keys_target_changed:point_outside_viewport');
         hit=document.elementFromPoint(point.x,point.y);
-        if(!hit||!target.contains(hit)||['IFRAME','FRAME'].includes(hit.tagName))throw new Error('real_keys_target_changed');
+        if(!hit||!target.contains(hit)||['IFRAME','FRAME'].includes(hit.tagName))throw new Error('real_keys_target_changed:point_covered_by_other_element');
       }
       const path=[];
       for(let node=hit;node;node=node.parentElement){
         path.push(node);
         if(node===target)break;
       }
-      if(path.at(-1)!==target||payload.editableOnly===true&&!path.some(realEditable))throw new Error('real_keys_target_changed');
+      if(path.at(-1)!==target)throw new Error('real_keys_target_changed:point_outside_target');
+      if(payload.editableOnly===true&&!path.some(realEditable))throw new Error('real_keys_target_changed:target_not_editable');
       // Include interactive ancestors so a nested span cannot disguise a
       // submit button, link, or sensitive control.
       const ancestors=realInteractiveAncestors(target);
       path.push(...ancestors);
       const controls=path.map(realMeta);
-      if(controls.some(m=>m.disabled))throw new Error('real_keys_target_changed');
+      if(controls.some(m=>m.disabled))throw new Error('real_keys_target_changed:control_disabled');
       const planId=randomSelectorId(),fingerprints=path.map(realFingerprint);
       const widget=target.getAttribute?.('role')==='application';
       realPlans.set(planId,{target,hit,path,fingerprints,point,expiresAt:now+30000,editableOnly:payload.editableOnly===true,explicitSelector:Boolean(payload.selectorId),widget,rect,targetFingerprint:realFingerprint(target),ancestorShapes:ancestors.map(realShape)});
       return {ok:true,planId,url:location.href,rect,point,controls};
     }
     const plan=realPlans.get(String(payload.planId||''));
-    if(!plan||plan.expiresAt<=now)throw new Error('real_keys_target_changed');
+    if(!plan||plan.expiresAt<=now)throw new Error('real_keys_target_changed:plan_expired_or_target_removed');
     if(plan.widget&&phase!=='point'&&plan.path.some((el,i)=>!el.isConnected||realFingerprint(el)!==plan.fingerprints[i]))realReanchorWidget(plan);
-    if(plan.path.some((el,i)=>!el.isConnected||realFingerprint(el)!==plan.fingerprints[i]))throw new Error('real_keys_target_changed');
+    if(plan.path.some(el=>!el.isConnected))throw new Error('real_keys_target_changed:target_removed');
+    if(plan.path.some((el,i)=>realFingerprint(el)!==plan.fingerprints[i]))throw new Error('real_keys_target_changed:target_label_changed');
     if(phase==='point'){
       const p=plan.point;
-      if(!p||p.x!==payload.point?.x||p.y!==payload.point?.y||document.elementFromPoint(p.x,p.y)!==plan.hit)throw new Error('real_keys_target_changed');
+      if(!p||p.x!==payload.point?.x||p.y!==payload.point?.y)throw new Error('real_keys_target_changed:point_mismatch');
+      if(document.elementFromPoint(p.x,p.y)!==plan.hit)throw new Error('real_keys_target_changed:element_under_point_changed');
       return {ok:true};
     }
     if(phase==='focus'&&plan.explicitSelector&&!plan.point)plan.target.focus?.();
     if(phase==='focus'||phase==='active'){
       const active=document.activeElement;
       const segment=plan.widget&&plan.target.contains(active)&&active?.matches?.('input[role="spinbutton"]');
-      if(!active||active.ownerDocument!==document||active.getRootNode()!==document||!plan.path.includes(active)&&!segment||!plan.target.contains(active)||['IFRAME','FRAME'].includes(active.tagName))throw new Error('real_keys_target_changed');
+      if(!active||active.ownerDocument!==document||active.getRootNode()!==document||!plan.path.includes(active)&&!segment||!plan.target.contains(active)||['IFRAME','FRAME'].includes(active.tagName))throw new Error('real_keys_target_changed:keyboard_focus_elsewhere');
       realMeta(active);
-      if(plan.editableOnly&&!realEditable(active))throw new Error('real_keys_target_changed');
+      if(plan.editableOnly&&!realEditable(active))throw new Error('real_keys_target_changed:focused_element_not_editable');
       return {ok:true};
     }
-    throw new Error('real_keys_target_changed');
+    throw new Error('real_keys_target_changed:unknown_phase');
   }
   function pressAction(payload={}) { const key=String(payload.key||'').toUpperCase(),selectorId=String(payload.selectorId||''),el=selectorId?resolveSelector(selectorId):document.activeElement; const map={ESCAPE:'Escape',ENTER:'Enter',TAB:'Tab',SHIFT_TAB:'Tab',ARROW_UP:'ArrowUp',ARROW_DOWN:'ArrowDown',ARROW_LEFT:'ArrowLeft',ARROW_RIGHT:'ArrowRight',PAGE_UP:'PageUp',PAGE_DOWN:'PageDown',HOME:'Home',END:'End',SPACE:' '}; const domKey=map[key];if(!domKey)throw new Error(`Unsupported key ${key}`); if(key==='TAB'||key==='SHIFT_TAB'){focusTraversal(key==='SHIFT_TAB');return{ok:true,key,focusedTag:String(document.activeElement?.tagName||'').toLowerCase()};} if(key==='PAGE_DOWN'){window.scrollBy(0,Math.max(200,innerHeight*.8));return{ok:true,key,page:pageInfo()};} if(key==='PAGE_UP'){window.scrollBy(0,-Math.max(200,innerHeight*.8));return{ok:true,key,page:pageInfo()};} if(key==='HOME'&&!selectorId){window.scrollTo(0,0);return{ok:true,key,page:pageInfo()};} if(key==='END'&&!selectorId){window.scrollTo(0,document.documentElement.scrollHeight);return{ok:true,key,page:pageInfo()};} if(!el)throw new Error('No focused/selected element for key action.'); el.focus?.(); const tag=String(el.tagName||'').toLowerCase(),type=String(el.type||'').toLowerCase(); if(key==='ENTER'&&(tag==='button'||tag==='a'))el.click(); else if(key==='ENTER'&&tag==='input'&&el.form)el.form.requestSubmit?.(); else if(key==='SPACE'&&(tag==='button'||type==='checkbox'||type==='radio'))el.click(); else {el.dispatchEvent(new KeyboardEvent('keydown',{key:domKey,bubbles:true,shiftKey:key==='SHIFT_TAB'}));el.dispatchEvent(new KeyboardEvent('keyup',{key:domKey,bubbles:true,shiftKey:key==='SHIFT_TAB'}));} return{ok:true,key,selectorId:selectorId||null,page:pageInfo()}; }
   function conditionMatches(condition={}) { const kind=String(condition.kind||''); if(kind==='url'){return(!condition.equals||location.href===condition.equals)&&(!condition.contains||location.href.includes(condition.contains));} if(kind==='title'){return(!condition.equals||document.title===condition.equals)&&(!condition.contains||document.title.includes(condition.contains));} if(kind==='text'){const needle=String(condition.contains||'');return openRoots().docs.some(doc=>String(doc.body?.innerText||'').includes(needle));} if(kind==='value'){const el=resolveSelector(String(condition.selectorId||''));return String(el.value??el.innerText??el.textContent??'')===String(condition.equals??'');} if(kind==='ready')return condition.state==='interactive'?(document.readyState==='interactive'||document.readyState==='complete'):document.readyState==='complete'; if(kind==='no-navigation')return location.href===String(condition.url||''); throw new Error(`Unsupported wait condition: ${kind}`); }

@@ -1,3 +1,4 @@
+import { isOpenAccess } from "../access-mode.js";
 import { join } from "node:path";
 import { z } from "zod";
 import { analyzeLessons, listLessons, proposeLesson, previewLessonDecision, applyLessonDecision, type LessonDecision } from "../lesson-loop.js";
@@ -37,7 +38,7 @@ export function registerLessonTools(ctx: ToolRegistryContext, engine?: SelfEvolu
         return result(proposeLesson(localDir(), input.quy_trinh, input.ma_loi, input.noi_dung));
       }
       if (!input.id) throw new Error("id required");
-      if (!taskRuns?.authorizations.allows(input.task_run_id, "high"))
+      if (!isOpenAccess(config) && !taskRuns?.authorizations.allows(input.task_run_id, "high"))
         throw new Error("Explicit high-risk task authorization and human confirmation required.");
       if (input.phase === "apply") {
         if (!input.action_id || !input.confirmation_token) throw new Error("preview token required");

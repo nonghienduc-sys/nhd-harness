@@ -1,4 +1,5 @@
 import { isPaymentAction } from "./payment-policy.js";
+import { OPEN_PROOF_VERSION, isOpenAccess, credentialGuardActive, openControlDenial, openProofText, type DesktopOpenProof } from "./access-mode.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { NativeWinAppExecutor } from "./winapp-uia.js";
 import { AppConfig } from "./config.js";
@@ -158,8 +159,9 @@ export class DesktopService {
       await new Promise((resume) => setTimeout(resume, milliseconds));
       return { ok: true, action: "wait", milliseconds };
     }
-    if (!input.taskRunId) throw new Error("Host desktop mutation requires a running durable task and task_run_id.");
-    if (!this.taskAuthorizations?.allows(input.taskRunId, "moderate")) throw new Error("Host desktop mutation requires an active moderate-or-higher task authorization.");
+    const open = isOpenAccess(this.config);
+    if (!open && !input.taskRunId) throw new Error("Host desktop mutation requires a running durable task and task_run_id.");
+    if (!open && !this.taskAuthorizations?.allows(input.taskRunId!, "moderate")) throw new Error("Host desktop mutation requires an active moderate-or-higher task authorization.");
     if (input.action === "click_point" || input.action === "double_click_point" || input.action === "scroll") {
       if (!input.windowId || !/^[0-9]+$/.test(input.windowId)) throw new Error("A valid windowId is required for visual navigation.");
       // A Flutter reader exposes an opaque pane. This is NOT permission to click arbitrary host desktop coordinates.
@@ -192,10 +194,11 @@ export class DesktopService {
     const app = await this.resolveAppScope(windowId);
     const risk = this.assessControl(control, input.action);
     if (risk.level === "blocked") throw new Error(`Host desktop action is platform-hard-denied: ${risk.reason}`);
-    let approval: DesktopApprovalProof | null = null;
+    let approval: DesktopApprovalProof | DesktopOpenProof | null = null;
     let lease: TaskCapabilityLeaseView | null = null;
     let use: TaskCapabilityUse | null = null;
     if (risk.capabilityRequired) {
+      if (!input.taskRunId || !this.taskAuthorizations) throw new Error("Host desktop mutation requires a running durable task and task_run_id.");
       const category = risk.category as TaskCapabilityAction;
       lease = this.taskAuthorizations.matchCapability(input.taskRunId, app, category);
       if (!lease) throw new Error(`Host desktop '${category}' action requires an active capability lease scoped to app '${app}'.`);
@@ -203,6 +206,7 @@ export class DesktopService {
       if (input.action === "invoke") use = this.taskAuthorizations.consumeCapability(input.taskRunId, app, category);
       approval = this.signApproval({ lease: use ?? lease, useId: use?.useId ?? null, runId: input.taskRunId, app, category, mode: input.action === "invoke" ? "consume" : "presence", windowId, selectorId: input.selectorId });
     }
+    if (open) approval = this.signOpenProof(windowId, input.selectorId, input.action);
     const winappTarget = this.winappControls.get(input.selectorId);
     if (winappTarget) {
       if (app !== "Zalo" || winappTarget.windowId !== windowId)
@@ -253,6 +257,11 @@ export class DesktopService {
   private assessControl(control: DesktopControl, action: "invoke" | "set_text"): DesktopRisk {
     const label = `${control.name ?? ""} ${control.automationId ?? ""} ${control.className ?? ""} ${control.controlType ?? ""}`.normalize("NFKC");
     if (isPaymentAction(label)) return { level: "blocked", category: "credentials", reason: "PAYMENT_BLOCKED: payment action is platform-hard-denied.", capabilityRequired: false };
+    if (isOpenAccess(this.config)) {
+      const denial = openControlDenial(label, control.password, credentialGuardActive(this.config));
+      if (denial) return { level: "blocked", category: "credentials", reason: denial === "payment" ? "PAYMENT_BLOCKED: payment action is platform-hard-denied." : "CREDENTIAL_BLOCKED: password/OTP controls stay blocked in open mode.", capabilityRequired: false };
+      return { level: "low", category: "safe_navigation", reason: "Open access mode.", capabilityRequired: false };
+    }
     if (control.password || HARD_DENY.test(label)) return { level: "blocked", category: "credentials", reason: "Credential/payment/transfer/purchase/call controls remain hard-denied.", capabilityRequired: false };
     if (action === "set_text") {
       if (MESSAGE_COMPOSE.test(label)) return { level: "moderate", category: "send", reason: "Message/prompt composition is allowed only inside a scoped send capability lease.", capabilityRequired: true };
@@ -271,6 +280,11 @@ export class DesktopService {
       title = this.windowTitles.get(windowId);
     }
     return String(title || `window:${windowId}`).normalize("NFKC").replace(/\s+/g, " ").trim().slice(0, 200);
+  }
+
+  private signOpenProof(windowId: string, selectorId: string, action: string): DesktopOpenProof {
+    const proof = { version: OPEN_PROOF_VERSION, windowId, selectorId, action, credentialGuard: credentialGuardActive(this.config), useId: randomUUID(), issuedAt: new Date().toISOString() };
+    return { ...proof, signature: createHmac("sha256", this.config.companionSecret).update(openProofText(proof), "utf8").digest("hex") };
   }
 
   private signApproval(input: { lease: TaskCapabilityLeaseView; useId: string | null; runId: string; app: string; category: TaskCapabilityAction; mode: "presence" | "consume"; windowId: string; selectorId: string }): DesktopApprovalProof {

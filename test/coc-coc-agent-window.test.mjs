@@ -47,7 +47,7 @@ function fixture(){
       onRemoved:{addListener(){}}
     }
   };
-  const api=vm.runInContext(meta+src+'\n({run:executeBackgroundCommand,ensureAgentVisibleIfOwned,sharedDebuggerAttach,sharedDebuggerDetach,visibilityHolds})',vm.createContext({chrome}));
+  const api=vm.runInContext(meta+src+'\n({run:executeBackgroundCommand,ensureAgentVisibleIfOwned,sharedDebuggerAttach,sharedDebuggerDetach,visibilityHolds})',vm.createContext({chrome,sleep:ms=>new Promise(r=>setTimeout(r,ms).unref())}));
   const cmd=(action,opts={})=>api.run({type:'browser_command',payload:{action,...opts}});
   return {cmd,api,calls,tabs,windows,local,session,attached,debuggerCalls};
 }

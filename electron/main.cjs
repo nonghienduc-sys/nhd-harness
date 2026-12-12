@@ -388,6 +388,10 @@ function cacheControls(windowId, controls) {
 function safeControl(selectorId, action, approval) {
   const control = selectorCache.get(String(selectorId || ""));
   if (!control || Date.now() - control.createdAt > 5 * 60 * 1000) throw new Error("UI selector is unknown, expired, or stale. Inspect the window again.");
+  if (approval?.version === "desktop-open-v1") {
+    desktopCapabilityPolicy.verifyOpenProof(approval, control, action);
+    return control;
+  }
   const decision = desktopCapabilityPolicy.classifyControl(control, action);
   if (decision.blocked) throw new Error("This control is platform-hard-denied by desktop safety policy.");
   if (decision.category) desktopCapabilityPolicy.verifyApproval(approval, control, decision.category, decision.mode);

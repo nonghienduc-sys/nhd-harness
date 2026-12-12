@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { isPaymentAction } = require('../dist/payment-policy.js');
+const { OPEN_PROOF_VERSION, openControlDenial, openProofText } = require('../dist/access-mode.js');
 
 const hardDeniedControl = /\b(password|passcode|otp|cvv|cvc|card\s*number|credit\s*card|bank\s*account|routing\s*number|payment|pay\b|checkout|billing|transfer|wire|withdraw|purchase|buy\s*now|place\s*order|call|video\s*call|voice\s*call|credential|secret|api[_ -]?key|token)\b/i;
 const messageComposeControl = /\b(message input|type a message|compose message|ask anything|chat input|prompt input|message box|soan tin|nhap tin nhan|noi dung tin nhan)\b/i;
@@ -72,7 +73,27 @@ function createDesktopCapabilityPolicy(secret) {
     return true;
   }
 
-  return { classifyControl, verifyApproval, usedCapabilityUseIds };
+  // Open mode: the backend signs each action. Payment and password controls are
+  // still judged here, independently of the backend's own check.
+  function verifyOpenProof(proof, control, action, now = Date.now()) {
+    if (!proof || typeof proof !== 'object' || proof.version !== OPEN_PROOF_VERSION) throw new Error('Unsupported desktop open proof version.');
+    if (typeof proof.credentialGuard !== 'boolean') throw new Error('Desktop open proof is malformed.');
+    const signature = String(proof.signature || '');
+    if (!/^[a-f0-9]{64}$/i.test(signature)) throw new Error('Desktop open proof signature is invalid.');
+    const expected = crypto.createHmac('sha256', secret).update(openProofText(proof), 'utf8').digest();
+    if (!crypto.timingSafeEqual(Buffer.from(signature, 'hex'), expected)) throw new Error('Desktop open proof signature check failed.');
+    if (proof.action !== action || proof.windowId !== String(control?.windowId || '') || proof.selectorId !== String(control?.selectorId || '')) throw new Error('Desktop open proof is bound to a different action/selector/window.');
+    const issuedAt = Date.parse(proof.issuedAt);
+    if (!Number.isFinite(issuedAt) || issuedAt > now + 5_000 || now - issuedAt > 60_000) throw new Error('Desktop open proof is expired.');
+    for (const [useId, expiry] of usedCapabilityUseIds) if (expiry <= now) usedCapabilityUseIds.delete(useId);
+    if (!proof.useId || usedCapabilityUseIds.has(proof.useId)) throw new Error('Desktop open proof was already used.');
+    const denial = openControlDenial(labelOf(control), Boolean(control?.password), proof.credentialGuard);
+    if (denial) throw new Error(denial === 'payment' ? 'PAYMENT_BLOCKED: platform-hard-denied' : 'CREDENTIAL_BLOCKED: password/OTP controls stay blocked.');
+    usedCapabilityUseIds.set(proof.useId, issuedAt + 70_000);
+    return true;
+  }
+
+  return { classifyControl, verifyApproval, verifyOpenProof, usedCapabilityUseIds };
 }
 
 module.exports = { createDesktopCapabilityPolicy, hardDeniedControl, messageComposeControl, approvalControlRules };

@@ -174,12 +174,13 @@ test('pulse fallback protects the tab and releases it on result', async () => {
   assert.equal(f.run('protectedTabs.get(41).count'), 0);
 });
   
-test('screenshot of a background tab refuses without activating or focusing any window', async () => {
+test('screenshot of a background tab that cannot be captured refuses without activating or focusing any window', async () => {
   const f = fixture();
   const result = await f.execute({ ...command(), type: 'screenshot', payload: { tabId: 41 } });
   assert.equal(result.ok, false);
   assert.match(result.error, /cần tab hiện.*snapshot\/inspect/);
-  assert.equal(f.calls.filter(c => c[0] === 'update' || c[0] === 'windows.update' || c[0] === 'captureVisibleTab').length, 0);
+  assert.match(result.error, /save_image/);
+  assert.equal(f.calls.some(c => (c[0] === 'update' && 'active' in c[2]) || c[0] === 'windows.update' || c[0] === 'captureVisibleTab'), false);
 });
 
 test('create and navigate default inactive; explicit active requests are respected', async () => {

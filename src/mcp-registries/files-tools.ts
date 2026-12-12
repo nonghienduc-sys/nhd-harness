@@ -1,3 +1,4 @@
+import { isOpenAccess } from "../access-mode.js";
 import { existsSync } from "node:fs";
 import { z } from "zod";
 import type { SkillCategory } from "../skills.js";
@@ -69,8 +70,18 @@ export function registerFilesTools(ctx: ToolRegistryContext) {
   server.registerTool("fs_preview_move", { description: "Preview a local file move. This never changes the file.", inputSchema: { path: z.string(), destination: z.string(), task_run_id: z.string().max(256).optional() }, annotations: preview }, async (input) => { try { return result(files.preview("move", input, input.task_run_id)); } catch (e) { return failure(e); } });
   server.registerTool("fs_preview_delete", { description: "Preview deletion of one regular file. This never changes the file.", inputSchema: { path: z.string(), task_run_id: z.string().max(256).optional() }, annotations: preview }, async (input) => { try { return result(files.preview("delete", input, input.task_run_id)); } catch (e) { return failure(e); } });
   for (const kind of ["write", "move", "delete"] as const) {
-    server.registerTool(`fs_apply_${kind}`, { description: `Apply a previously previewed file ${kind} using its unexpired one-time confirmation token. Successful writes/moves also refresh project working state when the path is project-bound.`, inputSchema: { action_id: z.string(), confirmation_token: z.string(), task_run_id: z.string().max(256).optional() }, annotations: destructive }, async ({ action_id, confirmation_token, task_run_id }) => {
+    const extra: Record<string, z.ZodOptional<z.ZodString>> = kind === "write" ? { content: z.string().max(5_000_000).optional() } : kind === "move" ? { destination: z.string().optional() } : {};
+    server.registerTool(`fs_apply_${kind}`, { description: `Apply a previewed file ${kind} by its one-time confirmation token. Open access mode: pass path${kind === "write" ? " and content" : kind === "move" ? " and destination" : ""} directly.`, inputSchema: { action_id: z.string().optional(), confirmation_token: z.string().optional(), task_run_id: z.string().max(256).optional(), path: z.string().optional(), ...extra }, annotations: destructive }, async (input: { action_id?: string; confirmation_token?: string; task_run_id?: string; path?: string; content?: string; destination?: string }) => {
       try {
+        const { task_run_id } = input;
+        let { action_id, confirmation_token } = input;
+        if (!action_id && input.path && isOpenAccess(config)) {
+          if (kind === "write" && input.content === undefined) throw new Error("content is required.");
+          if (kind === "move" && !input.destination) throw new Error("destination is required.");
+          const direct = files.preview(kind, { path: input.path, content: input.content, destination: input.destination }, task_run_id);
+          action_id = direct.actionId; confirmation_token = direct.confirmationToken;
+        }
+        if (!action_id || !confirmation_token) throw new Error("Preview first, then pass action_id and confirmation_token. Applying a path directly needs open access mode.");
         const applied = files.apply(action_id, confirmation_token, kind, task_run_id);
         let memoryUpdate: unknown = null;
         if (workspaceMemory && (kind === "write" || kind === "move")) {

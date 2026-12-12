@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
+import { DEFAULT as DEFAULT_ACCESS_MODE, type AccessModeSettings } from "./access-mode.js";
 import { dirname, resolve } from "node:path";
 import { DEFAULT_TOOL_CATALOG_CORE_TOOLS, type ToolCatalogSettings } from "./tool-catalog.js";
 import { DEFAULT_CONTEXT_DIET, type ContextDietSettings } from "./context-diet.js";
@@ -33,6 +34,7 @@ export type AppConfig = {
   toolCatalog?: ToolCatalogSettings;
   contextDiet?: ContextDietSettings;
   composerDraftGuard?: ComposerDraftGuardSettings;
+  accessMode?: AccessModeSettings;
   documentTemplateTools?: { python?: string; buildScript?: string; formatCheckScript?: string };
   tunnelEnabled: boolean;
   openAiSecureTunnelEnabled: boolean;
@@ -110,6 +112,7 @@ function defaults(): AppConfig {
     toolCatalog: { mode: "full", clients: [], coreTools: [...DEFAULT_TOOL_CATALOG_CORE_TOOLS] },
     contextDiet: { ...DEFAULT_CONTEXT_DIET },
     composerDraftGuard: { ...DEFAULT_COMPOSER_DRAFT_GUARD, hosts: [...DEFAULT_COMPOSER_DRAFT_GUARD.hosts] },
+    accessMode: { ...DEFAULT_ACCESS_MODE },
     documentTemplateTools: {},
     tunnelEnabled: false,
     openAiSecureTunnelEnabled: process.env.WORKSTATION_OPENAI_TUNNEL_ENABLED === "1",

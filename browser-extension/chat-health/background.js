@@ -203,8 +203,11 @@ async function uploadPageOperation(operation, payload = {}) {
   async function resolveTarget(selector) {
     const input = findUploadTarget(selector);
     if (input) return { input, captured: false };
+    // A generic file-input selector means "the upload field"; some pages (Business Suite)
+    // only create it on click. A specific selector must match exactly as given.
+    const generic = selector === 'auto' || /^input\[type=(["']?)file\1\](?:\[accept[^\]]*\])?$/i.test(selector.trim());
     // Do not click a picker when DOM file inputs exist but the target is ambiguous.
-    if (selector !== 'auto' || document.querySelectorAll('input[type=file]').length) return null;
+    if (!generic || document.querySelectorAll('input[type=file]').length) return null;
     const capturedInput = await captureUploadInput();
     return capturedInput ? { input: capturedInput, captured: true } : null;
   }
@@ -639,8 +642,10 @@ function realKeysAfter(expectedUrl,limit=80){
     ...(el.closest?.('[role="application"]')?{widgetText:bounded(el.closest('[role="application"]').innerText).replace(/\s+/g,' ').trim()}:{})};
 }
 async function executeRealKeys(command,tabId){
-  const p=command.payload||{},target={tabId},fail=error=>({ok:false,error});
-  let attached=false,focusEmulated=false,release=null,sequence=0;
+  const p=command.payload||{},target={tabId};
+  let attached=false,focusEmulated=false,release=null,sequence=0,why='',typed=false;
+  // The bare code stays the prefix; the suffix says which check failed. typed: did text or a key reach the page.
+  const fail=error=>({ok:false,typed,error:error==='real_keys_target_changed'&&why?error+':'+why:error});
   try{
     if(typeof p.planId!=='string'||typeof p.expectedUrl!=='string'||!/^https?:\/\//i.test(p.expectedUrl))return fail('real_keys_failed');
     const native=p.insertText!==undefined;
@@ -665,10 +670,12 @@ async function executeRealKeys(command,tabId){
     await chrome.debugger.sendCommand(target, 'Emulation.setFocusEmulationEnabled', { enabled: true });
     focusEmulated = true;
     const guard=async(phase,point)=>{
-      if(!await fresh())return false;
+      if(!await fresh()){why='tab_url_changed_or_command_expired';return false;}
       const id=command.id+'-real-'+(++sequence);
       const response=await chrome.tabs.sendMessage(tabId,{type:'NHD_COC_COC_DOM_EXEC',command:{id,type:'real_target',expiresAt:command.expiresAt,payload:{phase,expectedUrl:p.expectedUrl,planId:p.planId,point}}},{frameId:0});
-      return response?.id===id&&response.ok===true&&response.result?.ok===true&&await fresh();
+      if(response?.id===id&&response.ok===true&&response.result?.ok===true)return fresh();
+      why=String(response?.error||'').replace(/^real_keys_target_changed:?/,'');
+      return false;
     };
     if(p.point){
       const {x,y}=p.point;
@@ -677,7 +684,7 @@ async function executeRealKeys(command,tabId){
       if(!await guard('point',p.point))return fail('real_keys_target_changed');
       await chrome.debugger.sendCommand(target,'Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',buttons:1,clickCount:1});
       await chrome.debugger.sendCommand(target,'Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',buttons:0,clickCount:1});
-      if(!await guard('active'))return fail('real_keys_target_changed');
+      if(!await guard('active')){if(why)why='clicked_then_'+why;return fail('real_keys_target_changed');}
     }else if(!await guard(p.continue===true?'active':'focus'))return fail('real_keys_target_changed');
     if(native){
       if(!await guard('active'))return fail('real_keys_target_changed');
@@ -691,20 +698,24 @@ async function executeRealKeys(command,tabId){
         // Selecting the old query makes the single trusted insertion replace it.
         if(field.value!=='')await chrome.debugger.sendCommand(target,'Runtime.evaluate',{expression:'document.activeElement.select()',returnByValue:true});
         if(!await guard('active'))return fail('real_keys_target_changed');
+        typed='unknown';
         await chrome.debugger.sendCommand(target,'Input.insertText',{text:p.insertText});
+        typed=true;
         await sleep(600);
         // Filtering legitimately re-renders the surroundings and may put the query in the
         // URL, so only the focused field itself and the page path are verified here.
         const current=await chrome.tabs.get(tabId),was=new URL(p.expectedUrl),now=new URL(current.url);
         if(now.origin!==was.origin||now.pathname!==was.pathname)return fail('real_keys_target_changed');
         const check=await chrome.debugger.sendCommand(target,'Runtime.evaluate',{expression:'('+realKeysAfter.toString()+')('+JSON.stringify(current.url)+',5000)',returnByValue:true});
-        const typed=check.result?.value;
-        if(check.exceptionDetails||!typed||typed.redacted||typed.tag!=='input'||typed.value!==p.insertText)return fail('native_text_mismatch');
-        return {ok:true,after:typed,keysSent:p.insertText.length};
+        const filled=check.result?.value;
+        if(check.exceptionDetails||!filled||filled.redacted||filled.tag!=='input'||filled.value!==p.insertText)return fail('native_text_mismatch');
+        return {ok:true,after:filled,keysSent:p.insertText.length};
       }
       if(before.exceptionDetails||!field||field.redacted||field.contentEditable!==true||typeof field.innerText!=='string'||field.innerText.trim()!=='')return fail('native_text_requires_empty_contenteditable');
       if(!await guard('active'))return fail('real_keys_target_changed');
+      typed='unknown';
       await chrome.debugger.sendCommand(target,'Input.insertText',{text:p.insertText});
+      typed=true;
       await sleep(300);
       if(!await guard('active'))return fail('real_keys_target_changed');
       const after=await chrome.debugger.sendCommand(target,'Runtime.evaluate',{expression,returnByValue:true});
@@ -715,7 +726,9 @@ async function executeRealKeys(command,tabId){
     for(let i=0;i<events.length;i++){
       if(!await guard('active'))return fail('real_keys_target_changed');
       const [down,up]=events[i];
+      if(!typed)typed='unknown';
       await chrome.debugger.sendCommand(target,'Input.dispatchKeyEvent',down);
+      typed=true;
       await chrome.debugger.sendCommand(target,'Input.dispatchKeyEvent',up);
       if(i+1<events.length)await sleep(30);
     }
@@ -723,9 +736,76 @@ async function executeRealKeys(command,tabId){
     const after=await chrome.debugger.sendCommand(target,'Runtime.evaluate',{expression:'('+realKeysAfter.toString()+')('+JSON.stringify(p.expectedUrl)+')',returnByValue:true});
     if(after.exceptionDetails||!after.result?.value||!await fresh())return fail('real_keys_target_changed');
     return {ok:true,after:after.result.value,keysSent:keys.length};
-  }catch{return fail('real_keys_failed');}
+  }catch(error){return {...fail('real_keys_failed'),detail:String(error?.message||error).slice(0,300)};}
   finally{
     if(focusEmulated&&!visibilityHolds.has(tabId))await chrome.debugger.sendCommand(target, 'Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+    await sharedDebuggerDetach(target,attached);
+    if(release)await release().catch(()=>{});
+  }
+}
+
+// Page facts that tell whether a click did something. Never returns field values.
+function realClickState(){
+  const shown=sel=>[...document.querySelectorAll(sel)].filter(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.height>0;});
+  const label=el=>String(el.getAttribute('aria-label')||'').slice(0,120),el=document.activeElement;
+  const dialogs=shown('[role="dialog"],[role="alertdialog"],dialog[open],[aria-modal="true"]');
+  return {url:location.href,title:document.title.slice(0,200),dialogs:dialogs.length,dialogLabels:dialogs.slice(0,3).map(label).filter(Boolean),
+    menus:shown('[role="menu"],[role="listbox"]').length,focused:el?{tag:el.tagName.toLowerCase(),role:String(el.getAttribute('role')||'').slice(0,60)}:null,
+    textChars:String(document.body?.innerText||'').length};
+}
+// One trusted left click inside the tab: no OS pointer, no tab/window activation, no keys.
+// Everything is verified before the press. Afterwards focus may go anywhere (a row that
+// opens a dialog), so nothing after the press can turn a delivered click into a failure.
+async function executeRealClick(command,tabId){
+  const p=command.payload||{},target={tabId};
+  let attached=false,focusEmulated=false,release=null,sequence=0,pressed=false,why='';
+  const fail=(error,detail)=>({ok:false,error,clicked:pressed?'unknown':false,...(detail?{detail:String(detail).slice(0,300)}:{})});
+  // A native alert opened by the click blocks the renderer: never wait on it forever.
+  const bounded=(promise,ms=3000)=>Promise.race([promise,sleep(ms).then(()=>{throw new Error('page_not_responding');})]);
+  const send=(method,args)=>chrome.debugger.sendCommand(target,method,args);
+  const state=async()=>{
+    try{const r=await bounded(send('Runtime.evaluate',{expression:'('+realClickState.toString()+')()',returnByValue:true}));return r.exceptionDetails?null:r.result?.value??null;}
+    catch{return null;}
+  };
+  try{
+    const {x,y}=p.point||{};
+    if(typeof p.planId!=='string'||typeof p.expectedUrl!=='string'||!/^https?:\/\//i.test(p.expectedUrl)||!Number.isFinite(x)||!Number.isFinite(y))return fail('real_click_invalid');
+    const fresh=async()=>{
+      const current=await chrome.tabs.get(tabId);
+      why=current.discarded?'tab_discarded':current.url!==p.expectedUrl?'url_changed':Number(command.expiresAt)<=Date.now()?'command_expired':'';
+      return !why;
+    };
+    if(!await fresh())return fail('real_click_not_sent:'+why);
+    release=await protectTab(await chrome.tabs.get(tabId));
+    await ensureAgentVisibleIfOwned(tabId);
+    try{attached=await sharedDebuggerAttach(target);}
+    catch(error){return fail(/already attached|another debugger|being debugged/i.test(String(error?.message||error))?'debugger_busy':'debugger_unavailable');}
+    await send('Emulation.setFocusEmulationEnabled',{enabled:true});
+    focusEmulated=true;
+    const guard=async()=>{
+      if(!await fresh())return false;
+      const id=command.id+'-click-'+(++sequence);
+      const response=await chrome.tabs.sendMessage(tabId,{type:'NHD_COC_COC_DOM_EXEC',command:{id,type:'real_target',expiresAt:command.expiresAt,payload:{phase:'point',expectedUrl:p.expectedUrl,planId:p.planId,point:p.point}}},{frameId:0});
+      if(response?.id===id&&response.ok===true&&response.result?.ok===true)return fresh();
+      why=String(response?.error||'target_check_failed').replace(/^real_keys_target_changed:?/,'')||'target_check_failed';
+      return false;
+    };
+    if(!await guard())return fail('real_click_not_sent:'+why);
+    const before=await state();
+    await send('Input.dispatchMouseEvent',{type:'mouseMoved',x,y,button:'none'});
+    if(!await guard())return fail('real_click_not_sent:after_hover_'+why);
+    pressed=true;
+    await bounded(send('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',buttons:1,clickCount:1}));
+    let blocked=false;
+    try{await bounded(send('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',buttons:0,clickCount:1}));}
+    catch(error){if(error?.message!=='page_not_responding')throw error;blocked=true;}
+    if(!blocked)await sleep(600);
+    const after=blocked?null:await state();
+    const changed=before&&after?['url','title','dialogs','menus','focused','textChars'].filter(k=>JSON.stringify(before[k])!==JSON.stringify(after[k])):null;
+    return {ok:true,clicked:true,changed,before,after,...(after?{}:{note:blocked?'page_not_responding: a native dialog may be open; use handle_dialog':'page state unreadable after click (navigating?)'})};
+  }catch(error){return fail(pressed?'real_click_outcome_unknown':'real_click_failed',error?.message||error);}
+  finally{
+    if(focusEmulated&&!visibilityHolds.has(tabId))await bounded(send('Emulation.setFocusEmulationEnabled',{enabled:false})).catch(()=>{});
     await sharedDebuggerDetach(target,attached);
     if(release)await release().catch(()=>{});
   }
@@ -979,7 +1059,14 @@ async function executeBackgroundCommand(command) {
     const target = Number.isInteger(requested) ? await chrome.tabs.get(requested) : (await chrome.tabs.query({ lastFocusedWindow: true })).find(tab => tab.active);
     if (!Number.isInteger(target?.id) || !/^https?:\/\//i.test(target.url || '')) throw new Error('Screenshot target must be an HTTP/HTTPS Cốc Cốc tab.');
     const inactiveError = 'cần tab hiện: screenshot chỉ chụp được tab đang hiện; dùng snapshot/inspect cho tab nền';
-    if (!target.active) throw new Error(inactiveError);
+    if (!target.active) {
+      if (target.discarded) throw new Error('tab_discarded: reload the tab, then retry.');
+      let dataUrl;
+      try { dataUrl = await captureBackgroundTab(target); }
+      catch (error) { throw new Error(inactiveError + ', hoặc save_image để lấy ảnh. (' + String(error?.message || error).slice(0, 200) + ')'); }
+      if ((await chrome.tabs.get(target.id)).url !== target.url) throw new Error('url_changed: the tab navigated during capture.');
+      return { dataUrl, tab: tabMeta(target), page: { title: target.title || '', url: target.url || '' } };
+    }
     const dataUrl = await chrome.tabs.captureVisibleTab(target.windowId, { format: 'jpeg', quality: 72 });
     const after = await chrome.tabs.get(target.id);
     if (!after.active || after.windowId !== target.windowId || after.url !== target.url) throw new Error(inactiveError);
@@ -1001,6 +1088,7 @@ async function executeBackgroundCommand(command) {
   if (action === 'upload_file') return executeFileUpload(command, tabId);
   if (action === 'save_image') return executeSaveImage(command, tabId);
   if (action === 'real_keys') return executeRealKeys(command, tabId);
+  if (action === 'real_click') return executeRealClick(command, tabId);
   if (action === 'handle_dialog') return executeHandleDialog(command, tabId);
   // Check current browser state immediately before any background mutation;
   // cached server state cannot authorize a moved or newly active host tab.
@@ -1016,7 +1104,8 @@ async function executeBackgroundCommand(command) {
     }
   }
   if ((payload.acceptDialog === true || payload.accept_dialog === true) && ['navigate_tab','reload_tab','close_tab'].includes(action)) {
-    return executeTabWithDialog(command, tabId, action);
+    const run = () => executeTabWithDialog(command, tabId, action);
+    return payload.active === true ? run() : keepingActiveTab(tabId, run);
   }
   if (action === 'activate_tab') {
     if (payload.agentWindow === true) {
@@ -1029,8 +1118,105 @@ async function executeBackgroundCommand(command) {
   if (action === 'reload_tab') { await chrome.tabs.reload(tabId); return { ok: true, tabId }; }
   if (action === 'back_tab') { await chrome.tabs.goBack(tabId); return { ok: true, tabId }; }
   if (action === 'forward_tab') { await chrome.tabs.goForward(tabId); return { ok: true, tabId }; }
-  if (action === 'close_tab') { await chrome.tabs.remove(tabId); return { ok: true, tabId, closed: true }; }
+  if (action === 'close_tab') return keepingActiveTab(tabId, () => closeTabGuarded(tabId));
   throw new Error(`Unsupported browser command action: ${action}`);
+}
+
+// Chrome brings a tab to the front when its "Leave site?" dialog opens, and picks
+// a neighbour once that tab closes. Give the user back the tab they were viewing.
+async function keepingActiveTab(tabId, run) {
+  const viewed = async windowId => (await chrome.tabs.query({ active: true, windowId }))[0];
+  let before = null, raised = false;
+  const restore = async () => {
+    try { if ((await viewed(before.windowId))?.id !== before.id) await chrome.tabs.update(before.id, { active: true }); }
+    catch { /* The viewed tab or window is gone. */ }
+  };
+  const onActivated = info => {
+    if (info?.tabId === tabId) raised = true;
+    else if (raised && info?.windowId === before.windowId && info.tabId !== before.id) restore();
+  };
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab.active) before = await viewed(tab.windowId);
+  } catch { /* Unknown tab: run() reports it. */ }
+  if (!before) return run();
+  chrome.tabs.onActivated.addListener(onActivated);
+  try { return await run(); }
+  finally {
+    chrome.tabs.onActivated.removeListener(onActivated);
+    if (raised) await restore();
+  }
+}
+
+// Text typed into the page but not sent or saved. Unknown (blocked page, slow tab) counts as none.
+async function tabHasUnsentText(tabId) {
+  const probe = async () => {
+    const frames = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => {
+      const typed = el => el.isContentEditable ? Boolean((el.innerText || '').trim()) : el.value !== el.defaultValue && Boolean(el.value);
+      return [...document.querySelectorAll('textarea,input:not([type]),input[type="text"],input[type="search"],[contenteditable]:not([contenteditable="false"])')].some(typed);
+    } });
+    return frames.some(frame => frame?.result === true);
+  };
+  try { return await Promise.race([probe(), sleep(1500).then(() => false)]); }
+  catch { return false; }
+}
+
+// A page with unsent text may raise "Leave site?", which would hang the tab.
+// Answer "stay" and report it; discarding needs an explicit accept_dialog.
+const CLOSE_WAIT_MS = 5000;
+async function closeTabGuarded(tabId) {
+  const remove = () => Promise.race([
+    chrome.tabs.remove(tabId).then(() => 'closed'),
+    sleep(CLOSE_WAIT_MS).then(() => 'stuck')
+  ]);
+  const done = { ok: true, tabId, closed: true, da_dong: true };
+  const stuck = () => new Error('close_not_confirmed: the tab is still open, probably waiting on a dialog. Retry with accept_dialog=true to discard unsent text.');
+  if (!await tabHasUnsentText(tabId)) {
+    if (await remove() === 'closed') return done;
+    throw stuck();
+  }
+  const target = { tabId };
+  const ownSession = await attachDialogDebugger(target);
+  let keepOpen;
+  const stayed = new Promise(resolve => { keepOpen = resolve; });
+  const listener = (source, method, params) => {
+    if (source?.tabId !== tabId || method !== 'Page.javascriptDialogOpening') return;
+    if (params?.type !== 'beforeunload') { keepOpen('other_dialog'); return; }
+    chrome.debugger.sendCommand(target, 'Page.handleJavaScriptDialog', { accept: false }).then(() => keepOpen('stayed'), () => keepOpen('stuck'));
+  };
+  try {
+    chrome.debugger.onEvent.addListener(listener);
+    await Promise.race([chrome.debugger.sendCommand(target, 'Page.enable'), sleep(1500)]);
+    const outcome = await Promise.race([remove(), stayed]);
+    if (outcome === 'closed') return done;
+    if (outcome === 'stayed') throw new Error('unsaved_changes: the page has unsent text; the tab was kept open and nothing was discarded. Pass accept_dialog=true to discard it and close.');
+    throw stuck();
+  } finally {
+    chrome.debugger.onEvent.removeListener(listener);
+    await sharedDebuggerDetach(target, ownSession);
+  }
+}
+
+// A hidden tab can be rendered for a capture without activating it or its window.
+async function captureBackgroundTab(tab) {
+  const target = { tabId: tab.id };
+  let release = null, attached = false, focusEmulated = false;
+  try {
+    release = await protectTab(tab);
+    attached = await sharedDebuggerAttach(target);
+    await chrome.debugger.sendCommand(target, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+    focusEmulated = true;
+    const shot = await Promise.race([
+      chrome.debugger.sendCommand(target, 'Page.captureScreenshot', { format: 'jpeg', quality: 72 }),
+      sleep(8000).then(() => { throw new Error('capture timed out'); })
+    ]);
+    if (!shot?.data) throw new Error('empty capture');
+    return 'data:image/jpeg;base64,' + shot.data;
+  } finally {
+    if (focusEmulated && !visibilityHolds.has(tab.id)) await Promise.race([chrome.debugger.sendCommand(target, 'Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {}), sleep(1000)]);
+    await sharedDebuggerDetach(target, attached);
+    if (release) await release().catch(() => {});
+  }
 }
 
 const POLL_ALARM = 'nhd-coc-coc-poll';
@@ -1119,7 +1305,7 @@ async function restoreDiscardable(tabId) {
 
 function commandError(error) {
   const message = String(error?.message || error);
-  return /^(tab_sleeping|bridge_missing|page_slow):/.test(message) ? message : 'page_slow: ' + message;
+  return /^(tab_sleeping|bridge_missing|page_slow|unsaved_changes|close_not_confirmed):/.test(message) ? message : 'page_slow: ' + message;
 }
 
 async function executeDomCommand(command) {

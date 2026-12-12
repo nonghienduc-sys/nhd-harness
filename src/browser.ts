@@ -1,4 +1,5 @@
 import { assertPaymentAction } from "./payment-policy.js";
+import { assertOpenControl, credentialGuardActive, isOpenAccess } from "./access-mode.js";
 import { ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -301,11 +302,14 @@ export class BrowserService {
 
   async fill(selectorId: string, text: string, taskRunId?: string, explicitEphemeralOwnerId?: string) {
     this.assertEnabled();
-    if (text.length > 500) throw new Error("Browser fill text is limited to 500 characters.");
+    const open = isOpenAccess(this.config);
+    const fillLimit = open ? 20_000 : 500;
+    if (text.length > fillLimit) throw new Error(`Browser fill text is limited to ${fillLimit} characters.`);
     const cached = await this.resolveSelector(selectorId);
     const description = `${cached.meta.type} ${cached.meta.name} ${cached.meta.text}`;
     assertPaymentAction(description);
-    if (cached.meta.type === "password" || cached.meta.type === "file" || blockedFieldPattern.test(description)) throw new Error("Sensitive browser field is blocked.");
+    if (open && cached.meta.type !== "file") assertOpenControl(description, cached.meta.type === "password", credentialGuardActive(this.config));
+    else if (cached.meta.type === "password" || cached.meta.type === "file" || blockedFieldPattern.test(description)) throw new Error("Sensitive browser field is blocked.");
     if (!(["input", "textarea", "select"].includes(cached.meta.tag) || cached.meta.role === "textbox")) throw new Error("Browser fill is limited to editable text controls.");
     const targetGuard = this.guardTargetMutation(cached.targetId, taskRunId, "browser_fill", explicitEphemeralOwnerId);
     try {
@@ -510,6 +514,11 @@ export class BrowserService {
   private assertSafeAction(meta: Omit<BrowserControl, "selectorId">) {
     const description = `${meta.role} ${meta.name} ${meta.text} ${meta.href}`;
     assertPaymentAction(description);
+    if (isOpenAccess(this.config)) {
+      assertOpenControl(description, meta.type === "password", credentialGuardActive(this.config));
+      if (meta.type === "file") throw new Error("Browser file picker controls are blocked.");
+      return;
+    }
     if (blockedActionPattern.test(description)) throw new Error("Browser control is blocked by workstation safety policy.");
     if (meta.type === "file") throw new Error("Browser file picker controls are blocked.");
     if (meta.formAssociated && (meta.type === "submit" || meta.type === "image")) throw new Error("Browser form submission controls are blocked.");

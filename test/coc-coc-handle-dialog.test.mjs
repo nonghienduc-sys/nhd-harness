@@ -48,7 +48,7 @@ function fixture({ existing=false, existingType, opening=false, openingType='bef
       },
     },
   };
-  const sleep=async ms=>{calls.push(['sleep',ms]);if(late){dialog=true;emit(41,openingType);}await Promise.resolve();};
+  const sleep=async ms=>{if(ms>=1500)return new Promise(r=>setTimeout(r,ms).unref());calls.push(['sleep',ms]);if(late){dialog=true;emit(41,openingType);}await Promise.resolve();};
   const run=vm.runInContext(src+'\nexecuteBackgroundCommand',vm.createContext({chrome,tabMeta:t=>({tabId:t.id,active:t.active}),sleep,setTimeout:(fn,ms)=>setTimeout(fn,stallUnclassified?10:ms),clearTimeout}));
   return {calls,listeners,run:(action,payload={})=>run({type:'browser_command',payload:{action,tabId:41,...payload}})};
 }

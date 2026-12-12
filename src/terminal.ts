@@ -1,3 +1,4 @@
+import { isOpenAccess } from "./access-mode.js";
 import { spawn } from "node:child_process";
 import { isAbsolute as isAbsolutePath, resolve as resolvePath } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -321,6 +322,7 @@ export class TerminalService {
   }
 
   private assertPowerShellPolicy(inspection: string) {
+    if (isOpenAccess(this.config)) return;
     if (/(?:^|[^A-Za-z0-9_-])(?:Invoke-Expression|IEX)(?:\s|$|\()/im.test(inspection)) {
       throw new Error("POWERSHELL_POLICY_BLOCKED: Invoke-Expression/IEX is not allowed. Use a direct command or a standalone UTF-8 .ps1 file; the terminal runner will execute standalone scripts via -EncodedCommand.");
     }

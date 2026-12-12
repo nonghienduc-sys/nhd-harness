@@ -151,10 +151,12 @@ test('debugger upload detaches after verification and failure, never detaches a 
 test('MAIN-world DataTransfer captures picker from button or role=menuitem (Tải ảnh lên / Upload photo), rejects ambiguous/disabled/hidden, verifies cover preview and restores hooks', async (t) => {
   const bg=readFileSync(new URL('../browser-extension/chat-health/background.js',import.meta.url),'utf8');
   const source=bg.slice(bg.indexOf('async function uploadPageOperation('),bg.indexOf('async function uploadWithDebugger('));
-  for (const mode of ['input','drop','missing','no-preview','detached-click','detached-picker','ambiguous','timeout','throw','unloaded','hidden','existing','menu-vi','menu-en','menu-cover-vi','menu-cover-en','menu-hidden-duplicate','menu-ambiguous','menu-disabled','menu-native-disabled','menu-hidden','changed-src','profile-save-vi','profile-save-en','profile-save-existing','profile-save-ambiguous','business-save']) await t.test(mode, async () => {
+  for (const mode of ['input','drop','missing','no-preview','detached-click','detached-picker','ambiguous','timeout','throw','unloaded','hidden','existing','generic-selector','generic-accept','specific-selector','specific-scoped','menu-vi','menu-en','menu-cover-vi','menu-cover-en','menu-hidden-duplicate','menu-ambiguous','menu-disabled','menu-native-disabled','menu-hidden','changed-src','profile-save-vi','profile-save-en','profile-save-existing','profile-save-ambiguous','business-save']) await t.test(mode, async () => {
     const events=[], images=[], listeners=new Map(), saves=[];
     const menuSuccess=['menu-vi','menu-en','menu-cover-vi','menu-cover-en','menu-hidden-duplicate'];
     const menuFailure=['menu-ambiguous','menu-disabled','menu-native-disabled','menu-hidden'];
+    const selectors={'drop':'#drop','generic-selector':'input[type="file"]','generic-accept':'input[type=file][accept*="image"]','specific-selector':'#image','specific-scoped':'form input[type=file]'};
+    const generic=mode.startsWith('generic-'), specific=mode.startsWith('specific-');
     const geometry={getClientRects:()=>[{}],getBoundingClientRect:()=>({width:100,height:50}),matches:()=>false};
     let nativeCalls=0, pickerActions=0, tick=0;
     class Event { constructor(type,props={}){this.type=type;Object.assign(this,props);} preventDefault(){this.defaultPrevented=true;} }
@@ -192,7 +194,7 @@ test('MAIN-world DataTransfer captures picker from button or role=menuitem (Tả
       getClientRects:()=>mode==='menu-hidden'?[]:[{}],dispatchEvent(e){
       pickerActions++;assert.equal(e.type,'click');assert.equal(e.bubbles,true);assert.equal(e.cancelable,true);
       if(mode==='throw')throw Error('page handler failed');
-      if(mode==='detached-click'||menuSuccess.includes(mode))detached.click();
+      if(mode==='detached-click'||generic||menuSuccess.includes(mode))detached.click();
       if(mode==='detached-picker')detached.showPicker();
     }};
     const document={
@@ -203,7 +205,7 @@ test('MAIN-world DataTransfer captures picker from button or role=menuitem (Tả
         if(selector==='button,[role=button],[role=menuitem]'){
           if(['ambiguous','menu-ambiguous'].includes(mode))return [button,{...button}];
           if(mode==='menu-hidden-duplicate')return [button,{...button,getClientRects:()=>[]}];
-          return ['detached-click','detached-picker','timeout','throw',...menuSuccess,...menuFailure].includes(mode)?[button]:[];
+          return generic||specific||['detached-click','detached-picker','timeout','throw',...menuSuccess,...menuFailure].includes(mode)?[button]:[];
         }
         if(selector==='#drop')return mode==='drop'?[drop]:[];
         return [];
@@ -214,13 +216,13 @@ test('MAIN-world DataTransfer captures picker from button or role=menuitem (Tả
     const hostname=mode.startsWith('profile-')||mode==='changed-src'?'www.facebook.com':mode==='business-save'?'business.facebook.com':'example.test';
     const location={href:'https://'+hostname+'/composer',hostname};
     const upload=vm.runInNewContext(source+'\nuploadPageOperation',{document,location,window:{getComputedStyle:()=>({display:'block',visibility:'visible',opacity:'1'})},HTMLInputElement,Event,MouseEvent:Event,DragEvent:Event,File,DataTransfer,atob,Date:{now:()=>tick+=1000},setTimeout:fn=>fn()});
-    const r=await upload('datatransfer',{expectedUrl:location.href,selector:mode==='drop'?'#drop':'auto',base64:'AQID',fileName:'sample.PNG',size:3,waitPreviewMs:0});
-    if(['input','detached-click','detached-picker','changed-src',...menuSuccess].includes(mode)){assert.equal(r.verified,true,mode);assert.equal(r.previewCount,1,mode);assert.deepEqual(events,['input','change']);}
+    const r=await upload('datatransfer',{expectedUrl:location.href,selector:selectors[mode]||'auto',base64:'AQID',fileName:'sample.PNG',size:3,waitPreviewMs:0});
+    if(generic||['input','detached-click','detached-picker','changed-src',...menuSuccess].includes(mode)){assert.equal(r.verified,true,mode);assert.equal(r.previewCount,1,mode);assert.deepEqual(events,['input','change']);}
     if(['profile-save-vi','profile-save-en'].includes(mode)){assert.equal(r.verified,true,mode);assert.equal(r.previewCount,0);assert.deepEqual(events,['input','change']);}
     if(mode==='drop'){assert.equal(r.verified,true);assert.deepEqual(events,['dragenter','dragover','drop']);}
-    if(['missing','ambiguous','timeout','throw',...menuFailure].includes(mode)){assert.equal(r.error,'file_input_not_found',mode);assert.equal(events.length,0,mode);}
+    if(specific||['missing','ambiguous','timeout','throw',...menuFailure].includes(mode)){assert.equal(r.error,'file_input_not_found',mode);assert.equal(events.length,0,mode);}
     if(['no-preview','unloaded','hidden','existing','profile-save-existing','profile-save-ambiguous','business-save'].includes(mode)){assert.equal(r.error,'preview_not_seen',mode);assert.equal(r.previewCount,0);assert.deepEqual(events,['input','change']);}
-    assert.equal(pickerActions,['detached-click','detached-picker','timeout','throw',...menuSuccess].includes(mode)?1:0,mode);
+    assert.equal(pickerActions,generic||['detached-click','detached-picker','timeout','throw',...menuSuccess].includes(mode)?1:0,mode);
     assert.equal(nativeCalls,0);assert.equal(HTMLInputElement.prototype.click,originalClick);assert.equal(HTMLInputElement.prototype.showPicker,originalPicker);
     assert.equal(Object.hasOwn(HTMLInputElement.prototype,'click'),false);
     assert.equal(listeners.size,0);
@@ -230,7 +232,7 @@ test('MAIN-world DataTransfer captures picker from button or role=menuitem (Tả
 test('extension has debugger permission, detached picker capture with finally restore, MAIN-world upload and no direct clicks', () => {
   const extension=new URL('../browser-extension/chat-health/',import.meta.url);
   const manifest=JSON.parse(readFileSync(new URL('manifest.json',extension),'utf8'));
-  assert.equal(manifest.version,'0.5.21'); assert.ok(manifest.permissions.includes('debugger'));
+  assert.equal(manifest.version,'0.5.23'); assert.ok(manifest.permissions.includes('debugger'));
   const bg=readFileSync(new URL('background.js',extension),'utf8');
   const upload=bg.slice(bg.indexOf('async function uploadPageOperation('),bg.indexOf('async function executeBackgroundCommand('));
   assert.match(upload,/chrome\.debugger\.attach/); assert.match(upload,/DOM\.setFileInputFiles/);
