@@ -6,6 +6,8 @@
 
 - Real input waits its turn, per browser: real keys, real clicks, native text, file upload, and opening or activating an agent-window tab. Another thread can no longer switch the agent window's active tab in the middle of typing. A caller that waits more than 45 seconds gets `ban_phim_that_dang_ban`, which says who is typing; nothing was typed. A `debugger_busy` failure before anything reached the page is retried once after 1.5 seconds.
 
+- When code_run runs out of time, the error and the Code mode panel say where it was stuck: which tool was still running and for how long, a pending `wait()`, or script code looping after the last tool. A `wait()` longer than the time left fails at once instead of running into the time limit.
+
 ## 0.25.3
 
 - The Xuất video page labels each job as a workshop film or another video. Jobs without a saved `loai` are classified by folder name.

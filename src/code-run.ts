@@ -208,6 +208,22 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
     let delivered = false;
     const queue: Array<() => void> = [];
     const waits = new Set<NodeJS.Timeout>();
+    /** 0.25.4: để báo đang kẹt ở đâu khi quá giờ. */
+    const waitInfo = new Map<NodeJS.Timeout, { ms: number; at: number }>();
+    const callStarts = new Map<number, number>();
+    let lastCallEnd: { name: string; at: number } | null = null;
+    const sec = (ms: number) => (ms / 1000).toFixed(1).replace(".", ",") + " s";
+    const whereStuck = () => {
+      const now = Date.now(), parts: string[] = [];
+      for (const [index, at] of callStarts) parts.push(`tool ${calls[index]?.name ?? "?"} đang chạy ${sec(now - at)} chưa xong`);
+      const queued = calls.filter(c => c.status === "not_started").length;
+      if (queued) parts.push(`${queued} lệnh tool còn xếp hàng`);
+      for (const w of waitInfo.values()) parts.push(`script đang chờ wait(${w.ms}) từ giây ${sec(w.at - started)}`);
+      if (!parts.length) parts.push(lastCallEnd
+        ? `không có tool hay wait nào đang chạy: mã tự tính/lặp sau khi tool ${lastCallEnd.name} xong ở giây ${sec(lastCallEnd.at - started)}`
+        : "chưa gọi tool nào: mã tự tính/lặp từ đầu");
+      return parts.join("; ");
+    };
     /** Tab do withTab mở, còn phải đóng: tabId → browserId. */
     const ownTabs = new Map<number, string | undefined>();
     const closeOwnTabs = () => Promise.all([...ownTabs].map(async ([tabId, browser]) => {
@@ -234,7 +250,11 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
       emit({ type: "finish", returnedChars: JSON.stringify(result).length, ...r, value, timeout, elapsedMs: result.elapsedMs });
       resolveRun(result);
     };
-    const expire = () => finish({ ok: false, error: `Quá thời gian ${timeoutMs} ms, đã dừng tiến trình mã.` }, undefined, true);
+    const expire = () => {
+      const where = whereStuck();
+      emit({ type: "log", text: "Kẹt ở: " + where });
+      return finish({ ok: false, error: `Quá thời gian ${timeoutMs} ms, đã dừng tiến trình mã. Kẹt ở: ${where}.` }, undefined, true);
+    };
     let wall = setTimeout(expire, timeoutMs);
     const widenForSavedScript = () => {
       if (options.maxCalls === undefined) maxCalls = CODE_RUN_LIMITS.maxCalls.max;
@@ -258,7 +278,9 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
       const { name } = call;
       const t0 = Date.now();
       const record = (resultChars: number | undefined, ok: boolean, error?: string) => {
+        callStarts.delete(index);
         if (settled) return;
+        lastCallEnd = { name, at: Date.now() };
         call.status = ok ? "ok" : "err";
         call.ok = ok;
         call.ms = Date.now() - t0;
@@ -271,6 +293,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
         if (stopped()) return;
         if (denied) return record(reply(id, { ok: false, error: denied }), false, denied);
         call.status = "unfinished";
+        callStarts.set(index, Date.now());
         emit({ type: "call_start", index });
         const out = toolOutputValue(await deps.callTool(name, args));
         if (own && name === "coc_coc_tab" && args.action === "open" && out.ok) {
@@ -317,9 +340,18 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
         schedule(() => runCall(m.id, index, call, args, m.own === true));
       } else if (m.type === "wait") {
         // Không chiếm chỗ lệnh song song và không tính vào max_calls; trần thời gian chung vẫn áp dụng.
-        const timer = setTimeout(() => { waits.delete(timer); reply(m.id, { ok: true, value: null }); },
-          Math.min(MAX_WAIT_MS, Math.max(0, Number(m.ms) || 0)));
+        const ms = Math.min(MAX_WAIT_MS, Math.max(0, Number(m.ms) || 0));
+        const left = timeoutMs - (Date.now() - started);
+        // Chờ quá phần thời gian còn lại thì chắc chắn quá giờ: báo ngay thay vì treo đến hết giờ.
+        if (ms > left - 1_000) {
+          const error = `wait(${ms}) dài hơn thời gian còn lại của code_run (${Math.max(0, left)} ms, trần ${timeoutMs} ms; client MCP thường cắt ở 60 s). Không chờ. Hãy chờ ngắn hơn hoặc để lượt code_run sau đọc kết quả.`;
+          emit({ type: "log", text: error });
+          reply(m.id, { ok: false, error });
+          return;
+        }
+        const timer = setTimeout(() => { waits.delete(timer); waitInfo.delete(timer); reply(m.id, { ok: true, value: null }); }, ms);
         waits.add(timer);
+        waitInfo.set(timer, { ms, at: Date.now() });
       } else if (m.type === "help") {
         const names = Array.isArray(m.names) ? m.names.filter((n: unknown) => typeof n === "string") : [];
         (deps.describe ? deps.describe(names) : Promise.reject(new Error("help() không có ở lượt chạy này.")))

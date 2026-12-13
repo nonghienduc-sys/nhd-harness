@@ -36,7 +36,7 @@ test("wait uses the parent clock, costs no call and still obeys the time limit",
   assert.equal(ok.callCount, 0);
   const late = await run("await wait(50000)", deps, { timeoutMs: 1000 });
   assert.equal(late.ok, false);
-  assert.match(late.error, /Quá thời gian/);
+  assert.match(late.error, /wait\(50000\) dài hơn thời gian còn lại/);
   assert.equal((await run("return [typeof setTimeout, typeof ask, typeof process, typeof require]", deps)).value.join(), "undefined,undefined,undefined,undefined");
 });
 
