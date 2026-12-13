@@ -19,6 +19,9 @@
     parent.appendChild(el);
     return el;
   }
+  // Nhãn nằm trong phần tử tên phim, sau chữ, để tên phim vẫn là nội dung chính.
+  const kind = (name, v) => v.loai && add(name, "span", v.loai === "khac" ? "Video khác" : "Phim xưởng",
+    "badge ms-2 " + (v.loai === "khac" ? "bg-azure-lt" : "bg-green-lt"));
   function render(data) {
     list.replaceChildren();
     if (data.stalled) add(list, "p", "Đã hơn 20 phút chưa có tiến độ mới. Hãy kiểm tra máy xuất video.", "text-warning");
@@ -30,7 +33,7 @@
       if (v.trang_thai === "cho") { waiting.push(v); continue; }
       if (!["dang_xuat", "dang_ghep"].includes(v.trang_thai)) { history.push(v); continue; }
       const card = add(list, "article", "", "card");
-      add(card, "h3", v.phim, "mt-0");
+      kind(add(card, "h3", v.phim, "mt-0"), v);
       if (v.trang_thai === "dang_ghep") add(card, "div", "Đang ghép tiếng và kiểm video");
       else if (!v.ms_khung || v.khung < 60) add(card, "div", "Đang chuẩn bị, chưa có tiến độ");
       else {
@@ -51,7 +54,7 @@
     if (!waiting.length) add(list, "p", "Không có video đang chờ.");
     for (const v of waiting) {
       const card = add(list, "article", "", "card");
-      add(card, "strong", v.phim);
+      kind(add(card, "strong", v.phim), v);
       add(card, "div", number(v.so_khung) + " khung · " + sample(v) +
         (v.eta ? " · ước tính xong " + clock(v.eta) : " · chưa ước tính được giờ xong"));
     }
@@ -59,7 +62,7 @@
     const finished = v => Date.parse(v.xong_luc || v.updatedAt);
     for (const v of history.sort((a,b) => finished(b) - finished(a)).slice(0, 20)) {
       const card = add(list, "article", "", "card");
-      add(card, "strong", v.phim + " · " + ({ xong: "Đã xong", loi: "Có lỗi", huy: "Đã hủy" })[v.trang_thai]);
+      kind(add(card, "strong", v.phim + " · " + ({ xong: "Đã xong", loi: "Có lỗi", huy: "Đã hủy" })[v.trang_thai]), v);
       add(card, "div", new Date(finished(v)).toLocaleString("vi-VN") +
         (v.tep ? " · " + v.tep : "") + (!v.dung_luong_mb ? "" : " · " + number(v.dung_luong_mb) + " MB"));
       if (v.kiem) add(card, "div", v.kiem);

@@ -43,6 +43,11 @@ async function sample(root: string, film: string, started: string | null, active
 function clean(value: unknown) {
   return typeof value === "string" ? redact(value).replace(/(?:[a-z]:[\\/]|\\\\|\/)(?:[^\r\n<>:"|?*]+[\\/])/gi, "…/").slice(0, 300) : "";
 }
+// Same fallback as hang_doi_xuat.py for jobs queued before the kind was saved.
+function kind(value: unknown, film: string) {
+  if (value === "xuong" || value === "khac") return value;
+  return /ngu_phap|tu_vung|fframes|remotion|toeic/i.test(film) ? "khac" : "xuong";
+}
 function time(value: unknown) {
   return typeof value === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+$/.test(value) && Number.isFinite(Date.parse(value)) ? value : null;
 }
@@ -62,7 +67,7 @@ async function video(root: string, queue: string, name: string, now: number) {
   const rendering = status === "dang_xuat";
   const started = time(data.bat_dau);
   return {
-    phim: film, trang_thai: String(status), khung: Number(frame), so_khung: Number(total),
+    phim: film, loai: kind(data.loai, film), trang_thai: String(status), khung: Number(frame), so_khung: Number(total),
     percent: Math.round(100 * frame / total), ms_khung: Number(ms),
     ...await sample(root, film, started, rendering || status === "dang_ghep"),
     them_luc: time(data.them_luc), bat_dau: started, xong_luc: time(data.xong_luc),

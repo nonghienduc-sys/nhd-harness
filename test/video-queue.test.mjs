@@ -80,6 +80,16 @@ test("BOM, samples, progress, cumulative estimates, redaction, unchanged inputs"
   assert.deepEqual(["run","z","a"].map(n => Date.parse(get(n).eta) - t), [54000,162000,270000]);
 });
 
+test("video kind comes from the job, otherwise from the folder name", async () => {
+  const { root, put } = await fixture();
+  await put("ngu_phap_01", "cho");
+  await put("phong_ngu_3d", "cho");
+  await put("TOEIC_thu", "cho", { loai: "xuong" });
+  await put("ban_le", "cho", { loai: "<b>" });
+  const kinds = Object.fromEntries((await readVideoQueue(root)).videos.map(v => [v.phim, v.loai]));
+  assert.deepEqual(kinds, { ngu_phap_01: "khac", phong_ngu_3d: "xuong", TOEIC_thu: "xuong", ban_le: "xuong" });
+});
+
 test("directory links cannot supply samples", async () => {
   const { root, put } = await fixture();
   const outside = await fixture();
@@ -113,7 +123,7 @@ test("panel uses plain text, pauses when hidden and retains progress on failure"
     fetch: async () => {
       if (++calls > 1) throw Error();
       return { ok: true, json: async () => ({ configured: true, videos: [
-        { phim: unsafe, trang_thai: "dang_xuat", khung: 1234, so_khung: 3911, ms_khung: 1342, percent: 32, eta: later.toISOString() },
+        { phim: unsafe, loai: "khac", trang_thai: "dang_xuat", khung: 1234, so_khung: 3911, ms_khung: 1342, percent: 32, eta: later.toISOString() },
         { phim: "failed", trang_thai: "loi", loi: unsafe, updatedAt: new Date().toISOString() }
       ] }) };
     }
@@ -123,6 +133,7 @@ test("panel uses plain text, pauses when hidden and retains progress on failure"
   assert.equal(calls, 1);
   const card = nodes.videoList.children[0];
   assert.equal(card.children[0].textContent, unsafe);
+  assert.equal(card.children[0].children[0].textContent, "Video khác");
   assert.equal(card.children[1].value, 1234);
   assert.match(card.children[2].textContent, /1\.234\/3\.911 khung · 32%/);
   assert.equal(card.children[3].textContent, "1,3 giây/khung");

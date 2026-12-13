@@ -1,3 +1,7 @@
+## 0.25.3
+
+- The Xuất video page labels each job as a workshop film or another video. Jobs without a saved `loai` are classified by folder name.
+
 ## 0.25.2
 
 - `coc_coc_action` scroll moves the open dialog or the main scrolling area when the page itself does not scroll. With `selector_id` and a delta it moves the list, chat or panel that holds the item. It returns `moved`, `area` and `atEnd`. Page Up/Down, Home and End use the same logic, and inspect no longer lists scrollbars.
