@@ -1,3 +1,6 @@
+import { readVideoQueue } from "./video-queue.js";
+import { codeRunMonitor } from "./code-run-monitor.js";
+import { tokenUsage, usageHandler } from "./token-usage.js";
 import express, { Request, Response, NextFunction } from "express";
 import { writeFileSync } from "node:fs";
 import { defaultConfiguredRoots } from "./config.js";
@@ -59,6 +62,7 @@ import { brainModeFile, isBrainOnlyTransport, readBrainMode, writeBrainMode } fr
 const config = loadConfig();
 configureMcpClientIdentityStore(resolve(config.dataDir, "telemetry", "mcp-client-identity.json"));
 const store = new Store();
+setImmediate(() => codeRunMonitor.restore(store.recentCodeRuns()));
 const files = new FileService(config, store);
 const taskRuns = new TaskRunManager(store, { roots: config.roots });
 taskRuns.openAccess = () => isOpenAccess(config);
@@ -531,6 +535,70 @@ app.get("/api/chat-health", (_request, response) => response.json(chatHealth.sta
 app.get("/api/chat-health/tabs", (request, response) => {
   try { response.json(chatHealth.listTabs(String(request.query.includeArchived ?? "") === "1")); }
   catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : String(error) }); }
+});
+app.get("/api/video-queue", async (_request, response) => {
+  response.set("Cache-Control", "no-store");
+  try { response.json(await readVideoQueue(config.videoQueueDir)); }
+  catch { response.status(503).json({ error: "Không đọc được hàng đợi video" }); }
+});
+app.get("/api/code-run/tokens", (request, response) => {
+  response.set("Cache-Control", "no-store");
+  const hours = request.query.hours ?? "24";
+  if (hours !== "24" && hours !== "168") return response.status(400).json({ error: "hours phải là 24 hoặc 168" });
+  response.json(tokenUsage(hours === "24" ? 24 : 168));
+});
+
+app.get("/api/code-run/tokens/claude", usageHandler("claude"));
+app.get("/api/code-run/tokens/codex", usageHandler("codex"));
+
+app.get("/api/code-run/runs", (_request, response) => {
+  response.set("Cache-Control", "no-store").json({ runs: codeRunMonitor.list() });
+});
+app.get("/api/code-run/runs/:id", (request, response) => {
+  const run = codeRunMonitor.get(request.params.id);
+  response.set("Cache-Control", "no-store");
+  if (!run) response.status(404).json({ error: "Không tìm thấy lần chạy." });
+  else response.json({ run });
+});
+app.get("/api/code-run/stream", (_request, response) => {
+  response.status(200);
+  response.setHeader("Content-Type", "text/event-stream");
+  response.setHeader("Cache-Control", "no-cache, no-transform");
+  response.setHeader("Connection", "keep-alive");
+  response.setHeader("X-Accel-Buffering", "no");
+  response.flushHeaders?.();
+  const send = (event: string, data: unknown) => {
+    try { response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); }
+    catch { response.destroy(); }
+  };
+  const initial = codeRunMonitor.list();
+  const pending = new Map<string, { timer: NodeJS.Timeout; latest: typeof initial[number] }>();
+  const unsubscribe = codeRunMonitor.subscribe(run => {
+    const queued = pending.get(run.id);
+    if (run.status !== "running") {
+      clearTimeout(queued?.timer);
+      pending.delete(run.id);
+      send("run", { run });
+    } else if (queued) {
+      queued.latest = run;
+    } else {
+      const timer = setTimeout(() => {
+        const latest = pending.get(run.id)?.latest;
+        pending.delete(run.id);
+        if (latest) send("run", { run: latest });
+      }, 100);
+      pending.set(run.id, { timer, latest: run });
+    }
+  });
+  const keepAlive = setInterval(() => {
+    try { response.write(": keepalive\n\n"); } catch { response.destroy(); }
+  }, 15000);
+  response.on("close", () => {
+    unsubscribe();
+    clearInterval(keepAlive);
+    for (const { timer } of pending.values()) clearTimeout(timer);
+  });
+  send("ready", { runs: initial });
 });
 app.get("/api/chat-health/stream", (request, response) => {
   response.status(200);

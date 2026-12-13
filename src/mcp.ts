@@ -51,7 +51,7 @@ import { ProjectRagService } from "./project-rag.js";
 import { registerProjectRagTools } from "./mcp-registries/project-rag-tools.js";
 import { registerContextTools } from "./mcp-registries/context-tools.js";
 import { registerOfficeTools } from "./mcp-registries/office-tools.js";
-import { registerBrowserTools } from "./mcp-registries/browser-tools.js";
+import { browserConditionArgs, registerBrowserTools } from "./mcp-registries/browser-tools.js";
 import { registerMediaTools } from "./mcp-registries/media-tools.js";
 import { UnifiedExecutionPlanner } from "./execution-planner.js";
 import { SelfEvolutionEngine } from "./self-evolution.js";
@@ -256,6 +256,7 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
   // v0.24.44: code_run gọi tool khác qua đường gọi bình thường (gắn muộn, sau khi có originalCall).
   let codeRunInnerCall: ((name: string, args: Record<string, unknown>, extra: any) => Promise<any>) | null = null;
   if (process.env.NHD_CODE_RUN !== "0") registerCodeRunTool(registryContext, {
+    clientName: () => currentClientName(),
     listTools: async () => getFullTools ? getFullTools() : [],
     innerCall: (name, args, extra) => { if (!codeRunInnerCall) throw new Error("code_run chưa sẵn sàng"); return codeRunInnerCall(name, args, extra); },
     audit: (detail) => store.audit?.("code_run", detail.ok ? "ok" : "error", detail),
@@ -270,7 +271,7 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
   if (facadesOn) {
     const hidden = new Set<string>();
     for (const spec of TOOL_FACADES) {
-      const facade = buildFacade(spec, capturedTools);
+      const facade = buildFacade(spec, capturedTools, config);
       if (!facade) {
         // Too few members present: restore a captured owned name as a plain tool.
         const own = capturedTools.get(spec.name);
@@ -308,12 +309,19 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
     });
   }
   if (typeof originalCall === "function") {
-    codeRunInnerCall = (name, args, extra) => originalCall({ method: "tools/call", params: { name, arguments: args } }, markCodeRunInnerExtra(extra));
+    const dispatch = async (request: any, extra: any) => {
+      const { name, arguments: raw } = request.params;
+      let args;
+      try { args = browserConditionArgs(name, raw); }
+      catch (error) { return failure(error); }
+      return originalCall(args === raw ? request : { ...request, params: { ...request.params, arguments: args } }, extra);
+    };
+    codeRunInnerCall = (name, args, extra) => dispatch({ method: "tools/call", params: { name, arguments: args } }, markCodeRunInnerExtra(extra));
     protocol.setRequestHandler(CallToolRequestSchema, async (request: any, extra: any) => {
       const name = String(request?.params?.name ?? "");
       try { assertPaymentTool(name, request?.params?.arguments); } catch (error) { return failure(error); }
       let output: any;
-      try { output = await originalCall(request, extra); }
+      try { output = await dispatch(request, extra); }
       catch (error) {
         const issues = validationIssuesFromOutput({ isError: true, content: [{ type: "text", text: String(error) }] });
         if (issues) store.audit?.("tool_invalid_params", "error", { tool: name, issues });

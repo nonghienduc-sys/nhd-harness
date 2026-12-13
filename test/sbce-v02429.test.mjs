@@ -1,6 +1,6 @@
 // 0.24.29: SBCE board on the main dashboard — job list, cost, writer/judge models, checks, draft preview, owner review.
 import test from 'node:test';import assert from 'node:assert/strict';
-import{fork}from'node:child_process';import{mkdtempSync,rmSync,mkdirSync,writeFileSync,readFileSync}from'node:fs';
+import{fork}from'node:child_process';import{mkdtempSync,rmSync,mkdirSync,writeFileSync,readFileSync,existsSync}from'node:fs';
 import{join}from'node:path';import{tmpdir}from'node:os';import{randomBytes}from'node:crypto';
 import{SbceStore}from'../dist/sbce-store.js';import{validateWorkOrder}from'../dist/sbce-core.js';
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -64,9 +64,11 @@ test('server: board routes are local-only, origin-checked, and review needs owne
  const block=src.slice(at,at+900);
  assert.match(block,/sbceLocalGuard/);assert.match(block,/confirmed!==true/);assert.match(block,/store\.audit\("sbce","dashboard_review"/);
 });
-test('dashboard: SBCE nav + section, drafts rendered as text, review asks for confirmation',()=>{
- const html=readFileSync('dashboard/index.html','utf8'),nav=readFileSync('dashboard/redesign.js','utf8'),js=readFileSync('dashboard/sbce-panel.js','utf8');
- assert.match(nav,/data-tab="sbce"/);assert.match(html,/<section id="sbce" class="tab">/);assert.match(html,/sbce-panel\.js/);
- assert.match(js,/\$\('sbceDraft'\)\.textContent/);assert.equal(/sbceDraft'\)\.innerHTML/.test(js),false);
- assert.match(js,/window\.confirm/);assert.match(js,/confirmed: true/);
+test('dashboard: SBCE board and checklist are removed, Code and automation remain',()=>{
+ const html=readFileSync('dashboard/index.html','utf8');
+ for(const marker of ['data-tab="sbce"','data-tab="checklist"','id="sbce"','id="checklist"','sbce-panel.js','checklist-panel.js']){
+  assert.equal(html.includes(marker),false,marker);
+ }
+ for(const tab of ['data-tab="code-run"','data-tab="automation"'])assert.ok(html.includes(tab),tab);
+ for(const file of ['sbce-panel.js','checklist-panel.js','sbce.html'])assert.equal(existsSync(join('dashboard',file)),false,file);
 });

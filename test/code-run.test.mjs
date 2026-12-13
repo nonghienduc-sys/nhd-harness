@@ -96,6 +96,24 @@ test("code_run: trần thời gian dừng vòng lặp vô hạn (cả đồng b�
   assert.ok(Date.now() - t0 < 15000);
 });
 
+for (const early of [false, true]) {
+  test("code_run stops queued calls on " + (early ? "early return" : "timeout"), async () => {
+    const { promise, resolve } = Promise.withResolvers();
+    const deps = fakeDeps({ ro_hold: () => promise });
+    const r = await runCodeScript({ timeoutMs: early ? 10000 : 1500, code: `
+      await tools.ro_first({});
+      const pending = Array.from({ length: 7 }, (_, i) => tools.ro_hold({ i }));
+      ${early ? "return 1;" : "await Promise.all(pending);"}
+    ` }, deps);
+    resolve(ok({}));
+    await sleep(50);
+    assert.equal(r.ok, early, r.error);
+    if (!early) assert.match(r.error, /Quá thời gian/);
+    assert.equal(deps.seen.length, 5);
+    assert.deepEqual(r.calls.map(c => c.status), ["ok", ...Array(4).fill("unfinished"), ...Array(3).fill("not_started")]);
+  });
+}
+
 test("code_run: trần số lệnh, trần độ dài kết quả", async () => {
   const r = await runCodeScript({ code: `let n = 0; for (let i = 0; i < 5; i++) { try { await tools.ro_a({ i }); n++; } catch {} } return n;`, maxCalls: 3 }, fakeDeps());
   assert.equal(r.ok, true, r.error);
@@ -110,6 +128,9 @@ test("code_run: chính sách annotations", () => {
   assert.ok(codeRunToolAllowed("browser_read", { readOnlyHint: true, openWorldHint: true }));
   assert.ok(codeRunToolAllowed("fs_apply_write", { readOnlyHint: false, destructiveHint: true }));
   assert.ok(codeRunToolAllowed("x", undefined));
+  assert.ok(codeRunToolAllowed("x", undefined, true));
+  assert.ok(codeRunToolAllowed("", {}, true));
+  assert.equal(codeRunToolAllowed("fs_apply_write", {}, true), null);
   assert.ok(codeRunToolAllowed("code_run", { readOnlyHint: true }));
   assert.ok(codeRunToolAllowed("fs_preview_write", { readOnlyHint: true, destructiveHint: false, openWorldHint: false }));
   assert.deepEqual(toolOutputValue({ content: [{ type: "text", text: "{\"a\":1}" }] }), { ok: true, value: { a: 1 } });
@@ -161,7 +182,7 @@ test("code_run tích hợp: gọi tool chỉ đọc thật qua governor, từ ch
     const listed = await rpc(s, "tools/list");
     const tool = listed.tools.find((t) => t.name === "code_run");
     assert.ok(tool, "code_run có trong tools/list");
-    assert.equal(tool.annotations?.readOnlyHint, true);
+    assert.deepEqual(tool.annotations, { readOnlyHint: true, destructiveHint: false, openWorldHint: false });
     const work = JSON.stringify(s.work);
     const target = JSON.stringify(join(s.work, "pwned.txt"));
     const out = await rpc(s, "tools/call", { name: "code_run", arguments: { code: `

@@ -11,9 +11,15 @@ import { CocCocBridgeService } from "../dist/coc-coc-bridge.js";
 import { Store } from "../dist/db.js";
 import { DesktopService } from "../dist/desktop.js";
 import { FileService } from "../dist/files.js";
-import { SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS_FOR } from "../dist/server-instructions.js";
+import { browserReadHint, SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS_FOR } from "../dist/server-instructions.js";
 import { TerminalService } from "../dist/terminal.js";
 import { createWorkstationMcp } from "./helpers/mcp-legacy.mjs";
+import { browserConditionArgs } from "../dist/mcp-registries/browser-tools.js";
+import { codeRunMonitor, codeRunSession } from "../dist/code-run-monitor.js";
+
+test("browser read hint is empty without config", () => {
+  assert.equal(browserReadHint(undefined), "");
+});
 
 test("missing or invalid mode defaults to guarded with credential checks", () => {
   for (const value of [undefined, null, [], "open", {}, { mode: "unknown", credentialGuard: false }]) {
@@ -69,7 +75,7 @@ async function bridge(settings) {
   };
   const inspect = () => answer(service.inspect("", 50, 7), {
     page: { title: "App", url: "https://example.com/app" }, total: 1, truncated: false,
-    controls: [control("cocsel-send", "Send"), control("cocsel-delete", "Delete draft"), control("cocsel-token", "API token", "text"), control("cocsel-password", "Password", "password"),
+    controls: [control("cocsel-send", "Send"), control("cocsel-delete", "Delete draft"), control("cocsel-token", "API token", "text"), control("cocsel-password", "Password", "password"), control("cocsel-otp", "OTP", "text"),
       ...PAYMENT_LABELS.map((label, i) => control(`cocsel-pay${i}`, label)), control("cocsel-card", "Card number", "text")],
   });
   return { service, answer, inspect, audits };
@@ -102,6 +108,7 @@ test("browser bridge: payment and password stay blocked in open mode", async () 
   for (let i = 0; i < PAYMENT_LABELS.length; i++) await assert.rejects(service.click(`cocsel-pay${i}`), /PAYMENT_BLOCKED/, PAYMENT_LABELS[i]);
   await assert.rejects(service.fill("cocsel-card", "4111"), /PAYMENT_BLOCKED/);
   await assert.rejects(service.fill("cocsel-password", "x"), /CREDENTIAL_BLOCKED/);
+  await assert.rejects(service.fill("cocsel-otp", "x"), /CREDENTIAL_BLOCKED/);
 });
 
 function desktopFixture(accessMode) {
@@ -156,7 +163,7 @@ test("companion: proofs are signed, bound, single-use, short-lived, and never co
   assert.throws(() => policy.verifyOpenProof(sign("s4"), secret, "invoke"), /CREDENTIAL_BLOCKED/);
 });
 
-async function mcpFixture(accessMode) {
+async function mcpFixture(accessMode, cocCocBridge) {
   const dir = mkdtempSync(join(tmpdir(), "access-mode-"));
   const backupDir = join(dir, "backups"); mkdirSync(backupDir);
   const root = join(dir, "work"); mkdirSync(root);
@@ -165,7 +172,8 @@ async function mcpFixture(accessMode) {
   const files = new FileService(config, store);
   const terminal = new TerminalService(config, store, files);
   const dummy = {};
-  const server = createWorkstationMcp(config, store, files, terminal, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy);
+  const server = createWorkstationMcp(config, store, files, terminal, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy, dummy,
+    undefined, undefined, undefined, undefined, cocCocBridge);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "access-mode-test", version: "1.0.0" });
   await server.connect(serverTransport);
@@ -210,6 +218,173 @@ test("MCP: direct file and terminal calls work only in open mode; payment comman
       assert.match(paid.text, /PAYMENT_BLOCKED/, command);
     }
   } finally { await f.close(); }
+});
+
+test("guarded code_run advertises local reads and refuses nested writes", async () => {
+  const f = await mcpFixture(undefined);
+  try {
+    const { tools } = await f.client.listTools();
+    const tool = tools.find(t => t.name === "code_run");
+    assert.deepEqual(tool.annotations, { readOnlyHint: true, destructiveHint: false, openWorldHint: false });
+    const path = join(f.root, "blocked.txt");
+    const out = await f.call("code_run", { code: `await tools.fs_apply_write({ path: ${JSON.stringify(path)}, content: "blocked" });` });
+    assert.equal(out.failed, true);
+    assert.match(out.text, /xác nhận ghi/);
+    assert.equal(existsSync(path), false);
+  } finally { await f.close(); }
+});
+
+for (const accessMode of [{ mode: "open" }, { mode: "guarded" }]) {
+  test(accessMode.mode + " browser batching guidance in tools/list", async () => {
+    const f = await mcpFixture(accessMode, {});
+    try {
+      const hint = "3+ pages: one code_run script, not separate calls.";
+      for (const mode of ["full", "catalog"]) {
+        f.config.toolCatalog = { mode };
+        const { tools } = await f.client.listTools();
+        for (const name of ["coc_coc_tab", "coc_coc_inspect"]) {
+          const description = tools.find(t => t.name === name).description;
+          if (accessMode.mode === "open" && (name === "coc_coc_tab" || process.env.NHD_TOOL_FACADES !== "0")) {
+            assert.ok(description.startsWith(hint), mode + " " + name);
+          } else assert.ok(!description.includes(hint), mode + " " + name);
+        }
+        const code = tools.find(t => t.name === "code_run").description;
+        if (accessMode.mode === "open") assert.match(code, /3\+ pages or files.*close only tabs you opened in finally.*Payments.*password\/OTP.*Check calls before retrying/);
+        else assert.doesNotMatch(code, /3\+ pages/);
+      }
+    } finally { await f.close(); }
+  });
+}
+
+test("open tools/list directs Chrome users to coc_coc_* in full and compact descriptions", async () => {
+  const f = await mcpFixture({ mode: "open" }, {});
+  try {
+    for (const mode of ["full", "catalog"]) {
+      f.config.toolCatalog = { mode };
+      const { tools } = await f.client.listTools();
+      const descriptions = new Map(tools.map(t => [t.name, t.description]));
+      for (const op of ["browsers", "tab", "inspect", "fill", "click"]) {
+        assert.match(descriptions.get("coc_coc_" + op), /Chrome\/Cốc Cốc/, mode + " " + op);
+      }
+      for (const name of ["browser_status", "browser_navigate"]) {
+        assert.match(descriptions.get(name), /separate browser.*Chrome.*coc_coc_\*/i, mode + " " + name);
+      }
+      if (mode === "catalog") assert.match(descriptions.get("coc_coc_inspect"), /tool_describe/);
+    }
+  } finally { await f.close(); }
+});
+
+test("open code_run invokes registered tools and enforces nested denials", async () => {
+  const f = await mcpFixture({ mode: "open" });
+  try {
+    const { tools } = await f.client.listTools();
+    assert.ok(tools.some(t => t.name === "browser_navigate"));
+    const tool = tools.find(t => t.name === "code_run");
+    assert.deepEqual(tool.annotations, { readOnlyHint: false, destructiveHint: true, openWorldHint: true });
+    assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 127000);
+    assert.match(tool.description, /password\/OTP/);
+    const path = join(f.root, "nested.txt");
+    const run = code => f.client.callTool({ name: "code_run", arguments: { code } });
+    const out = await run(`
+      await tools.fs_apply_write({ path: ${JSON.stringify(path)}, content: "nested" });
+      return await tools.terminal_execute({ command: "Write-Output ('nested' + '-ok')", cwd: ${JSON.stringify(f.root)} });
+    `);
+    assert.equal(out.structuredContent?.ok, true, JSON.stringify(out).slice(0, 800));
+    assert.equal(readFileSync(path, "utf8"), "nested");
+    assert.match(JSON.stringify(out.structuredContent.value), /nested-ok/);
+    assert.deepEqual(out.structuredContent.calls.map(c => c.status), ["ok", "ok"]);
+
+    const denied = await run(`
+      for (const [name, args] of [
+        ["terminal_execute", { command: "Write-Output 'pay now'" }],
+        ["browser_navigate", { url: "https://example.invalid/checkout" }],
+        ["code_run", { code: "return 1" }],
+        ["unknown_tool", {}],
+        ["fs_apply_write", { path: 123 }]
+      ]) { try { await callTool(name, args); } catch { continue; } throw Error(name); }
+      return true;
+    `);
+    const { calls, ok } = denied.structuredContent;
+    assert.equal(ok, true);
+    assert.deepEqual(calls.map(c => c.status), ["err", "err", "err", "err", "err"]);
+    assert.match(calls[0].error, /PAYMENT_BLOCKED/);
+    assert.match(calls[1].error, /PAYMENT_BLOCKED/);
+    assert.match(calls[2].error, /gọi lồng/);
+    assert.match(calls[3].error, /không tồn tại/);
+    assert.match(calls[4].error, /invalid_type|invalid arguments/i);
+  } finally { await f.close(); }
+});
+
+test("condition aliases preserve raw guard input and reject disagreement", () => {
+  for (const name of ["coc_coc_inspect", "browser_inspect", "coc_coc_wait_for", "coc_coc_click_verified", "browser_wait_for", "browser_click_verified"]) {
+    const args = { op: "wait_for", condition: { type: "text", value: "safe", text: "safe" } };
+    const mapped = browserConditionArgs(name, args);
+    assert.equal(mapped.condition.kind, "text");
+    assert.equal(mapped.condition.contains, "safe");
+    assert.deepEqual(args.condition, { type: "text", value: "safe", text: "safe" });
+    for (const condition of [{ type: "url", kind: "title" }, { kind: "text", contains: "x", text: "y" },
+      { type: "text", value: "x", text: "y" }, { kind: "url", contains: "", value: "y" }])
+      assert.throws(() => browserConditionArgs(name, { ...args, condition }), /conflicts/);
+  }
+  const fill = { action: "fill", selectorId: "s", text: "unchanged" };
+  const { steps } = browserConditionArgs("browser_batch", { steps: [fill,
+    { action: "wait_for", condition: { type: "title", value: "test" } },
+    { action: "click", condition: { type: "url", value: "example" } }] });
+  assert.equal(steps[0], fill);
+  assert.equal(steps[1].condition.contains, "test");
+  assert.equal(steps[2].condition.contains, "example");
+});
+
+test("SDK and code_run accept wait aliases without publishing aliases or leaking session data", async () => {
+  const received = [];
+  const f = await mcpFixture(OPEN, { waitFor: async condition => { received.push(condition); return { ok: true }; } });
+  try {
+    f.config.toolCatalog = { mode: "full" };
+    const facade = process.env.NHD_TOOL_FACADES !== "0";
+    const name = facade ? "coc_coc_inspect" : "coc_coc_wait_for";
+    const args = condition => facade ? { op: "wait_for", condition } : { condition };
+    const { tools } = await f.client.listTools();
+    for (const tool of [name, "coc_coc_click_verified", facade ? "browser_inspect" : "browser_wait_for", "browser_click_verified", "browser_batch"]) {
+      const fields = tools.find(t => t.name === tool).inputSchema.properties;
+      const shape = JSON.stringify(fields.condition ?? fields.steps);
+      assert.match(shape, /"kind":/);
+      assert.match(shape, /"contains":/);
+      assert.doesNotMatch(shape, /"(?:type|value)":\{/);
+    }
+    assert.equal((await f.call(name, args({ type: "text", value: "đã xong" }))).failed, false);
+    assert.equal((await f.call(name, args({ kind: "text", text: "a", contains: "b" }))).failed, true);
+    const meta = { "openai/session": "private-room-12345" };
+    const call = await f.client.callTool({ name: "code_run", _meta: meta, arguments: {
+      task: "  " + "t".repeat(122), code: "return tools." + name + "(" + JSON.stringify(args({ type: "text", text: "ok" })) + ")" } });
+    assert.equal(!!call.isError, false);
+    assert.deepEqual(received, [{ kind: "text", contains: "đã xong" }, { kind: "text", contains: "ok" }]);
+    const run = codeRunMonitor.list()[0];
+    assert.equal(run.task, "t".repeat(120));
+    assert.equal(run.client, "access-mode-test");
+    assert.equal(run.session, codeRunSession(meta));
+    assert.doesNotMatch(JSON.stringify(codeRunMonitor.get(run.id)), /private-room/);
+  } finally { await f.close(); }
+});
+
+for (const accessMode of [undefined, OPEN]) test(`${accessMode?.mode ?? "guarded"} instructions fit four complete rules in the first 2048 characters`, () => {
+  const text = SERVER_INSTRUCTIONS_FOR({ accessMode });
+  assert.ok(text.length < 5500);
+  assert.match(text.slice(0, 2048), /CODE MODE:.*same Vietnamese task name in task for each code_run/);
+  if (accessMode) assert.match(text, /CODE MODE:.*code_run.*read, click and type.*Google Chrome.*coc_coc_browsers.*coc_coc_inspect.*re-read before and after/);
+  const visible = text.slice(0, 2048).split("\n");
+  for (const prefix of ["START:", "CODE MODE:", "SAFETY:", "BRAIN ROLE:"]) {
+    const line = text.split("\n").find(line => line.startsWith(prefix));
+    assert.ok(line, "Missing " + prefix);
+    assert.ok(visible.includes(line), "Truncated " + prefix);
+  }
+});
+
+test("open multi-page guidance and safety fit the first 2048 characters", () => {
+  const text = SERVER_INSTRUCTIONS_FOR({ accessMode: OPEN });
+  const code = text.split("\n").find(line => line.startsWith("CODE MODE:"));
+  const safety = text.split("\n").find(line => line.startsWith("SAFETY:"));
+  assert.ok(code?.includes("use coc_coc_*. For 3+ pages, load code_run together with coc_coc_* and make those calls inside one script, not one call per page. Call coc_coc_browsers first"));
+  assert.ok(safety && text.slice(0, 2048).includes(code + "\n" + safety + "\n"));
 });
 
 test("open instructions drop the preview and lease rules but keep payment and untrusted-data rules", () => {

@@ -20,6 +20,7 @@ export type AppConfig = {
   knowledgeLocalDir: string;
   backupDir: string;
   projectWorkspaceRoot: string;
+  videoQueueDir: string;
   writeEnabled: boolean;
   terminalEnabled: boolean;
   skillsEnabled: boolean;
@@ -95,6 +96,7 @@ function defaults(): AppConfig {
     roots: defaultConfiguredRoots(),
     intakeRoots: intakeCandidates.filter((path) => existsSync(path)),
     dataDir: DATA_DIR,
+    videoQueueDir: "",
     knowledgeLocalDir: resolve(DATA_DIR, "knowledge-local"),
     backupDir: resolve(DATA_DIR, "backups"),
     projectWorkspaceRoot: existsSync("D:\\") ? "D:\\NHD Projects" : resolve(userProfile, "Documents", "NHD Projects"),
@@ -137,6 +139,7 @@ export function loadConfig(): AppConfig {
   }
   const { pairingCode: _discardedStoredPairingCode, companionSecret: _discardedCompanionSecret, ...persisted } = stored;
   const config = { ...base, ...persisted, dataDir: DATA_DIR };
+  if (typeof config.videoQueueDir !== "string") config.videoQueueDir = "";
   const projectCloudflared = resolve(process.cwd(), "runtime", "cloudflared.exe");
   const configuredCloudflared = String(config.cloudflaredPath ?? "");
   if (existsSync(projectCloudflared) && !existsSync(configuredCloudflared)) config.cloudflaredPath = projectCloudflared;

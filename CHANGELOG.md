@@ -1,5 +1,55 @@
 ## Unreleased
 
+## 0.24.96
+
+- Control Center adds a read-only Xuất video page for progress, estimated completion times and queue warnings. Set `videoQueueDir` to the video project root to enable it.
+
+## 0.24.95
+
+- Code mode restores up to 30 recent code_run entries from the audit database on startup. Restored entries show saved labels and call statuses without arguments, logs or results.
+
+- Code mode lists Codex sessions, running status, tools and per-request token counts. Charts and rate limits continue to use token_count events.
+
+## 0.24.94
+
+- Health checks use a partial index to count active pending actions. Code mode labels untitled Claude sessions by folder and start time and displays tool names in Vietnamese.
+
+- Code mode shows Claude token counts by session and request, including cache reads, cache writes and subagents.
+
+- The dashboard no longer shows the SBCE board and task checklist pages; their files are kept in `dashboard/_archive/`.
+
+## 0.24.93
+
+- Code mode includes archived Codex sessions (`.jsonl.zst`) when the runtime supports Zstandard.
+
+- Code mode groups runs by task, client and hashed session, with a task filter for runs and token estimates. Browser wait and verified click conditions also accept compatible aliases without changing the published schemas.
+
+- Code mode charts estimated tokens returned and retained per run, local Claude and Codex usage, and recorded Codex limits. An on-demand worker reads incremental usage data.
+
+## 0.24.92
+
+- The dashboard’s Code mode shows live `code_run` calls, logs, timing and results, with redacted previews and recent runs held in memory.
+
+## 0.24.91
+
+- Open mode now guides clients to load `code_run` alongside `coc_coc_*` and use one script for three or more pages.
+
+## 0.24.90
+
+- Open mode now recommends one `code_run` script for reading three or more pages or files. Browser guidance covers closing only tabs opened by the script in `finally`.
+
+## 0.24.89
+
+- Browser guidance now identifies `coc_coc_*` as the tools for signed-in Google Chrome and Cốc Cốc sessions and explains when to refresh expired selectors.
+
+## 0.24.88
+
+- Open mode now supports browser actions, file writes, terminal and other registered tools in `code_run` with existing safeguards. Guarded mode stays read-only. Runs report partial progress and stop queued calls on exit.
+
+## 0.24.87
+
+- New `CODE MODE` guidance groups repeated reads into one script and keeps changes to one item at a time. In open mode, clients that truncate server instructions at 2,048 characters now see the full `START`, `CODE MODE`, `SAFETY` and `BRAIN ROLE` sections.
+
 ## 0.24.84
 
 Extension 0.5.21.

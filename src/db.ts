@@ -72,6 +72,7 @@ export class Store {
         expected_hash TEXT, token_hash TEXT NOT NULL, expires_at TEXT NOT NULL,
         used INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS idx_pending_active ON pending(expires_at) WHERE used=0;
       CREATE TABLE IF NOT EXISTS oauth_clients(
         client_id TEXT PRIMARY KEY, redirect_uris TEXT NOT NULL, created_at TEXT NOT NULL
       );
@@ -480,6 +481,18 @@ export class Store {
   audit(action: string, status: string, detail: unknown): void {
     this.db.prepare("INSERT INTO audit(at,action,status,detail) VALUES(?,?,?,?)")
       .run(nowIso(), action, status, JSON.stringify(detail));
+  }
+
+  *recentCodeRuns() {
+    // Stop reading as soon as the monitor has enough valid rows.
+    const rows = this.db.prepare(`
+      SELECT id, at, status, detail FROM audit
+      WHERE id > (SELECT MAX(id) FROM audit) - 50000
+        AND action = 'code_run' AND status IN ('ok', 'error')
+        AND length(CAST(detail AS BLOB)) <= 65536
+      ORDER BY id DESC
+    `);
+    yield* rows.iterate();
   }
 
   recentAudit(limit = 100): unknown[] {

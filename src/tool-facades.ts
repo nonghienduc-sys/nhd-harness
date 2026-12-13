@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { AccessModeSettings } from "./access-mode.js";
+import { browserReadHint } from "./server-instructions.js";
 
 /**
  * v0.24.15 tool facades.
@@ -45,7 +47,7 @@ export const TOOL_FACADES: readonly ToolFacadeSpec[] = Object.freeze(<ToolFacade
   { name: "office_admin_release_status", summary: "Admin release status and preview.", defaultOp: "status", members: { status: "office_admin_release_status", preview: "office_admin_release_preview" } },
   { name: "office_live_insert_at_cursor", summary: "Office Live block insertion (Direct Fast Lane: fingerprinted preview/apply, verified text+format, adaptive QA; use instead of Terminal/COM).", defaultOp: "insert_at_cursor", members: { insert_at_cursor: "office_live_insert_at_cursor", append: "office_live_append" } },
   { name: "browser_inspect", summary: "Dedicated browser reads and waits.", defaultOp: "inspect", members: { inspect: "browser_inspect", wait: "browser_wait", wait_for: "browser_wait_for", screenshot: "browser_screenshot" } },
-  { name: "coc_coc_inspect", summary: "Coc Coc DOM reads and waits.", defaultOp: "inspect", members: { inspect: "coc_coc_inspect", tabs: "coc_coc_tabs", page: "coc_coc_page", snapshot: "coc_coc_snapshot", observe: "coc_coc_observe", wait_for: "coc_coc_wait_for", screenshot: "coc_coc_screenshot" } },
+  { name: "coc_coc_inspect", summary: "Chrome/Cốc Cốc DOM reads and waits.", defaultOp: "inspect", members: { inspect: "coc_coc_inspect", tabs: "coc_coc_tabs", page: "coc_coc_page", snapshot: "coc_coc_snapshot", observe: "coc_coc_observe", wait_for: "coc_coc_wait_for", screenshot: "coc_coc_screenshot" } },
 ]);
 
 export type CapturedTool = { definition: any; handler: (...args: any[]) => unknown };
@@ -96,7 +98,7 @@ export function briefDescription(raw: unknown, budget = FACADE_OP_DESCRIPTION_BU
   return out.length > budget + 60 ? out.slice(0, budget + 57).trimEnd() + "..." : out;
 }
 
-export function buildFacade(spec: ToolFacadeSpec, captured: Map<string, CapturedTool>) {
+export function buildFacade(spec: ToolFacadeSpec, captured: Map<string, CapturedTool>, config: { accessMode?: AccessModeSettings } = {}) {
   const ops = Object.keys(spec.members).filter((op) => captured.has(spec.members[op]));
   if (ops.length < 2) return null;
   const members = ops.map((op) => ({ op, name: spec.members[op], ...captured.get(spec.members[op])! }));
@@ -121,7 +123,7 @@ export function buildFacade(spec: ToolFacadeSpec, captured: Map<string, Captured
     shape[key] = typeof base.optional === "function" ? base.optional() : base;
   }
   const description = [
-    `${spec.summary} Choose op:`,
+    `${spec.name === "coc_coc_inspect" ? browserReadHint(config) : ""}${spec.summary} Choose op:`,
     ...members.map((m) => `- op=${m.op}${m.name === spec.name ? "" : ` (was ${m.name})`}: ${briefDescription(m.definition?.description)}`),
   ].join("\n");
   const definition = { description, inputSchema: shape, annotations: mergeAnnotations(members.map((m) => m.definition?.annotations)) };

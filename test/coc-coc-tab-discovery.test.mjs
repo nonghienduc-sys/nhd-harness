@@ -50,7 +50,7 @@ test('tool guidance forbids interpreting connected-only tab lists as all open ta
   const src = readFileSync(new URL('../src/mcp-registries/browser-tools.ts', import.meta.url), 'utf8');
   const instructions = readFileSync(new URL('../src/server-instructions.ts', import.meta.url), 'utf8');
   assert.match(src, /NEVER infer that a tab is closed/);
-  assert.match(src, /action=list enumerates ALL real open Cốc Cốc tabs/);
+  assert.match(src, /action=list enumerates ALL real open Chrome\/Cốc Cốc tabs/);
   assert.match(src, /Select the matching tab_id and call coc_coc_page or coc_coc_snapshot directly/);
   assert.match(instructions, /CỐC CỐC TAB DISCOVERY/);
   assert.match(instructions, /30 seconds and cannot prove/);

@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="/vendor/tabler/tabler.min.css?v=1.4.0">
   <link rel="stylesheet" href="/nhd-tabler.css?v=20261113-ck">
   <link rel="stylesheet" href="/nhd-theme-v3.css?v=20261211">
+  <link rel="stylesheet" href="/video-queue-panel.css?v=20261213-1">
+  <link rel="stylesheet" href="/code-run-panel.css?v=20261213-7">
 </head>
 <body>
   <div class="page">
@@ -25,12 +27,12 @@
               <li class="nav-item"><button type="button" class="nav-link active" data-tab="overview"><span class="nav-link-icon" aria-hidden="true">⌂</span><span class="nav-link-title">Tổng quan</span></button></li>
               <li class="nav-item"><button type="button" class="nav-link" data-tab="projects"><span class="nav-link-icon" aria-hidden="true">□</span><span class="nav-link-title">Dự án</span></button></li>
               <li class="nav-item"><button type="button" class="nav-link" data-tab="automation"><span class="nav-link-icon" aria-hidden="true">↯</span><span class="nav-link-title">Tác vụ</span></button></li>
+              <li class="nav-item" id="crMenu" hidden><button type="button" class="nav-link" data-tab="code-run"><span class="nav-link-icon" aria-hidden="true">›_</span><span class="nav-link-title">Code mode</span><span id="crCount" class="badge bg-blue text-white" hidden></span></button></li>
+              <li class="nav-item" id="videoMenu" hidden><button type="button" class="nav-link" data-tab="video-queue"><span class="nav-link-icon" aria-hidden="true">▶</span><span class="nav-link-title">Xuất video</span></button></li>
               <li class="nav-item"><button type="button" class="nav-link" data-tab="chat-health"><span class="nav-link-icon" aria-hidden="true">◉</span><span class="nav-link-title">Token & sức khỏe chat</span><span class="badge bg-green-lt ms-auto">Live</span></button></li>
               <li class="nav-item"><button type="button" class="nav-link" data-tab="workspace"><span class="nav-link-icon" aria-hidden="true">▤</span><span class="nav-link-title">Office & tệp</span></button></li>
               <li class="nav-item"><button type="button" class="nav-link" data-tab="memory"><span class="nav-link-icon" aria-hidden="true">◎</span><span class="nav-link-title">Bộ nhớ</span></button></li>
               <li class="nav-item"><button type="button" class="nav-link" data-tab="desktop"><span class="nav-link-icon" aria-hidden="true">▣</span><span class="nav-link-title">Máy tính & tiếp nhận</span></button></li>
-              <li class="nav-item"><button type="button" class="nav-link" data-tab="sbce"><span class="nav-link-icon" aria-hidden="true">⚖</span><span class="nav-link-title">Bảng SBCE</span><span class="badge bg-azure-lt ms-auto">Mới</span></button></li>
-              <li class="nav-item"><button type="button" class="nav-link" data-tab="checklist"><span class="nav-link-icon" aria-hidden="true">☑</span><span class="nav-link-title">Checklist nhiệm vụ</span></button></li>
               <li class="nav-subtitle">Hệ thống</li>
               <li class="nav-item"><button type="button" class="nav-link" data-tab="connections"><span class="nav-link-icon" aria-hidden="true">⌘</span><span class="nav-link-title">Kết nối</span></button></li>
               <li class="nav-item"><button type="button" class="nav-link" data-tab="skills"><span class="nav-link-icon" aria-hidden="true">◇</span><span class="nav-link-title">Kỹ năng & công cụ</span></button></li>
@@ -362,6 +364,56 @@
 <!--SECTIONS-B-END-->
 
 <!-- ===================== KỸ NĂNG & CÔNG CỤ ===================== -->
+<section id="video-queue" class="tab">
+  <h2 class="page-title mb-3">Xuất video</h2>
+  <p id="videoNotice" role="status" class="text-warning"></p>
+  <div id="videoList"></div>
+</section>
+<section id="code-run" class="tab">
+  <div class="page-header mb-3">
+    <div class="row align-items-center g-2">
+      <div class="col"><div class="page-pretitle">Theo dõi thực thi</div><h2 class="page-title">Code mode</h2></div>
+      <div class="col-auto"><span id="crConnection" class="text-secondary small" role="status"></span></div>
+      <div class="col-auto"><button id="crLive" class="btn btn-primary" type="button" disabled>Theo dõi trực tiếp</button></div>
+    </div>
+  </div>
+  <div id="crScope" data-no-vi hidden role="status"></div>
+  <div id="crMetrics" data-no-vi hidden></div>
+  <section id="crClaude" data-no-vi hidden aria-labelledby="crClaudeTitle">
+    <h3 id="crClaudeTitle">Claude · token từng request</h3>
+    <p>Một request là một lần Claude gửi câu hỏi lên máy chủ rồi nhận trả lời. Một tin nhắn của anh có thể sinh ra nhiều request vì Claude gọi công cụ qua nhiều bước.</p>
+    <ul>
+      <li><b>Vào</b> là phần chữ mới gửi lên, không lưu cache.</li>
+      <li><b>Ghi cache</b> là phần gửi lên lần đầu và được máy chủ lưu tạm để lần sau dùng lại.</li>
+      <li><b>Đọc cache</b> là phần hội thoại cũ dùng lại. Mỗi request đều đọc lại nên số cộng dồn rất lớn, nhưng chi phí rẻ hơn nhiều so với phần Vào.</li>
+      <li><b>Ra</b> là phần Claude viết ra, gồm cả suy nghĩ.</li>
+    </ul>
+    <div id="crClaudeGroups"></div>
+  </section>
+  <section id="crCodex" data-no-vi hidden aria-labelledby="crCodexTitle">
+    <h3 id="crCodexTitle">Codex: từng phiên, từng request</h3>
+    <p>Vào là token mới, Cache là token đầu vào dùng lại. Ra gồm cả token suy luận.</p>
+    <div id="crCodexGroups"></div>
+  </section>
+  <div class="cr-grid">
+    <div class="card align-self-start">
+      <div class="card-header"><h3 class="card-title">Lần chạy gần đây</h3></div>
+      <div id="crFilterBar" data-no-vi hidden>
+        <select id="crFilter" class="form-select" aria-label="Lọc Code mode theo task"></select>
+      </div>
+      <div id="crList"></div>
+    </div>
+    <div id="crTerminal" data-no-vi tabindex="0" role="region" aria-label="Chi tiết lần chạy"></div>
+  </div>
+  <section id="crTokens" data-no-vi hidden>
+    <div class="cr-controls">
+      <h2>Token</h2>
+      <button type="button" class="btn" aria-pressed="true" data-hours="24">24 giờ</button>
+      <button type="button" class="btn" aria-pressed="false" data-hours="168">7 ngày</button>
+    </div>
+    <p role="status" id="crScan"></p>
+  </section>
+</section>
 <section id="skills" class="tab">
   <div class="page-header mb-3"><div class="row align-items-center g-2"><div class="col"><div class="page-pretitle">Năng lực</div><h2 class="page-title">Kỹ năng & công cụ</h2><div class="text-secondary mt-1">Kỹ năng quy trình và danh mục công cụ MCP đang chạy.</div></div><div class="col-auto"><button type="button" id="refreshSkills" class="btn btn-icon" title="Làm mới kỹ năng" aria-label="Làm mới kỹ năng">↻</button></div></div></div>
   <div class="card mb-3">
@@ -416,56 +468,7 @@
   </div>
 </section>
 
-<!-- ===================== BẢNG SBCE ===================== -->
-<section id="checklist" class="tab">
-  <div class="page-header mb-3"><div class="row align-items-center g-2"><div class="col"><div class="page-pretitle">SBCE · Brain giao việc → model rẻ làm → kiểm chéo</div><h2 class="page-title">Checklist nhiệm vụ</h2><div class="text-secondary mt-1">Mỗi chat/tác vụ là một luồng; mỗi job hiện tiêu chí Brain giao và đang ở tầng kiểm nào.</div></div><div class="col-auto btn-list align-items-center"><span id="ckStatus" class="text-secondary small">Đang tải…</span><label class="form-check form-switch m-0"><input id="ckAuto" class="form-check-input" type="checkbox" checked><span class="form-check-label">Tự làm mới</span></label><button type="button" id="ckRefresh" class="btn btn-primary">↻ Làm mới</button></div></div></div>
-  <div id="ckKpis" class="row g-3 mb-3"></div>
-  <div class="ck-toolbar mb-3">
-    <div class="ck-filters" role="group" aria-label="Lọc trạng thái"><button type="button" class="active" data-ck-filter="all">Tất cả</button><button type="button" data-ck-filter="run">Đang chạy</button><button type="button" data-ck-filter="wait">Chờ duyệt</button><button type="button" data-ck-filter="ok">Xong</button><button type="button" data-ck-filter="bad">Lỗi / trả lại</button></div>
-    <input id="ckSearch" class="form-control ck-search" type="search" placeholder="Tìm theo tên job…" autocomplete="off">
-  </div>
-  <div class="ck-layout">
-    <div id="ckThreads" class="ck-threads"></div>
-    <div id="ckDetail" class="ck-detail"></div>
-  </div>
-</section>
 
-<section id="sbce" class="tab">
-  <div class="page-header mb-3"><div class="row align-items-center g-2"><div class="col"><div class="page-pretitle">SBCE · Strong Brain – Cheap Executor</div><h2 class="page-title">Bảng SBCE</h2><div class="text-secondary mt-1">Model rẻ viết nháp, model khác họ chấm chéo, Brain và bạn quyết định cuối.</div></div><div class="col-auto btn-list align-items-center"><span id="sbceBoardStatus" class="text-secondary small">Đang tải…</span><a class="btn" href="/sbce.html" target="_blank" rel="noopener">Nhập key / hiệu chỉnh</a><button type="button" id="sbceRefresh" class="btn btn-primary sbce-btn">↻ Làm mới</button></div></div></div>
-  <div id="sbceMetrics" class="sbce-overview"></div>
-
-  <div class="card mb-3">
-    <div class="card-header"><div><h3 class="card-title">Chất lượng theo model</h3><p id="sbceStatsSummary" class="sbce-sub">Đang tính…</p></div><div class="card-actions"><div class="sbce-legend"><span><i class="ok"></i>Duyệt</span><span><i class="bad"></i>Trả lại</span><span><i class="warn"></i>Đang chờ</span></div></div></div>
-    <div class="card-body">
-      <div class="row g-3 sbce-stats-grid">
-        <div class="col-lg-6"><h3 class="sbce-h">Model viết</h3><div id="sbceWriterStats" class="sbce-models"></div></div>
-        <div class="col-lg-6"><h3 class="sbce-h">Model chấm (L1)</h3><div id="sbceJudgeStats" class="sbce-models"></div></div>
-      </div>
-      <p class="sbce-foot">Tỉ lệ đạt = Duyệt / (Duyệt + Trả lại). <b>Bỏ sót</b> = judge rẻ cho qua nhưng Brain vẫn trả lại. Tính trên tối đa 100 job gần nhất.</p>
-    </div>
-  </div>
-
-  <div class="card mb-3">
-    <div class="card-header"><div><h3 class="card-title">Danh sách job</h3><p class="sbce-sub">Bấm vào một job để xem bản nháp và duyệt.</p></div></div>
-    <div class="table-responsive"><table class="table table-vcenter card-table sbce-table"><thead><tr><th>Job</th><th>Trạng thái</th><th>Model viết → chấm</th><th>Các bước kiểm</th><th class="num">Chi phí</th><th class="num">Thời gian</th></tr></thead><tbody id="sbceJobRows"></tbody></table></div>
-    <div class="card-footer"><p class="sbce-legend muted mb-0">Chú giải các bước kiểm: <b>L0</b> = kiểm tra máy (đúng định dạng, không rò chỉ dẫn) · <b>L1</b> = model khác họ chấm chéo · <b>Brain</b> = Claude/GPT duyệt cuối. Chi phí tính bằng credit HHTECH.</p></div>
-  </div>
-
-  <div id="sbceDetail" class="card sbce-detail" hidden>
-    <div class="card-header"><div><div class="eyebrow">Chi tiết job</div><h3 id="sbceDetailTitle" class="card-title">—</h3><div id="sbceDetailMeta" class="sbce-detail-meta"></div></div><div class="card-actions"><button type="button" id="sbceClose" class="btn btn-sm sbce-btn">✕ Đóng</button></div></div>
-    <div class="card-body">
-      <div class="row g-3 sbce-detail-grid">
-        <div class="col-lg-5">
-          <dl id="sbceDetailInfo" class="sbce-dl"></dl>
-          <h3 class="sbce-h">Các lần gọi model</h3>
-          <div class="table-responsive"><table class="table table-sm table-vcenter sbce-table compact"><thead><tr><th>Lúc</th><th>Vai trò</th><th>Model</th><th>Quyết toán</th><th class="num">Chi phí</th></tr></thead><tbody id="sbceCalls"></tbody></table></div>
-        </div>
-        <div class="col-lg-7"><h3 class="sbce-h">Bản nháp</h3><pre id="sbceDraft" class="sbce-draft"></pre></div>
-      </div>
-    </div>
-    <div class="card-footer"><div class="sbce-review-bar"><p id="sbceReviewHint" class="sbce-sub"></p><button type="button" id="sbceReject" class="btn btn-outline-danger sbce-btn" disabled>Trả lại</button><button type="button" id="sbceAccept" class="btn btn-success sbce-btn" disabled>✓ Duyệt</button></div></div>
-  </div>
-</section>
 
 <!-- ===================== CÀI ĐẶT ===================== -->
 <section id="settings" class="tab">
@@ -514,8 +517,9 @@
   <script src="/roots-panel.js?v=20261120"></script>
   <script src="/lite-updates.js?v=20261109"></script>
   <script src="/chat-health-v2.js?v=20261113-vi"></script>
-  <script src="/sbce-panel.js?v=20261113-ui"></script>
-  <script src="/checklist-panel.js?v=20261113"></script>
+  <script src="/code-run-tokens.js?v=20261213-8"></script>
+  <script src="/video-queue-panel.js?v=20261213-1"></script>
+  <script src="/code-run-panel.js?v=20261213-6"></script>
   <script src="/brain-mode-panel.js?v=20261114"></script>
   <script src="/dual-lanes.js?v=20261113-vi"></script>
   <script src="/vi-labels.js?v=20261113-vi"></script>

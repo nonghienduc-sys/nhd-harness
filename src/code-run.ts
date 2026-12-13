@@ -1,6 +1,6 @@
 import { assertPaymentTool } from "./payment-policy.js";
-// v0.24.44 — code_run: chạy một đoạn JavaScript gọi nhiều tool CHỈ ĐỌC của harness trong một lượt,
-// chỉ trả giá trị cuối về client (nguyên lý "Code Mode").
+// code_run chains harness calls in an isolated child and returns a value and call history.
+// Guarded permits local reads only. Open permits registered tools except code_run.
 //
 // An toàn (nhiều lớp):
 // 1. Mã chạy trong tiến trình con `node --permission` (cấm đọc/ghi tệp, cấm sinh tiến trình, cấm worker),
@@ -8,8 +8,7 @@ import { assertPaymentTool } from "./payment-policy.js";
 // 2. Bên trong tiến trình con, mã chạy trong vm context riêng, KHÔNG nhận đối tượng hay hàm nào của host:
 //    host chỉ trao đổi chuỗi JSON qua hộp thư (outbox) do chính context tạo.
 // 3. Mỗi lệnh tool bên trong đi qua đường gọi tool bình thường của harness (kiểm tham số zod, governor,
-//    brain-only…) dưới đúng tên tool, và chỉ được phép nếu tool đó khai báo readOnly, không destructive,
-//    không openWorld. code_run không gọi được chính nó.
+//    brain-only…). Các cổng riêng của tool vẫn áp dụng ở cả hai chế độ.
 // 4. Trần thời gian, trần số lệnh, trần số lệnh song song, trần độ dài kết quả.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -22,14 +21,23 @@ export type CodeRunOptions = {
   maxResultChars?: number;
 };
 
+export type CodeRunEvent =
+  | { type: "start"; code: string; codeSha256: string; startedAt: number }
+  | { type: "log"; text: string }
+  | { type: "call"; index: number; name: string; args: Record<string, unknown> }
+  | { type: "call_start"; index: number }
+  | { type: "call_end"; resultChars: number; index: number; ok: boolean; ms: number; error?: string }
+  | { type: "finish"; returnedChars: number; ok: boolean; elapsedMs: number; error?: string; value?: unknown; truncated?: boolean; timeout?: boolean };
+
 export type CodeRunDeps = {
+  onEvent?: (event: CodeRunEvent) => void;
   /** Trả null nếu được phép, hoặc lý do từ chối. */
   checkTool: (name: string) => Promise<string | null>;
   /** Gọi tool qua đường gọi bình thường của harness, trả output MCP. */
   callTool: (name: string, args: Record<string, unknown>) => Promise<any>;
 };
 
-export type CodeRunCall = { name: string; ok: boolean; ms: number; error?: string };
+export type CodeRunCall = { name: string; status: "not_started" | "unfinished" | "ok" | "err"; ok: boolean; ms: number; error?: string };
 
 export type CodeRunResult = {
   ok: boolean;
@@ -52,7 +60,6 @@ export const CODE_RUN_LIMITS = {
   maxValueChars: 2_000_000,
   maxLogLines: 50,
   maxLogChars: 500,
-  maxCallRecords: 100,
 } as const;
 
 const clamp = (v: number | undefined, l: { def: number; min: number; max: number }) =>
@@ -149,14 +156,30 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
   const calls: CodeRunCall[] = [];
   let callCount = 0;
   const base = () => ({ logs, calls, callCount, elapsedMs: Date.now() - started, codeSha256 });
-  if (!code.trim()) return { ok: false, error: "code rỗng", ...base() };
-  if (code.length > CODE_RUN_LIMITS.maxCodeChars) return { ok: false, error: `code dài quá ${CODE_RUN_LIMITS.maxCodeChars} ký tự`, ...base() };
+  const emit = (event: CodeRunEvent) => {
+    try { if (deps.onEvent) void Promise.resolve(deps.onEvent(event)).catch(() => {}); }
+    catch { /* Giám sát không được làm gián đoạn thực thi. */ }
+  };
+  emit({ type: "start", code, codeSha256, startedAt: started });
+  const failed = (error: string) => {
+    const result = { ok: false, error, ...base() };
+    emit({ type: "finish", returnedChars: JSON.stringify(result).length, ok: false, error, elapsedMs: result.elapsedMs });
+    return result;
+  };
+  if (!code.trim()) return failed("code rỗng");
+  if (code.length > CODE_RUN_LIMITS.maxCodeChars) return failed(`code dài quá ${CODE_RUN_LIMITS.maxCodeChars} ký tự`);
 
   // Backend chạy dưới electron.exe: phải dùng node.exe thật (NHD_NODE_PATH / PATH), nếu không thì ELECTRON_RUN_AS_NODE.
-  const runner = resolveNodeRunner();
-  const child = spawn(runner.cmd, ["--permission", "-e", CODE_RUN_CHILD_SOURCE], {
-    stdio: ["ignore", "ignore", "pipe", "ipc"], env: { ...runner.extraEnv }, windowsHide: true,
-  });
+  let child;
+  try {
+    const runner = resolveNodeRunner();
+    child = spawn(runner.cmd, ["--permission", "-e", CODE_RUN_CHILD_SOURCE], {
+      stdio: ["ignore", "ignore", "pipe", "ipc"], env: { ...runner.extraEnv }, windowsHide: true,
+    });
+  } catch (error) {
+    failed(String(error));
+    throw error;
+  }
   let stderr = "";
   child.stderr?.on("data", (b) => { stderr = (stderr + String(b)).slice(-2000); });
 
@@ -164,67 +187,100 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
     let settled = false;
     let active = 0;
     const queue: Array<() => void> = [];
-    const finish = (r: Omit<CodeRunResult, keyof ReturnType<typeof base>>) => {
+    const finish = (r: Omit<CodeRunResult, keyof ReturnType<typeof base>>, value = r.value, timeout = false) => {
       if (settled) return; settled = true; clearTimeout(wall);
+      queue.length = 0;
       try { child.kill(); } catch { /* đã thoát */ }
-      resolveRun({ ...r, ...base() });
+      const result = { ...r, ...base() };
+      emit({ type: "finish", returnedChars: JSON.stringify(result).length, ...r, value, timeout, elapsedMs: result.elapsedMs });
+      resolveRun(result);
     };
-    const wall = setTimeout(() => finish({ ok: false, error: `Quá thời gian ${timeoutMs} ms, đã dừng tiến trình mã.` }), timeoutMs);
+    const expire = () => finish({ ok: false, error: `Quá thời gian ${timeoutMs} ms, đã dừng tiến trình mã.` }, undefined, true);
+    const wall = setTimeout(expire, timeoutMs);
+    const stopped = () => {
+      if (!settled && Date.now() - started >= timeoutMs) expire();
+      return settled;
+    };
     const reply = (id: unknown, body: Record<string, unknown>) => {
       if (settled || !child.connected) return;
       let payload = JSON.stringify({ id, ...body });
       if (payload.length > CODE_RUN_LIMITS.maxValueChars) payload = JSON.stringify({ id, ok: false, error: `Kết quả tool lớn quá ${CODE_RUN_LIMITS.maxValueChars} ký tự; hãy lọc/giới hạn tham số.` });
       child.send({ type: "reply", payload });
+      return payload.length;
     };
-    const runCall = async (id: unknown, name: string, args: Record<string, unknown>) => {
+    const runCall = async (id: unknown, index: number, call: CodeRunCall, args: Record<string, unknown>) => {
+      const { name } = call;
       const t0 = Date.now();
-      const record = (ok: boolean, error?: string) => {
-        if (calls.length < CODE_RUN_LIMITS.maxCallRecords) calls.push({ name, ok, ms: Date.now() - t0, ...(error ? { error: error.slice(0, 300) } : {}) });
+      const record = (resultChars: number | undefined, ok: boolean, error?: string) => {
+        if (settled) return;
+        call.status = ok ? "ok" : "err";
+        call.ok = ok;
+        call.ms = Date.now() - t0;
+        if (error) call.error = error.slice(0, 300);
+        emit({ type: "call_end", resultChars: resultChars ?? 0, index, ok, ms: call.ms, error });
       };
       try {
         assertPaymentTool(name, args);
         const denied = await deps.checkTool(name);
-        if (denied) { record(false, denied); return reply(id, { ok: false, error: denied }); }
+        if (stopped()) return;
+        if (denied) return record(reply(id, { ok: false, error: denied }), false, denied);
+        call.status = "unfinished";
+        emit({ type: "call_start", index });
         const out = toolOutputValue(await deps.callTool(name, args));
-        record(out.ok, out.error);
-        reply(id, out.ok ? { ok: true, value: out.value } : { ok: false, error: out.error });
+        record(reply(id, out.ok ? { ok: true, value: out.value } : { ok: false, error: out.error }), out.ok, out.error);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        record(false, msg); reply(id, { ok: false, error: msg });
+        record(reply(id, { ok: false, error: msg }), false, msg);
       }
     };
     const schedule = (job: () => Promise<void>) => {
-      const go = () => { active++; job().finally(() => { active--; queue.shift()?.(); }); };
+      const go = () => {
+        if (stopped()) return;
+        active++;
+        job().finally(() => { active--; if (!stopped()) queue.shift()?.(); });
+      };
       if (active < CODE_RUN_LIMITS.maxConcurrency) go(); else queue.push(go);
     };
     child.on("message", (m: any) => {
-      if (settled || !m || typeof m !== "object") return;
+      if (stopped() || !m || typeof m !== "object") return;
       if (m.type === "log") {
-        if (logs.length < CODE_RUN_LIMITS.maxLogLines) logs.push(String(m.text ?? "").slice(0, CODE_RUN_LIMITS.maxLogChars));
+        if (logs.length < CODE_RUN_LIMITS.maxLogLines) {
+          const text = String(m.text ?? "");
+          logs.push(text.slice(0, CODE_RUN_LIMITS.maxLogChars));
+          emit({ type: "log", text });
+        }
       } else if (m.type === "call") {
         const name = typeof m.name === "string" ? m.name : "";
         const args = m.args && typeof m.args === "object" && !Array.isArray(m.args) ? m.args as Record<string, unknown> : {};
         callCount++;
+        if (callCount === maxCalls + 1) emit({ type: "log", text: `Vượt trần ${maxCalls} lệnh tool.` });
         if (callCount > maxCalls) { reply(m.id, { ok: false, error: `Vượt trần ${maxCalls} lệnh tool.` }); return; }
-        schedule(() => runCall(m.id, name, args));
+        const call: CodeRunCall = { name, status: "not_started", ok: false, ms: 0 };
+        const index = calls.push(call) - 1;
+        emit({ type: "call", index, name, args });
+        schedule(() => runCall(m.id, index, call, args));
       } else if (m.type === "done") {
         if (!m.ok) return finish({ ok: false, error: String(m.error ?? "Mã lỗi") });
         const json = JSON.stringify(m.value ?? null);
         if (json.length <= maxResultChars) return finish({ ok: true, value: m.value ?? null });
-        return finish({ ok: true, value: json.slice(0, maxResultChars), truncated: true });
+        return finish({ ok: true, value: json.slice(0, maxResultChars), truncated: true }, m.value);
       }
     });
     child.on("error", (e) => finish({ ok: false, error: "Không chạy được tiến trình mã: " + e.message }));
     child.on("exit", (code) => finish({ ok: false, error: `Tiến trình mã thoát (${code}) trước khi trả kết quả. ${stderr}`.trim() }));
     child.send({ type: "start", bootstrap: CONTEXT_BOOTSTRAP, code, syncTimeoutMs: Math.min(timeoutMs, 30_000) });
+  }).catch(error => {
+    failed(String(error));
+    throw error;
   });
 }
 
-/** Chính sách cho phép: chỉ tool khai báo readOnly, không destructive, không openWorld. */
-export function codeRunToolAllowed(name: string, annotations: Record<string, unknown> | undefined): string | null {
-  if (!name) return "Thiếu tên tool.";
+/** Undefined means unknown. Registered tools without annotations use {}. */
+export function codeRunToolAllowed(name: string, annotations: Record<string, unknown> | undefined, open = false): string | null {
+  if (!name.trim()) return "Thiếu tên tool.";
   if (name === "code_run") return "code_run không được gọi lồng chính nó.";
   if (!annotations) return `Tool ${name} không tồn tại hoặc không khai báo annotations.`;
+  if (open) return null;
   // preview/prepare/propose cấp token xác nhận (bước đầu của ghi) — không cho chạy tự động trong code_run.
   if (/(^|_)(preview|prepare|propose|apply|confirm|approve|authorize)(_|$)/.test(name))
     return `Tool ${name} thuộc chuỗi xem trước/xác nhận ghi; code_run không được gọi.`;
