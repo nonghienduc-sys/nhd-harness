@@ -46,10 +46,14 @@ html[data-nhd-skin="v3"] [data-tab="code-run"] .nav-link-icon {
 #crMetrics small { white-space: pre-line; }
 :is(#crClaude,#crCodex)[hidden], :is(#crClaude,#crCodex) [hidden] { display: none !important; }
 :is(#crClaude,#crCodex), :is(#crClaude,#crCodex) details { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-:is(#crClaude,#crCodex) { margin-bottom: 1.5rem; }
+:is(#crClaude,#crCodex) { margin-bottom: .75rem; }
 :is(#crClaude,#crCodex) details { border-top: 1px solid #8995aa66; }
-:is(#crClaude,#crCodex) summary { cursor: pointer; padding: .8rem 0; }
-:is(#crClaude,#crCodex) summary small { display: block; margin-top: .3rem; font-variant-numeric: tabular-nums; }
+:is(#crClaude,#crCodex) summary { cursor: pointer; padding: .4rem 0; }
+:is(#crClaudeGroups,#crCodexGroups) summary { display: flex; gap: .8rem; align-items: baseline; }
+:is(#crClaudeGroups,#crCodexGroups) summary strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+:is(#crClaudeGroups,#crCodexGroups) summary small { white-space: nowrap; font-variant-numeric: tabular-nums; }
+:is(#crClaude,#crCodex) .cr-help { border: 0; }
+.cr-help > summary { display: inline-block; list-style: none; width: 1.5rem; padding: 0 !important; text-align: center; border: 1px solid currentColor; border-radius: 50%; margin-bottom: .4rem; }
 :is(#crClaude,#crCodex) .cr-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 :is(#crClaude,#crCodex) button[aria-pressed=true] { border-color: var(--cr-input); font-weight: 700; background: rgba(75,135,235,.14); }
 :is(#crClaude,#crCodex) .cr-scroll { overflow: auto; max-height: 24rem; margin: .6rem 0; }

@@ -213,7 +213,7 @@
     return parts.join(" · ");
   }
   function panel(source, key, fields, labels) {
-    return { detail: byId(key), list: byId(key + "Groups"), groups: new Map(), isCodex: source === "codex",
+    return { detail: byId(key), list: byId(key + "Groups"), more: byId(key + "More"), all: false, groups: new Map(), isCodex: source === "codex",
       endpoint: () => "/api/code-run/tokens/" + source + "?hours=" + hours, fields, labels,
       totalOf: r => fields.reduce((n,k) => n + r[k], 0),
       breakdown: r => fields.map((k,i) => labels[i] + " " + fmt(r[k])) };
@@ -221,6 +221,13 @@
   const threads = panel("claude", "crClaude", ["input","cacheWrite","cacheRead","output"], ["Vào","Ghi cache","Đọc cache","Ra"]);
   const sessions = panel("codex", "crCodex", ["input","cached","output"], ["Vào","Cache","Ra"]);
   const panels = [threads, sessions];
+  const TOP = 5;
+  function trim({ groups, list, more, all }) {
+    [...list.children].forEach((box, i) => { box.hidden = !all && i >= TOP; });
+    more.hidden = groups.size <= TOP;
+    more.textContent = all ? "Thu gọn" : "Xem thêm " + (groups.size - TOP) + " luồng";
+  }
+  for (const view of panels) view.more.onclick = () => { view.all = !view.all; trim(view); };
   function makeGroup(id, { endpoint, fields, labels, totalOf, breakdown, isCodex }) {
     const box = node("details"), summary = node("summary"), title = node("strong"), info = node("small");
     const actions = node("div", "", "cr-actions"), notice = node("span"), scroll = node("div", "", "cr-scroll");
@@ -240,8 +247,9 @@
     scroll.append(table);
     actions.append(latest, costly, notice);
     summary.append(title, info);
+    const full = node("small");
     more.hidden = true;
-    box.append(summary, actions, scroll, more);
+    box.append(summary, actions, scroll, more, full);
     let sort = "time", task, signature, loaded = 0, revision;
     function row(r) {
       const tr = node("tr"), work = node("td");
@@ -313,9 +321,10 @@
       const next = JSON.stringify(isCodex ? [g, at] : g);
       if (next === signature) return;
       signature = next;
-      info.textContent = [...(isCodex ? [g.running ? "đang chạy" : "đã xong", "Bắt đầu " + date(g.firstAt)] : []),
-        fmt(g.requests) + " request", fmt(totalOf(g)) + " token", ...breakdown(g),
-        "Gần nhất " + date(g.lastAt)].join(" · ");
+      info.textContent = [...(isCodex && g.running ? ["đang chạy"] : []), compact(totalOf(g)) + " token",
+        new Date(g.lastAt).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" })].join(" · ");
+      full.textContent = ["Bắt đầu " + date(g.firstAt), fmt(g.requests) + " request",
+        fmt(totalOf(g)) + " token", ...breakdown(g)].join(" · ");
       if (box.open) load(false, true);
     }};
   }
@@ -354,6 +363,7 @@
       item.update(g, data.generatedAt, !g.title && n > 1 ? name + " (" + n + ")" : name);
       if (list.children[i] !== item.box) list.insertBefore(item.box, list.children[i] || null);
     });
+    trim(view);
     if (focus?.isConnected && list.contains(focus) && focus !== document.activeElement) focus.focus({ preventScroll: true });
     detail.hidden = false;
   }

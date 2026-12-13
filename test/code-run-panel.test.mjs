@@ -71,6 +71,15 @@ test("Claude details load on demand, keep scroll and sort, and hide on legacy 40
   const second = get("crClaudeGroups").children[1].children[0].children[0];
   assert.equal(second.textContent, "Luồng ở Demo, bắt đầu 08:05 03/12 (2)");
   assert.notEqual(second.textContent, summary.children[0].textContent);
+  const extra = Array.from({ length: 5 }, (_, i) => ({ ...group, id: "x" + i, title: "X" + i }));
+  groups.push(...extra);
+  await tick();
+  const shownRows = () => [...new Set(get("crClaudeGroups").children)].filter(b => !b.hidden).length;
+  assert.equal(shownRows(), 5);
+  assert.equal(get("crClaudeMore").textContent, "Xem thêm 2 luồng");
+  get("crClaudeMore").onclick();
+  assert.equal(shownRows(), 7);
+  assert.equal(get("crClaudeMore").textContent, "Thu gọn");
   box.open = true;
   await box.ontoggle();
   const body = scroll.children[0].children[1];

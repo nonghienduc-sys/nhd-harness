@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/nhd-tabler.css?v=20261113-ck">
   <link rel="stylesheet" href="/nhd-theme-v3.css?v=20261211">
   <link rel="stylesheet" href="/video-queue-panel.css?v=20261213-1">
-  <link rel="stylesheet" href="/code-run-panel.css?v=20261213-10">
+  <link rel="stylesheet" href="/code-run-panel.css?v=20261213-11">
 </head>
 <body>
   <div class="page">
@@ -385,7 +385,8 @@
   <div id="crScope" data-no-vi hidden role="status"></div>
   <div id="crMetrics" data-no-vi hidden></div>
   <section id="crClaude" data-no-vi hidden aria-labelledby="crClaudeTitle">
-    <h3 id="crClaudeTitle">Claude · token từng request</h3>
+    <details class="cr-fold"><summary><strong id="crClaudeTitle">Claude · luồng tốn token nhất</strong></summary>
+    <details class="cr-help"><summary aria-label="Giải thích các số" title="Giải thích các số">?</summary>
     <p>Một request là một lần Claude gửi câu hỏi lên máy chủ rồi nhận trả lời. Một tin nhắn của anh có thể sinh ra nhiều request vì Claude gọi công cụ qua nhiều bước.</p>
     <ul>
       <li><b>Vào</b> là phần chữ mới gửi lên, không lưu cache.</li>
@@ -393,12 +394,19 @@
       <li><b>Đọc cache</b> là phần hội thoại cũ dùng lại. Mỗi request đều đọc lại nên số cộng dồn rất lớn, nhưng chi phí rẻ hơn nhiều so với phần Vào.</li>
       <li><b>Ra</b> là phần Claude viết ra, gồm cả suy nghĩ.</li>
     </ul>
+    </details>
     <div id="crClaudeGroups"></div>
+    <button type="button" id="crClaudeMore" class="btn btn-sm" hidden></button>
+    </details>
   </section>
   <section id="crCodex" data-no-vi hidden aria-labelledby="crCodexTitle">
-    <h3 id="crCodexTitle">Codex: từng phiên, từng request</h3>
+    <details class="cr-fold"><summary><strong id="crCodexTitle">Codex · các phiên gần đây</strong></summary>
+    <details class="cr-help"><summary aria-label="Giải thích các số" title="Giải thích các số">?</summary>
     <p>Vào là token mới, Cache là token đầu vào dùng lại. Ra gồm cả token suy luận.</p>
+    </details>
     <div id="crCodexGroups"></div>
+    <button type="button" id="crCodexMore" class="btn btn-sm" hidden></button>
+    </details>
   </section>
   <div class="cr-grid">
     <div class="card align-self-start">
@@ -529,7 +537,7 @@
   <script src="/roots-panel.js?v=20261120"></script>
   <script src="/lite-updates.js?v=20261109"></script>
   <script src="/chat-health-v2.js?v=20261113-vi"></script>
-  <script src="/code-run-tokens.js?v=20261213-9"></script>
+  <script src="/code-run-tokens.js?v=20261213-10"></script>
   <script src="/automation-panel.js?v=20261213-2"></script>
   <script src="/video-queue-panel.js?v=20261213-1"></script>
   <script src="/code-run-panel.js?v=20261213-6"></script>
