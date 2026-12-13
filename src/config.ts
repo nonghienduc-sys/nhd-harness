@@ -24,6 +24,8 @@ export type AppConfig = {
   videoQueueDir: string;
   gatekeeperBeatPath: string;
   backupBeatPath: string;
+  /** Kho script gọi theo tên của code_run; trống thì dùng <dataDir>/code-scripts. */
+  codeScriptsDir: string;
   tokenStages: { name: string; pattern: string }[];
   writeEnabled: boolean;
   terminalEnabled: boolean;
@@ -104,6 +106,7 @@ function defaults(): AppConfig {
     videoQueueDir: "",
     gatekeeperBeatPath: "",
     backupBeatPath: "",
+    codeScriptsDir: "",
     tokenStages: [],
     knowledgeLocalDir: resolve(DATA_DIR, "knowledge-local"),
     backupDir: resolve(DATA_DIR, "backups"),
@@ -151,6 +154,7 @@ export function loadConfig(): AppConfig {
   if (typeof config.videoQueueDir !== "string") config.videoQueueDir = "";
   if (typeof config.gatekeeperBeatPath !== "string") config.gatekeeperBeatPath = "";
   if (typeof config.backupBeatPath !== "string") config.backupBeatPath = "";
+  if (typeof config.codeScriptsDir !== "string") config.codeScriptsDir = "";
   if (!Array.isArray(config.tokenStages)) config.tokenStages = [];
   const projectCloudflared = resolve(process.cwd(), "runtime", "cloudflared.exe");
   const configuredCloudflared = String(config.cloudflaredPath ?? "");

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { CODE_RUN_LIMITS, codeRunToolAllowed, runCodeScript } from "../code-run.js";
 import { describeTools, saveLongResult } from "../code-run-helpers.js";
+import { listSavedScripts, readSavedScript, savedScriptNames } from "../code-run-scripts.js";
 import { failure, readOnly, result, type ToolRegistryContext } from "./shared.js";
 
 export type CodeRunWiring = {
@@ -30,8 +31,12 @@ const DESCRIPTION = [
 export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
   const config = ctx.runtime.config;
   const open = isOpenAccess(config);
+  const scriptsDir = config.codeScriptsDir || join(config.dataDir ?? "", "code-scripts");
+  const saved = open ? savedScriptNames(scriptsDir).join(", ") : "";
+  // Tên đủ nói việc; cách dùng lấy bằng scripts.list().
+  const savedNote = saved ? ` Saved scripts, check first: scripts.list('keyword'), scripts.name(args): ${saved.length > 240 ? saved.slice(0, 240) + "…" : saved}.` : "";
   ctx.server.registerTool("code_run", {
-    description: open ? `Prefer one script for 3+ pages or files. Use withTab or close only tabs you opened in finally. Async JS can call any tool except code_run, including browser, writes and terminal. Payments, transfers and purchases blocked${credentialGuardActive(config) ? ", password/OTP fields blocked" : ""}. Use await tools.fs_read({path}) or await callTool(name,args). Tool errors throw. Check calls before retrying. No direct require/network. ${HELPERS} ${LONG_RESULT}` : DESCRIPTION,
+    description: open ? `Prefer one script for 3+ pages or files. Use withTab or close only tabs you opened in finally. Async JS can call any tool except code_run, including browser, writes and terminal. Payments, transfers and purchases blocked${credentialGuardActive(config) ? ", password/OTP fields blocked" : ""}. Use await tools.fs_read({path}) or await callTool(name,args). Tool errors throw. Check calls before retrying. No direct require/network. ${HELPERS} ${LONG_RESULT}${savedNote}` : DESCRIPTION,
     inputSchema: {
       code: z.string().min(1).max(CODE_RUN_LIMITS.maxCodeChars),
       task: z.string().trim().min(1).describe("Tên việc tiếng Việt, giữ y nguyên.").optional(),
@@ -86,6 +91,8 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
           }
           return output;
         },
+        readScript: (name) => readSavedScript(scriptsDir, name),
+        listScripts: (query) => listSavedScripts(scriptsDir, query),
         describe: async (names) => describeTools(await wiring.listTools(), names),
         saveResult: async (value, sha) => {
           const file = await saveLongResult(join(config.dataDir, "code-run-results"), value, sha);

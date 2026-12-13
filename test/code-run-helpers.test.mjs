@@ -157,3 +157,14 @@ test("a long result goes to a file in full, with secrets masked", async t => {
 test("every retryable tool is a read", () => {
   assert.ok(RETRYABLE_TOOLS.every(name => !/click|fill|edit|action|apply|execute|upload|tab$/.test(name)));
 });
+
+test("withTab waits for the open lock, but never reopens after another error", async () => {
+  let n = 0;
+  const busy = browser({ "coc_coc_tab:open": async () => ++n < 2 ? error("Resource is busy: browser:coccoc:tab:new is locked by task x in background mode (write).") : undefined });
+  assert.equal((await run("return await withTab('https://example.com/', async () => 1, {browser:'b-1'})", busy.deps)).value, 1);
+  assert.equal(n, 2);
+  let m = 0;
+  const lost = browser({ "coc_coc_tab:open": async () => { m++; return error("bridge_missing: mất nối"); } });
+  assert.equal((await run("return await withTab('https://example.com/', async () => 1, {browser:'b-1'})", lost.deps)).ok, false);
+  assert.equal(m, 1);
+});

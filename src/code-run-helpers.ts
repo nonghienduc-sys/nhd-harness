@@ -65,7 +65,12 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
   };
   const withTab = async (url, fn, { browser, waitText, waitMs } = {}) => {
     const id = browser || await chromeId();
-    const opened = await callTool("coc_coc_tab", { action: "open", url: String(url), browser: id, active: false, agent_window: true }, { own: true });
+    // "Resource is busy" is refused before the tab opens, so asking again cannot open two.
+    let opened;
+    for (let i = 1; !opened; i++) {
+      try { opened = await callTool("coc_coc_tab", { action: "open", url: String(url), browser: id, active: false, agent_window: true }, { own: true }); }
+      catch (e) { if (i >= 12 || !/^Resource is busy:/.test(msg(e))) throw e; await wait(1500); }
+    }
     const tabId = opened.tab_id;
     if (typeof tabId !== "number") throw new Error("Mở tab không trả tab_id: " + JSON.stringify(opened).slice(0, 300));
     const t = tabOf(tabId, id);
@@ -87,7 +92,16 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
       else await ask({ type: "closed", tabId });
     }
   };
-  Object.assign(globalThis, { wait, help, retry, chromeId, withTab, useTab: (tabId, browser) => tabOf(tabId, browser) });
+  const loaded = new Map();
+  const load = (name) => {
+    if (!loaded.has(name)) loaded.set(name, ask({ type: "script", name }).then((src) => (0, eval)("(async (args) => {" + src + "\n})\n//# sourceURL=" + name + ".js")));
+    return loaded.get(name);
+  };
+  // "then" must stay undefined, or awaiting the object would look like a promise.
+  const scripts = new Proxy({}, { get: (_t, name) => typeof name !== "string" || name === "then" ? undefined
+    : name === "list" ? (query = "") => ask({ type: "scripts", query: String(query) })
+    : async (args = {}) => (await load(name))(args) });
+  Object.assign(globalThis, { scripts, wait, help, retry, chromeId, withTab, useTab: (tabId, browser) => tabOf(tabId, browser) });
 })`;
 
 /** What tools return and the traps a schema does not show. Parameters come from the live schema. */

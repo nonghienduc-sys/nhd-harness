@@ -40,6 +40,9 @@ export type CodeRunDeps = {
   describe?: (names: string[]) => Promise<string[]>;
   /** Ghi kết quả dài ra tệp, trả đường dẫn fs_read đọc được, hoặc null. */
   saveResult?: (value: unknown, codeSha256: string) => Promise<string | null>;
+  /** Kho script gọi theo tên: mã nguồn, và danh sách kèm chú thích. */
+  readScript?: (name: string) => Promise<string>;
+  listScripts?: (query: string) => Promise<unknown>;
 };
 
 export type CodeRunCall = { name: string; status: "not_started" | "unfinished" | "ok" | "err"; ok: boolean; ms: number; error?: string };
@@ -65,6 +68,8 @@ export type CodeRunResult = {
 export const CODE_RUN_LIMITS = {
   timeoutMs: { def: 60_000, min: 1_000, max: 600_000 },
   maxCalls: { def: 50, min: 1, max: 200 },
+  // Script trong kho đọc trang dài: người gọi không đặt trần thì nới tới đây, dưới mốc 85 giây đường truyền cắt.
+  savedScriptTimeoutMs: 82_000,
   maxResultChars: { def: 8_000, min: 200, max: 50_000 },
   maxCodeChars: 20_000,
   maxConcurrency: 4,
@@ -163,8 +168,8 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
   const code = String(options.code ?? "");
   const started = Date.now();
   const codeSha256 = createHash("sha256").update(code, "utf8").digest("hex");
-  const timeoutMs = clamp(options.timeoutMs, CODE_RUN_LIMITS.timeoutMs);
-  const maxCalls = clamp(options.maxCalls, CODE_RUN_LIMITS.maxCalls);
+  let timeoutMs = clamp(options.timeoutMs, CODE_RUN_LIMITS.timeoutMs);
+  let maxCalls = clamp(options.maxCalls, CODE_RUN_LIMITS.maxCalls);
   const maxResultChars = clamp(options.maxResultChars, CODE_RUN_LIMITS.maxResultChars);
   const logs: string[] = [];
   const calls: CodeRunCall[] = [];
@@ -230,7 +235,14 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
       resolveRun(result);
     };
     const expire = () => finish({ ok: false, error: `Quá thời gian ${timeoutMs} ms, đã dừng tiến trình mã.` }, undefined, true);
-    const wall = setTimeout(expire, timeoutMs);
+    let wall = setTimeout(expire, timeoutMs);
+    const widenForSavedScript = () => {
+      if (options.maxCalls === undefined) maxCalls = CODE_RUN_LIMITS.maxCalls.max;
+      if (options.timeoutMs !== undefined || timeoutMs === CODE_RUN_LIMITS.savedScriptTimeoutMs) return;
+      timeoutMs = CODE_RUN_LIMITS.savedScriptTimeoutMs;
+      clearTimeout(wall);
+      wall = setTimeout(expire, timeoutMs - (Date.now() - started));
+    };
     const stopped = () => {
       if (!settled && Date.now() - started >= timeoutMs) expire();
       return settled;
@@ -312,6 +324,10 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
         const names = Array.isArray(m.names) ? m.names.filter((n: unknown) => typeof n === "string") : [];
         (deps.describe ? deps.describe(names) : Promise.reject(new Error("help() không có ở lượt chạy này.")))
           .then(value => reply(m.id, { ok: true, value: value.join("\n") }), e => reply(m.id, { ok: false, error: String(e?.message ?? e) }));
+      } else if (m.type === "script" || m.type === "scripts") {
+        const work = m.type === "script" ? deps.readScript?.(String(m.name)) : deps.listScripts?.(String(m.query ?? ""));
+        (work ?? Promise.reject(new Error("Kho script không có ở lượt chạy này.")))
+          .then(value => { if (m.type === "script") widenForSavedScript(); reply(m.id, { ok: true, value }); }, e => reply(m.id, { ok: false, error: String(e?.message ?? e) }));
       } else if (m.type === "chrome") {
         installedChromeMajors().then(majors => reply(m.id, { ok: true, value: { fixed: process.env.NHD_CHROME_BROWSER_ID || null, majors } }),
           e => reply(m.id, { ok: false, error: String(e) }));
