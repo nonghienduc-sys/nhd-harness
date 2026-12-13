@@ -52,6 +52,19 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
       tabId, browser, inspect,
       read: async (maxChars = 20000) => String((await inspect({ op: "snapshot", max_chars: clamp(maxChars, 1000, 100000) })).text ?? "").slice(0, Math.max(0, maxChars)),
       controls: async (query, limit = 200) => (await inspect({ op: "inspect", limit: clamp(limit, 1, 500), ...(query ? { query: String(query) } : {}) })).controls || [],
+      // dy > 0 goes down. selectorId: any item inside the list or chat to move. Two stops in a row is the real end, because feeds load late.
+      scroll: async (dy = 800, { selectorId, dx, times = 1, delay = 800 } = {}) => {
+        let moved = 0, still = 0, last;
+        for (let i = 0, n = clamp(times, 1, 50); i < n; i++) {
+          if (i) await wait(delay);
+          last = await callTool("coc_coc_action", { action: "scroll", tab_id: tabId, browser, delta_y: Number(dy) || 0, ...(dx ? { delta_x: Number(dx) } : {}), ...(selectorId ? { selector_id: selectorId } : {}) });
+          const step = last.moved ? (dy ? last.moved.y : last.moved.x) : 0;
+          moved += step;
+          still = last.moved && !step ? still + 1 : 0;
+          if (still > 1) break;
+        }
+        return { moved, atEnd: last.atEnd, area: last.area };
+      },
       waitText: async (text, ms = 15000) => {
         const until = Date.now() + ms, want = [text].flat(), hit = (s) => want.some((w) => w instanceof RegExp ? s.search(w) >= 0 : s.includes(String(w)));
         for (;;) {

@@ -1,3 +1,9 @@
+## 0.25.2
+
+- `coc_coc_action` scroll moves the open dialog or the main scrolling area when the page itself does not scroll. With `selector_id` and a delta it moves the list, chat or panel that holds the item. It returns `moved`, `area` and `atEnd`. Page Up/Down, Home and End use the same logic, and inspect no longer lists scrollbars.
+
+- Code mode scripts get `t.scroll(dy, {selectorId, times})`. The AI instructions say to scroll this way and never to click a scrollbar.
+
 ## 0.24.97
 
 - Control Center warns on every page when the gatekeeper script is silent for over an hour during working hours, the video queue stands still for over two hours, or the daily backup failed or is older than 36 hours. Set `gatekeeperBeatPath` and `backupBeatPath` to the scripts' JSONL run logs.

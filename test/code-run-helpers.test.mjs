@@ -168,3 +168,16 @@ test("withTab waits for the open lock, but never reopens after another error", a
   assert.equal((await run("return await withTab('https://example.com/', async () => 1, {browser:'b-1'})", lost.deps)).ok, false);
   assert.equal(m, 1);
 });
+
+test("t.scroll sends background scrolls and stops after the area stays still twice", async () => {
+  const left = [800, 300, 0, 0, 0];
+  const { deps, calls } = browser({ "coc_coc_action:scroll": args => {
+    const y = left.shift();
+    return out({ ok: true, area: "page", moved: { x: 0, y }, atEnd: y < args.delta_y });
+  } });
+  const r = await run("return await useTab(7, 'b-1').scroll(800, {selectorId:'s', times:9, delay:1})", deps);
+  assert.deepEqual(r.value, { moved: 1100, atEnd: true, area: "page" }, JSON.stringify(r));
+  const sent = calls.filter(c => c.name === "coc_coc_action");
+  assert.equal(sent.length, 4);
+  assert.deepEqual(sent[0].args, { action: "scroll", tab_id: 7, browser: "b-1", delta_y: 800, selector_id: "s" });
+});

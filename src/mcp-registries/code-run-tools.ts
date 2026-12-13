@@ -17,7 +17,7 @@ export type CodeRunWiring = {
 /** Screenshots cost many tokens, so a script returns them only on request. */
 const MAX_IMAGES = 4;
 
-const HELPERS = "Helpers: help('tool'), wait(ms), retry(read,args), withTab(url, async t=>…): t.read(), t.controls(query), t.waitText(text).";
+const HELPERS = "Helpers: help('tool'), wait(ms), retry(read,args), withTab(url, async t=>…): t.read(), t.controls(query), t.waitText(text), t.scroll(dy,{selectorId}).";
 const LONG_RESULT = "Long values: fs_read resultFile.";
 
 const DESCRIPTION = [

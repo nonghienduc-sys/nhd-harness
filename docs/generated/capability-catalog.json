@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.25.1",
+  "version": "0.25.2",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
@@ -300,7 +300,7 @@
         "coc-coc-extension"
       ],
       "annotation": "webNavigation",
-      "description": "DOM/CDP controls. click: one real mouse click in a background tab (selector_id, optional x_ratio); returns what changed; never repeat when clicked is true/unknown. digits/type real, ASCII only (else paste via coc_coc_edit_text); x_ratio needs selector_id, plus key for press. Errors carry da_go_chu. Enter/handle_dialog require moderate task authorization. handle_dialog: explicit tab_id; accept=false default, true accepts. No arbitrary JavaScript."
+      "description": "scroll: delta_y (+down); selector_id: an item in the list/chat to move. Never click scrollbars. click: one real background click (selector_id, x_ratio?); returns changes; never repeat when clicked is true/unknown. digits/type real, ASCII only (else paste via coc_coc_edit_text); x_ratio needs selector_id, plus key for press. Errors carry da_go_chu. Enter/handle_dialog require moderate task authorization. handle_dialog: explicit tab_id; accept defaults false."
     },
     {
       "name": "coc_coc_browsers",
