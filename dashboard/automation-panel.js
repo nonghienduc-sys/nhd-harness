@@ -23,7 +23,8 @@
     busy = true;
     try {
       const response = await fetch("/api/automation", { cache: "no-store", signal: AbortSignal.timeout(15000) });
-      if (response.status === 404) return; // Backend from before this page was added.
+      // A backend from before this page was added answers 404 or the dashboard HTML.
+      if (response.status === 404 || (response.ok && !(response.headers.get("content-type") || "").includes("json"))) return;
       if (!response.ok) throw new Error();
       const data = await response.json();
       render(data.alerts);
