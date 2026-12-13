@@ -1,7 +1,9 @@
 import { codeRunMonitor, codeRunSession } from "../code-run-monitor.js";
 import { isOpenAccess, credentialGuardActive } from "../access-mode.js";
+import { join } from "node:path";
 import { z } from "zod";
 import { CODE_RUN_LIMITS, codeRunToolAllowed, runCodeScript } from "../code-run.js";
+import { describeTools, saveLongResult } from "../code-run-helpers.js";
 import { failure, readOnly, result, type ToolRegistryContext } from "./shared.js";
 
 export type CodeRunWiring = {
@@ -14,18 +16,22 @@ export type CodeRunWiring = {
 /** Screenshots cost many tokens, so a script returns them only on request. */
 const MAX_IMAGES = 4;
 
+const HELPERS = "Helpers: help('tool'), wait(ms), retry(read,args), withTab(url, async t=>…): t.read(), t.controls(query), t.waitText(text).";
+const LONG_RESULT = "Long values: fs_read resultFile.";
+
 const DESCRIPTION = [
-  "Run async JS that chains/parallelizes READ-ONLY local tools; only the returned value comes back.",
+  "Run async JS that chains READ-ONLY local tools; only the returned value comes back.",
   "Call `await tools.fs_read({path})` or `callTool(name,args)`; tool errors throw.",
-  "Each call returns the tool's structuredContent, uncompacted: fs_list {entries:[{name,path,type,size}]}, fs_read {text}, fs_search {hits:[{path,excerpt}]}, fs_stat {type,size,hash}.",
-  `Writes, previews, terminal, browser are refused; each call passes the governor. No require/network. ${CODE_RUN_LIMITS.maxConcurrency} parallel calls.`,
+  "Calls return uncompacted structuredContent: fs_list {entries:[{name,path,type,size}]}, fs_read {text}, fs_search {hits:[{path,excerpt}]}, fs_stat {type,size,hash}.",
+  `Writes, previews, terminal, browser are refused. No require/network. ${CODE_RUN_LIMITS.maxConcurrency} parallel calls.`,
+  "Also help('tool').", LONG_RESULT,
 ].join(" ");
 
 export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
   const config = ctx.runtime.config;
   const open = isOpenAccess(config);
   ctx.server.registerTool("code_run", {
-    description: open ? `Prefer one script for 3+ pages or files. Open tabs, read, then close only tabs you opened in finally. Async JS can call any tool except code_run, including browser, writes and terminal. Payments, transfers and purchases blocked${credentialGuardActive(config) ? ", password/OTP fields blocked" : ""}. Use await tools.fs_read({path}) or await callTool(name,args). Tool errors throw. Check calls before retrying. No direct require/network.` : DESCRIPTION,
+    description: open ? `Prefer one script for 3+ pages or files. Use withTab or close only tabs you opened in finally. Async JS can call any tool except code_run, including browser, writes and terminal. Payments, transfers and purchases blocked${credentialGuardActive(config) ? ", password/OTP fields blocked" : ""}. Use await tools.fs_read({path}) or await callTool(name,args). Tool errors throw. Check calls before retrying. No direct require/network. ${HELPERS} ${LONG_RESULT}` : DESCRIPTION,
     inputSchema: {
       code: z.string().min(1).max(CODE_RUN_LIMITS.maxCodeChars),
       task: z.string().trim().min(1).describe("Tên việc tiếng Việt, giữ y nguyên.").optional(),
@@ -79,6 +85,12 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
             if (images.length > MAX_IMAGES) images.shift();
           }
           return output;
+        },
+        describe: async (names) => describeTools(await wiring.listTools(), names),
+        saveResult: async (value, sha) => {
+          const file = await saveLongResult(join(config.dataDir, "code-run-results"), value, sha);
+          // Chỉ báo đường dẫn khi fs_read đọc được nó với cấu hình roots hiện tại.
+          try { return ctx.runtime.files.resolvePath(file); } catch { return null; }
         },
       });
       try {

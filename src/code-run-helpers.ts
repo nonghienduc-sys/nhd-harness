@@ -1,0 +1,185 @@
+// Hàm sẵn cho script code_run. Hàm chạy trong vùng cách ly, gọi tool qua callTool bình thường nên
+// mọi cổng (chặn thanh toán, checkTool, governor) vẫn áp dụng. Đồng hồ chờ do tiến trình cha giữ.
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { redactSecrets } from "./sbce-core.js";
+import { redact } from "./security.js";
+
+export const MAX_WAIT_MS = 60_000;
+
+/** Tools that only read. retry() refuses anything else, because repeating a write can send twice. */
+export const RETRYABLE_TOOLS = [
+  "coc_coc_browsers", "coc_coc_status", "coc_coc_inspect", "browser_status", "browser_inspect",
+  "fs_list", "fs_stat", "fs_read", "fs_search", "office_read",
+] as const;
+
+/**
+ * Runs inside the vm context after the base bootstrap. `ask(m)` sends a message to the parent
+ * and resolves with its reply.
+ */
+export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
+  const READS = new Set(${JSON.stringify(RETRYABLE_TOOLS)});
+  const TRANSIENT = /bridge_missing|page_slow|not.connected|tab_sleeping|timed? ?out|ECONN|temporar/i;
+  const msg = (e) => String(e && e.message || e);
+  const wait = (ms) => ask({ type: "wait", ms: Number(ms) || 0 });
+  const help = (...names) => ask({ type: "help", names: names.flat().map(String) });
+  const isRead = (name, args) => READS.has(name) || (name === "coc_coc_tab" && args && args.action === "list");
+  const retry = async (name, args = {}, { times = 4, delay = 700 } = {}) => {
+    if (!isRead(name, args)) throw new Error("retry() chỉ dùng cho lệnh đọc; " + name + " có thể làm hai lần. Gọi một lần rồi đọc lại để kiểm.");
+    const max = Math.min(10, Math.max(1, Number(times) || 1));
+    for (let i = 1; ; i++) {
+      try { return await callTool(name, args); }
+      catch (e) { if (i >= max || !TRANSIENT.test(msg(e))) throw e; }
+      await wait(delay);
+    }
+  };
+  let chrome;
+  const chromeId = () => chrome ??= (async () => {
+    const { fixed, majors } = await ask({ type: "chrome" });
+    if (fixed) return fixed;
+    const all = (await retry("coc_coc_browsers")).browsers || [];
+    const ok = all.filter((b) => b.browserId && !/c[oố]c[\s_-]*c[oố]c/i.test([b.browser, b.label, b.userAgent].join(" "))
+      && (!majors.length || majors.includes(Number((/\bChrome\/(\d+)/.exec(b.userAgent || "") || [])[1]))));
+    if (ok.length === 1) return ok[0].browserId;
+    chrome = undefined;
+    throw new Error("Không xác định được đúng một Google Chrome (" + ok.length + " khớp). Truyền {browser: browserId}. Đang nối: " +
+      JSON.stringify(all.map((b) => ({ browserId: b.browserId, ua: (/Chrome\/\d+/.exec(b.userAgent || "") || [])[0] }))));
+  })().catch((e) => { chrome = undefined; throw e; });
+  const tabOf = (tabId, browser) => {
+    const inspect = (args) => retry("coc_coc_inspect", { tab_id: tabId, browser, ...args });
+    const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.floor(Number(v) || lo)));
+    return {
+      tabId, browser, inspect,
+      read: async (maxChars = 20000) => String((await inspect({ op: "snapshot", max_chars: clamp(maxChars, 1000, 100000) })).text ?? "").slice(0, Math.max(0, maxChars)),
+      controls: async (query, limit = 200) => (await inspect({ op: "inspect", limit: clamp(limit, 1, 500), ...(query ? { query: String(query) } : {}) })).controls || [],
+      waitText: async (text, ms = 15000) => {
+        const until = Date.now() + ms, want = [text].flat(), hit = (s) => want.some((w) => w instanceof RegExp ? s.search(w) >= 0 : s.includes(String(w)));
+        for (;;) {
+          const s = String((await inspect({ op: "snapshot", max_chars: 100000 })).text ?? "");
+          if (hit(s)) return s;
+          if (Date.now() >= until) throw new Error("Chờ " + ms + " ms không thấy: " + want.join(" | ") + ". Đầu trang: " + s.slice(0, 300));
+          await wait(700);
+        }
+      },
+    };
+  };
+  const withTab = async (url, fn, { browser, waitText, waitMs } = {}) => {
+    const id = browser || await chromeId();
+    const opened = await callTool("coc_coc_tab", { action: "open", url: String(url), browser: id, active: false, agent_window: true }, { own: true });
+    const tabId = opened.tab_id;
+    if (typeof tabId !== "number") throw new Error("Mở tab không trả tab_id: " + JSON.stringify(opened).slice(0, 300));
+    const t = tabOf(tabId, id);
+    let failed = false;
+    try {
+      await retry("coc_coc_inspect", { op: "page", tab_id: tabId, browser: id }, { times: 10, delay: 1000 });
+      if (waitText) await t.waitText(waitText, waitMs);
+      return await fn(t);
+    } catch (e) { failed = true; throw e; }
+    finally {
+      // A close can report an error after the tab is gone, so the tab list decides.
+      let why = "";
+      try { const r = await callTool("coc_coc_tab", { action: "close", tab_id: tabId, browser: id }); if (r && r.ok === false) why = String(r.reason); } catch (e) { why = msg(e); }
+      for (let i = 0; why && i < 4; i++) {
+        try { const r = await callTool("coc_coc_tab", { action: "list", browser: id }); if (Array.isArray(r.tabs) && !r.tabs.some((x) => x.tabId === tabId)) { why = ""; break; } } catch {}
+        await wait(1000);
+      }
+      if (why) console.log("CHƯA ĐÓNG tab " + tabId + (failed ? " (script lỗi)" : "") + ": " + why);
+      else await ask({ type: "closed", tabId });
+    }
+  };
+  Object.assign(globalThis, { wait, help, retry, chromeId, withTab, useTab: (tabId, browser) => tabOf(tabId, browser) });
+})`;
+
+/** What tools return and the traps a schema does not show. Parameters come from the live schema. */
+const NOTES: Record<string, string> = {
+  coc_coc_browsers: "Returns {browsers:[{browserId,browser,label,userAgent}]}. chromeId() picks the installed Google Chrome.",
+  coc_coc_tab: "list returns {tabs:[{tabId,browserId,url,title}]}; open returns {tab_id,da_noi}. da_noi:false = wait and reuse tab_id, never open again. Use active:false, agent_window:true. close keeps a tab with unsent text (unsaved_changes) unless accept_dialog:true, which drops that text. Prefer withTab().",
+  coc_coc_inspect: "inspect returns {controls:[{selectorId,tag,role,name,text,value,href}]}, cut silently at limit; snapshot returns {text}; needs tab_id and browser. selectorId expires on redraw: inspect again. Background tabs cannot take screenshots.",
+  coc_coc_click: "Do not click again when clicked is true or unknown; inspect first.",
+  coc_coc_action: "press needs key; type is ASCII only; x_ratio needs selector_id, plus key when action is press. Do not repeat when the result is unknown.",
+  coc_coc_fill: "Facebook/Draft.js editors: mode:paste, clear_first:true, then read the text back.",
+  coc_coc_edit_text: "Facebook/Draft.js editors: mode:paste, clear_first:true, then read the text back.",
+  coc_coc_upload_file: "Business Suite: method:debugger without selector.",
+  fs_list: "Returns {entries:[{name,path,type,size,modifiedAt}]}.",
+  fs_read: "Returns {text,redacted}. Default is lines 1-400 only: pass end_line for more. Never write back text with [REDACTED].",
+  fs_search: "Returns {hits:[{path,excerpt}]} from an index that can be stale.",
+  fs_stat: "Returns {type,size,hash}.",
+  terminal_execute: "PowerShell 5.1: no && or ||.",
+};
+
+const scalar = (s: any): string => {
+  if (s.const !== undefined) return JSON.stringify(s.const);
+  if (Array.isArray(s.enum)) return s.enum.join("|");
+  if (Array.isArray(s.anyOf ?? s.oneOf)) return (s.anyOf ?? s.oneOf).map(scalar).join(" | ");
+  if (s.type === "array") return `[${scalar(s.items ?? {})}]`;
+  if (s.type === "object" || s.properties) return s.properties ? `{${fields(s)}}` : "object";
+  const low = s.minimum ?? (s.exclusiveMinimum === undefined ? undefined : `>${s.exclusiveMinimum}`);
+  const big = (n: unknown) => typeof n === "number" && Math.abs(n) >= Number.MAX_SAFE_INTEGER;
+  if (s.type === "integer" || s.type === "number") {
+    const a = big(low) ? undefined : low, b = big(s.maximum) ? undefined : s.maximum;
+    return (s.type === "integer" ? "int" : "num") + (a === undefined && b === undefined ? "" : ` ${a ?? ""}..${b ?? ""}`);
+  }
+  if (s.type === "string") return "str" + (s.maxLength ? `≤${s.maxLength}` : "");
+  return String(s.type ?? "any");
+};
+const fields = (s: any): string => {
+  const required = new Set<string>(Array.isArray(s.required) ? s.required : []);
+  return Object.entries(s.properties ?? {}).map(([k, v]) => `${k}${required.has(k) ? "" : "?"}: ${scalar(v)}`).join(", ");
+};
+
+/** One line per tool: "fs_read(path: str, start_line?: int 1..) — Returns {text}". */
+export function compactToolHelp(tool: { name: string; description?: string; inputSchema?: any }, maxChars = 1_400): string {
+  const note = NOTES[tool.name] ?? (tool.description ?? "").split(/(?<=\.)\s/)[0].slice(0, 200);
+  const signature = `${tool.name}(${fields(tool.inputSchema ?? {})})`;
+  const room = maxChars - note.length - 3;
+  return `${signature.length > room ? signature.slice(0, room - 16) + "… tool_describe)" : signature}${note ? " — " + note : ""}`;
+}
+
+/** Closest names first, so a wrong name costs no extra round trip. */
+export function describeTools(tools: any[], names: string[]): string[] {
+  const list = names.length ? names.slice(0, 12) : Object.keys(NOTES);
+  return list.map(name => {
+    const tool = tools.find(t => t.name === name);
+    if (tool) return compactToolHelp(tool);
+    const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 1);
+    const near = tools.map(t => ({ name: String(t.name), hit: words.filter(w => String(t.name).includes(w)).length }))
+      .filter(t => t.hit > 0).sort((a, b) => b.hit - a.hit).slice(0, 8).map(t => t.name);
+    return `${name}: không có công cụ này.${near.length ? " Gần giống: " + near.join(", ") : ""}`;
+  });
+}
+
+/** Major versions installed on this machine; Cốc Cốc reports itself as another Chrome version. */
+export async function installedChromeMajors(): Promise<number[]> {
+  const roots = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA]
+    .filter((p): p is string => !!p).map(p => join(p, "Google", "Chrome", "Application"));
+  const majors = new Set<number>();
+  for (const root of roots) {
+    const names = await readdir(root).catch(() => [] as string[]);
+    if (!names.includes("chrome.exe")) continue;
+    for (const name of names) if (/^\d+(\.\d+){3}$/.test(name)) majors.add(Number(name.split(".")[0]));
+  }
+  return [...majors];
+}
+
+/** Short outline of a value that went to a file. */
+export function valueShape(value: unknown): string {
+  if (typeof value === "string") return `string(${value.length})`;
+  if (Array.isArray(value)) {
+    const first = value[0];
+    const inner = first && typeof first === "object" && !Array.isArray(first) ? `{${Object.keys(first).slice(0, 20).join(",")}}` : typeof first;
+    return `array(${value.length})${value.length ? " of " + inner : ""}`;
+  }
+  if (value && typeof value === "object") return `{${Object.entries(value).slice(0, 20)
+    .map(([k, v]) => `${k}: ${Array.isArray(v) ? `array(${v.length})` : typeof v === "string" ? `string(${v.length})` : typeof v}`).join(", ")}}`;
+  return typeof value;
+}
+
+/** Writes one line per row (or plain text), so fs_read line ranges can page through it. */
+export async function saveLongResult(dir: string, value: unknown, codeSha256: string): Promise<string> {
+  await mkdir(dir, { recursive: true });
+  const text = typeof value === "string" ? value : JSON.stringify(value, null, 1);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const file = join(dir, `${stamp}_${codeSha256.slice(0, 8)}.${typeof value === "string" ? "txt" : "json"}`);
+  await writeFile(file, redact(redactSecrets(text)), { encoding: "utf8", flag: "wx" });
+  return file;
+}
