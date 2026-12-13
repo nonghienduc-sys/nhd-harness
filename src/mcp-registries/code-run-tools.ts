@@ -11,6 +11,9 @@ export type CodeRunWiring = {
   audit?: (detail: Record<string, unknown>) => void;
 };
 
+/** Screenshots cost many tokens, so a script returns them only on request. */
+const MAX_IMAGES = 4;
+
 const DESCRIPTION = [
   "Run async JS that chains/parallelizes READ-ONLY local tools; only the returned value comes back.",
   "Call `await tools.fs_read({path})` or `callTool(name,args)`; tool errors throw.",
@@ -29,6 +32,7 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
       timeout_ms: z.number().int().min(CODE_RUN_LIMITS.timeoutMs.min).max(CODE_RUN_LIMITS.timeoutMs.max).optional(),
       max_calls: z.number().int().min(CODE_RUN_LIMITS.maxCalls.min).max(CODE_RUN_LIMITS.maxCalls.max).optional(),
       max_result_chars: z.number().int().min(CODE_RUN_LIMITS.maxResultChars.min).max(CODE_RUN_LIMITS.maxResultChars.max).optional(),
+      ...(open ? { images: z.boolean().describe(`Return the last ${MAX_IMAGES} images produced by tools in the script.`).optional() } : {}),
       task_run_id: z.string().max(256).optional(),
     },
     annotations: open ? { readOnlyHint: false, destructiveHint: true, openWorldHint: true } : readOnly,
@@ -58,14 +62,23 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
       }
       const monitor = codeRunMonitor.begin(input.task_run_id, { task: input.task, objective, client: wiring.clientName?.(),
         session: codeRunSession(extra?._meta, extra?.requestInfo?.headers) });
+      const images: any[] = [];
+      let imageCount = 0;
       const run = await runCodeScript({
         code: input.code, timeoutMs: input.timeout_ms, maxCalls: input.max_calls, maxResultChars: input.max_result_chars,
       }, {
         onEvent: monitor,
         checkTool: async (name) => codeRunToolAllowed(name, await annotationsOf(name), open && isOpenAccess(config)),
-        callTool: (name, args) => {
+        callTool: async (name, args) => {
           const withRun = input.task_run_id && args.task_run_id === undefined ? { ...args, task_run_id: input.task_run_id } : args;
-          return wiring.innerCall(name, withRun, extra);
+          const output = await wiring.innerCall(name, withRun, extra);
+          if (input.images === true && Array.isArray(output?.content)) for (const block of output.content) {
+            if (block?.type !== "image" || !block.data) continue;
+            imageCount++;
+            images.push({ type: "image", data: block.data, mimeType: block.mimeType });
+            if (images.length > MAX_IMAGES) images.shift();
+          }
+          return output;
         },
       });
       try {
@@ -73,7 +86,9 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
           calls: run.calls.slice(0, 50).map(c => `${/^[\w.-]{1,256}$/.test(c.name) ? c.name : "tool"}:${c.status}`),
           elapsedMs: run.elapsedMs });
       } catch { /* audit best-effort */ }
-      return run.ok ? result(run) : { ...result(run), isError: true };
+      const output = result(imageCount > images.length ? { ...run, imagesDropped: imageCount - images.length } : run);
+      const content = [...output.content, ...images];
+      return run.ok ? { ...output, content } : { ...output, content, isError: true };
     } catch (e) { return failure(e); }
   });
 }

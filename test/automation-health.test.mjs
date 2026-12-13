@@ -73,7 +73,7 @@ test("banner uses plain text, hides when clear and reports a failed check", asyn
   }
   const nodes = {}, unsafe = "<img src=x>";
   const period = { runs: 5, paidRuns: 1, tokens: 1000 };
-  let tick, response = { ok: true, json: async () => ({ alerts: [{ id: "x", text: unsafe }], gatekeeper: { day: period, week: period } }) };
+  let tick, response = { ok: true, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ alerts: [{ id: "x", text: unsafe }], gatekeeper: { day: period, week: period } }) };
   vm.runInNewContext(await readFile("dashboard/automation-panel.js", "utf8"), {
     AbortSignal, setInterval: cb => { tick = cb; }, fetch: async () => response,
     document: { getElementById: id => nodes[id] ??= new Element(), createElement: () => new Element(), addEventListener() {} }
@@ -84,7 +84,7 @@ test("banner uses plain text, hides when clear and reports a failed check", asyn
   assert.equal(banner.children[0].textContent, unsafe);
   assert.equal(banner.hidden, false);
   assert.match(nodes.crGatekeeper.children[0].textContent, /5 lượt, 1 lượt có gọi Claude, 1\.000 token/);
-  response = { ok: true, json: async () => ({ alerts: [], gatekeeper: null }) };
+  response = { ok: true, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ alerts: [], gatekeeper: null }) };
   await tick(); await settle();
   assert.equal(banner.hidden, true);
   response = { ok: false, status: 503 };

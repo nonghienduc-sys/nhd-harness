@@ -1,3 +1,4 @@
+import { DEFAULT_CODE_ONLY, codeOnlyActive, codeOnlyExposed } from "./code-only.js";
 import { readVideoQueue } from "./video-queue.js";
 import { readAutomation } from "./automation-health.js";
 import { codeRunMonitor } from "./code-run-monitor.js";
@@ -275,6 +276,31 @@ app.put("/api/roots", (request, response) => {
     return response.json({ ok: true, roots: config.roots });
   } catch (error) {
     return response.status(400).json({ error: error instanceof Error ? error.message : String(error) });
+  }
+});
+
+// Code-only mode is an owner switch: localhost dashboard only, no MCP tool changes it.
+const codeOnlyStatus = () => ({
+  enabled: config.codeOnly?.enabled === true, active: codeOnlyActive(config),
+  exposedTools: [...codeOnlyExposed(config.codeOnly)], exemptClients: config.codeOnly?.exemptClients ?? DEFAULT_CODE_ONLY.exemptClients,
+});
+app.get("/api/code-only", (_request, response) => response.json(codeOnlyStatus()));
+app.put("/api/code-only", (request, response) => {
+  const origin = request.headers.origin;
+  if (origin && !["http://127.0.0.1:" + config.port, "http://localhost:" + config.port].includes(origin))
+    return response.status(403).json({ error: "Từ chối: Origin không phải dashboard trên máy này." });
+  if (!request.is("application/json"))
+    return response.status(415).json({ error: "Yêu cầu Content-Type: application/json." });
+  if (typeof request.body?.enabled !== "boolean")
+    return response.status(400).json({ error: "enabled phải là true hoặc false." });
+  try {
+    const next = { ...DEFAULT_CODE_ONLY, ...config.codeOnly, enabled: request.body.enabled };
+    saveConfig({ ...config, codeOnly: next });
+    config.codeOnly = next;
+    store.audit("config", "code_only_updated", { enabled: next.enabled });
+    return response.json(codeOnlyStatus());
+  } catch (error) {
+    return response.status(500).json({ error: error instanceof Error ? error.message : String(error) });
   }
 });
 

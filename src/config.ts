@@ -1,3 +1,4 @@
+import { DEFAULT_CODE_ONLY, type CodeOnlySettings } from "./code-only.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { DEFAULT as DEFAULT_ACCESS_MODE, type AccessModeSettings } from "./access-mode.js";
@@ -39,6 +40,7 @@ export type AppConfig = {
   contextDiet?: ContextDietSettings;
   composerDraftGuard?: ComposerDraftGuardSettings;
   accessMode?: AccessModeSettings;
+  codeOnly?: CodeOnlySettings;
   documentTemplateTools?: { python?: string; buildScript?: string; formatCheckScript?: string };
   tunnelEnabled: boolean;
   openAiSecureTunnelEnabled: boolean;
@@ -121,6 +123,7 @@ function defaults(): AppConfig {
     contextDiet: { ...DEFAULT_CONTEXT_DIET },
     composerDraftGuard: { ...DEFAULT_COMPOSER_DRAFT_GUARD, hosts: [...DEFAULT_COMPOSER_DRAFT_GUARD.hosts] },
     accessMode: { ...DEFAULT_ACCESS_MODE },
+    codeOnly: { ...DEFAULT_CODE_ONLY, exposedTools: [...DEFAULT_CODE_ONLY.exposedTools], exemptClients: [...DEFAULT_CODE_ONLY.exemptClients] },
     documentTemplateTools: {},
     tunnelEnabled: false,
     openAiSecureTunnelEnabled: process.env.WORKSTATION_OPENAI_TUNNEL_ENABLED === "1",

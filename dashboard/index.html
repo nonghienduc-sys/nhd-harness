@@ -378,6 +378,10 @@
       <div class="col-auto"><button id="crLive" class="btn btn-primary" type="button" disabled>Theo dõi trực tiếp</button></div>
     </div>
   </div>
+  <div id="crCodeOnly" class="card mb-3" data-no-vi hidden><div class="card-body py-2">
+    <label class="form-check form-switch m-0"><input id="crCodeOnlySwitch" class="form-check-input" type="checkbox"><span class="form-check-label">Khóa code mode: AI chỉ thấy code_run, công cụ lẻ chỉ chạy trong script</span></label>
+    <div id="crCodeOnlyNote" class="small text-secondary" role="status"></div>
+  </div></div>
   <div id="crScope" data-no-vi hidden role="status"></div>
   <div id="crMetrics" data-no-vi hidden></div>
   <section id="crClaude" data-no-vi hidden aria-labelledby="crClaudeTitle">
@@ -529,6 +533,7 @@
   <script src="/automation-panel.js?v=20261213-2"></script>
   <script src="/video-queue-panel.js?v=20261213-1"></script>
   <script src="/code-run-panel.js?v=20261213-6"></script>
+  <script src="/code-only-panel.js?v=20261213-1"></script>
   <script src="/brain-mode-panel.js?v=20261114"></script>
   <script src="/dual-lanes.js?v=20261113-vi"></script>
   <script src="/vi-labels.js?v=20261113-vi"></script>

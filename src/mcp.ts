@@ -60,6 +60,7 @@ import { registerDelegationTools } from "./mcp-registries/delegation-tools.js";
 import { registerBrainKitTools } from "./mcp-registries/brain-kit-tools.js";
 import { isCodeRunInnerExtra, markCodeRunInnerExtra } from "./code-run.js";
 import { registerCodeRunTool } from "./mcp-registries/code-run-tools.js";
+import { codeOnlyActive, codeOnlyDenial, codeOnlyExposed, codeOnlyTools } from "./code-only.js";
 import { registerLessonTools } from "./mcp-registries/lesson-tools.js";
 import { registerPlaybookTools } from "./mcp-registries/playbook-tools.js";
 import { ResultPayloadGatewayService } from "./result-payload-gateway.js";
@@ -117,8 +118,10 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
     isolatedAgent, backgroundTurbo, healthSnapshot, planState, governor: sharedGovernor, resultTelemetry,
     resultPayloadGateway: sharedResultPayloadGateway,
   } = runtimeContext;
+  // Modes 1 and 3 already restrict the tool set and must keep harness_mode reachable.
+  const codeOnlyNow = (clientName?: string | null) => codeOnlyActive(config, clientName) && !isBrainOnlyActive() && !isBrainDetached();
   const server = new McpServer({ name: "chatgpt-workstation-bridge", version: VERSION }, {
-    instructions: SERVER_INSTRUCTIONS_FOR(config),
+    instructions: SERVER_INSTRUCTIONS_FOR(config, codeOnlyNow(getMcpClient(requestContext.clientIdentityKey ?? null)?.name ?? requestContext.agent)),
   });
   const workstationRouter = new WorkstationRouter();
   const runtimeIdentity = new RuntimeIdentityService();
@@ -305,6 +308,7 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
     protocol.setRequestHandler(ListToolsRequestSchema, async (request: any, extra: any) => {
       const listed = await originalList(request, extra);
       const full = listed.tools.map(omitAdvertisedSchema);
+      if (codeOnlyNow(currentClientName())) return { ...listed, tools: codeOnlyTools(full, config.codeOnly) };
       return { ...listed, tools: catalogActive() ? full.map((tool: any) => catalogueTool(tool, coreTools)) : full };
     });
   }
@@ -320,6 +324,11 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
     protocol.setRequestHandler(CallToolRequestSchema, async (request: any, extra: any) => {
       const name = String(request?.params?.name ?? "");
       try { assertPaymentTool(name, request?.params?.arguments); } catch (error) { return failure(error); }
+      // Script calls use codeRunInnerCall and never pass through this handler.
+      if (!codeOnlyExposed(config.codeOnly).has(name) && codeOnlyNow(currentClientName())) {
+        store.audit?.("code_only", "denied", { tool: name, client: currentClientName() });
+        return failure(codeOnlyDenial(name, request?.params?.arguments));
+      }
       let output: any;
       try { output = await dispatch(request, extra); }
       catch (error) {
