@@ -6,6 +6,7 @@ import { CODE_RUN_LIMITS, codeRunToolAllowed, runCodeScript } from "../code-run.
 import { describeTools, saveLongResult } from "../code-run-helpers.js";
 import { listSavedScripts, readSavedScript, savedScriptNames } from "../code-run-scripts.js";
 import { failure, readOnly, result, type ToolRegistryContext } from "./shared.js";
+import { runWithTabOwner, tabOwnerLabel } from "../tab-ownership.js";
 
 export type CodeRunWiring = {
   clientName?: () => string | undefined;
@@ -82,7 +83,7 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
         checkTool: async (name) => codeRunToolAllowed(name, await annotationsOf(name), open && isOpenAccess(config)),
         callTool: async (name, args) => {
           const withRun = input.task_run_id && args.task_run_id === undefined ? { ...args, task_run_id: input.task_run_id } : args;
-          const output = await wiring.innerCall(name, withRun, extra);
+          const output = await runWithTabOwner(tabOwnerLabel(input.task_run_id, input.task), () => wiring.innerCall(name, withRun, extra));
           if (input.images === true && Array.isArray(output?.content)) for (const block of output.content) {
             if (block?.type !== "image" || !block.data) continue;
             imageCount++;

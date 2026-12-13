@@ -224,7 +224,7 @@ test('service routes native dialog via owning browser transport to explicit tab,
   assert.deepEqual(sent[2].payload,{action:'handle_dialog',tabId:41,accept:true});
   await assert.rejects(service.action({action:'handle_dialog',taskRunId:run.id}),/explicit tab_id/);
   for(const action of ['navigate','reload','close']){
-    await service.tabAction({action,tabId:41,url:action==='navigate'?'https://example.test/new':undefined,acceptDialog:true,taskRunId:run.id});
+    await service.tabAction({action,tabId:41,url:action==='navigate'?'https://example.test/new':undefined,acceptDialog:true,allowUserTab:true,taskRunId:run.id});
     assert.equal(sent.at(-1).type,'browser_command');
     assert.equal(sent.at(-1).payload.action,action+'_tab');
     assert.equal(sent.at(-1).payload.tabId,41);

@@ -88,7 +88,7 @@ test('tac vu A khong thao tac duoc tab cua B', async t => {
   const inspected = await f.bridge.inspect('', 10, tab.tabId);
   const selector = inspected.controls[0].selectorId;
   const before = f.calls.length;
-  const busy = /Resource is busy: browser:coccoc:tab:\d+ is locked by task/;
+  const busy = /tab_cua_viec_khac: tab \d+ do task_run|Resource is busy: browser:coccoc:tab:\d+ is locked by task/;
   await assert.rejects(f.bridge.click(selector, f.a), busy);
   await assert.rejects(f.bridge.tabAction({ action: 'navigate', tabId: tab.tabId, url: f.url, taskRunId: f.a }), busy);
   assert.equal(f.calls.length, before);

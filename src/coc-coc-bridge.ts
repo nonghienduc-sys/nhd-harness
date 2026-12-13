@@ -5,6 +5,7 @@ import { realpath, stat, open, lstat, mkdir, rename, link, unlink } from "node:f
 import path from "node:path";
 import { Store } from "./db.js";
 import { classifyComposerText, composerChangedMessage, composerHasDraftMessage, isComposerLikeControl, isGuardedComposerUrl, resolveComposerDraftGuard, squashComposerText, COMPOSER_PREVIEW_LIMIT, type ComposerDraftGuardSettings, type OwnComposerFill } from "./composer-draft-guard.js";
+import { InputLanes, TabOwnership, currentTabOwner, describeOwner, tabOwnerLabel } from "./tab-ownership.js";
 import { canonicalizeBrowserResource, createEphemeralOwnerId, resolveEphemeralOwnerId, resolveTaskRunId, runWithIndependentResourceContext } from "./resource-guard.js";
 import { HARD_DENY_CAPABILITIES, isHardDeniedCapability, TaskAuthorizationService, TaskCapabilityAction, TaskCapabilityLeaseView, TaskCapabilityUse } from "./task-authorization.js";
 
@@ -288,6 +289,8 @@ function normalizeBrand(value: unknown) {
   return Object.hasOwn(BRAND_ALIASES, key) ? BRAND_ALIASES[key] : (key.slice(0, 24) || "unknown");
 }
 
+type TabActionInput = { action: "list" | "open" | "activate" | "navigate" | "reload" | "back" | "forward" | "close"; tabId?: number; url?: string; active?: boolean; agentWindow?: boolean; backgroundMode?: boolean; acceptDialog?: boolean; taskRunId?: string; browser?: string; allowUserTab?: boolean };
+
 export class CocCocBridgeService {
   private readonly tabs = new Map<number, CocCocTabReport>();
   private readonly syncedTabs = new Map<string, Set<number>>();
@@ -300,6 +303,31 @@ export class CocCocBridgeService {
   private readonly selectors = new Map<string, SelectorCache>();
   private readonly sensorSmokeTabs = new Set<number>();
   private readonly fallbackTabLocks = new Map<string, { taskRunId: string; expiresAt: number }>();
+  /** 0.25.4: tab thuộc việc đã mở nó; thao tác thật xếp hàng theo trình duyệt. */
+  readonly tabOwners = new TabOwnership();
+  readonly inputLanes = new InputLanes();
+  private callerOwner(taskRunId?: string) {
+    const task = resolveTaskRunId(taskRunId);
+    return task ? tabOwnerLabel(task) : currentTabOwner();
+  }
+  private laneKey(tabId: unknown) {
+    const tab = this.tabs.get(Number(tabId));
+    return tab?.browserId || "legacy";
+  }
+  /** Chạy fn khi tới lượt gõ/bấm thật của trình duyệt này. debugger_busy lúc chưa gõ gì thì thử lại một lần. */
+  private inInputLane<T>(tabId: unknown, what: string, taskRunId: string | undefined, fn: () => Promise<T>): Promise<T> {
+    const owner = this.callerOwner(taskRunId);
+    const label = `${owner ? describeOwner(owner) : "lệnh không tên"} (${what}, tab ${Number(tabId)})`;
+    return this.inputLanes.run(this.laneKey(tabId), label, async () => {
+      try { return await fn(); }
+      catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!/debugger_busy/.test(message) || !/da_go_chu=false|Nothing was clicked|nothing was attached|Chưa/i.test(message)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        return fn();
+      }
+    });
+  }
   /** v0.24.82 composer draft guard: live settings getter (config.composerDraftGuard) and the last harness fill per tab. */
   composerDraftGuardSettings: () => ComposerDraftGuardSettings | null | undefined = () => undefined;
   accessModeSettings: () => AccessModeSettings | null | undefined = () => undefined;
@@ -307,11 +335,20 @@ export class CocCocBridgeService {
   openConnectWaitMs = 6_000;
   private readonly composerFills = new Map<number, OwnComposerFill & { at: number; descriptor: ComposerDescriptor }>();
 
-  constructor(readonly store: Store, private readonly taskAuthorizations?: CocCocTaskAuthorizer) {}
+  constructor(readonly store: Store, private readonly taskAuthorizations?: CocCocTaskAuthorizer) {
+    this.tabOwners.alive = owner => {
+      if (!owner.startsWith("task:")) return true;
+      try { const row = this.taskRow(owner.slice(5)); return !row || ["running", "waiting_confirmation"].includes(String(row.state ?? "")); }
+      catch { return true; }
+    };
+  }
 
   private guardTabMutation(tabId: number | string, taskRunIdInput?: string, operation = "coc_coc_mutation") {
     const resource = canonicalizeBrowserResource("coccoc", tabId);
     const effectiveTaskRunId = resolveTaskRunId(taskRunIdInput);
+    if (typeof tabId === "number" && operation !== "coc_coc_save_image" && operation !== "coc_coc_tab_open_owned") {
+      this.tabOwners.assertUsable(tabId, this.callerOwner(effectiveTaskRunId), operation.replace(/^coc_coc_(tab_|action_)?/, ""));
+    }
     const callerEphemeralOwner = resolveEphemeralOwnerId();
     if (typeof (this.store as Store)?.guardResources === "function") {
       const guard = this.store.guardResources([resource], {
@@ -643,6 +680,7 @@ export class CocCocBridgeService {
   closeTab(tabIdInput: unknown) {
     const tabId = Number(tabIdInput);
     if (!Number.isSafeInteger(tabId) || tabId < 0) return { ok: false };
+    this.tabOwners.release(tabId);
     this.tabs.delete(tabId);
     for (const set of this.syncedTabs.values()) set.delete(tabId);
     this.sensorSmokeTabs.delete(tabId);
@@ -859,7 +897,10 @@ export class CocCocBridgeService {
     } finally { tabGuard.releaseEphemeral(); }
   }
 
-  async uploadFile(tabId: number, filePath: string, selector = "auto", method: UploadMethod = "auto", waitPreviewMs = 15_000, taskRunId?: string) {
+  uploadFile(tabId: number, filePath: string, selector = "auto", method: UploadMethod = "auto", waitPreviewMs = 15_000, taskRunId?: string) {
+    return this.inInputLane(tabId, "upload", taskRunId, () => this.uploadFileNow(tabId, filePath, selector, method, waitPreviewMs, taskRunId));
+  }
+  private async uploadFileNow(tabId: number, filePath: string, selector = "auto", method: UploadMethod = "auto", waitPreviewMs = 15_000, taskRunId?: string) {
     const validated = await validateUploadPath(filePath, method);
     if (!validated.ok) return { ...validated, method, verified: false, previewCount: 0 };
     // A global id is mandatory; never resolve a native id against a default browser.
@@ -1089,7 +1130,11 @@ export class CocCocBridgeService {
     return raw?.page ? { ...raw, page: this.agentPageInfo(raw.page, tab) } : response.result;
   }
 
-  private async realAction(input: { action: string; selectorId?: string; tabId?: number; browser?: string; value?: string; key?: string; taskRunId?: string; xRatio?: number }) {
+  private realAction(input: { action: string; selectorId?: string; tabId?: number; browser?: string; value?: string; key?: string; taskRunId?: string; xRatio?: number }) {
+    const tabId = input.selectorId ? this.selectors.get(input.selectorId)?.tabId ?? input.tabId : input.tabId;
+    return this.inInputLane(tabId, input.action, input.taskRunId, () => this.realActionNow(input));
+  }
+  private async realActionNow(input: { action: string; selectorId?: string; tabId?: number; browser?: string; value?: string; key?: string; taskRunId?: string; xRatio?: number }) {
     const key = String(input.key ?? "").toUpperCase();
     const validKey = /^(?:DIGIT_[0-9]|ESCAPE|ENTER|TAB|SHIFT_TAB|ARROW_UP|ARROW_DOWN|ARROW_LEFT|ARROW_RIGHT|PAGE_UP|PAGE_DOWN|HOME|END|SPACE|BACKSPACE|DELETE)$/;
     const nativeText = input.action === "insert_text";
@@ -1372,10 +1417,28 @@ export class CocCocBridgeService {
         errors.push({ browserId: target.browserId || "legacy", error: error instanceof Error ? error.message : String(error) });
       }
     }
-    return { tabs, browsers: this.listBrowsers(), ...(errors.length ? { errors } : {}) };
+    // chu: việc đang giữ tab (chỉ việc đó được bấm/gõ/đóng); cua_minh: tab của chính lệnh này.
+    const me = this.callerOwner();
+    const owned = tabs.map(item => {
+      const tabId = Number((item as { tabId?: unknown })?.tabId);
+      const claim = Number.isInteger(tabId) ? this.tabOwners.get(tabId) : undefined;
+      return claim && item && typeof item === "object" ? { ...(item as Record<string, unknown>), chu: describeOwner(claim.owner), cua_minh: claim.owner === me } : item;
+    });
+    return { tabs: owned, browsers: this.listBrowsers(), ...(errors.length ? { errors } : {}) };
   }
 
-  async tabAction(input: { action: "list" | "open" | "activate" | "navigate" | "reload" | "back" | "forward" | "close"; tabId?: number; url?: string; active?: boolean; agentWindow?: boolean; backgroundMode?: boolean; acceptDialog?: boolean; taskRunId?: string; browser?: string }) {
+  tabAction(input: TabActionInput) {
+    // Mở/chuyển tab trong cửa sổ làm việc đổi tab đang hiện, nên chờ lượt cùng hàng gõ/bấm thật.
+    if (input.agentWindow === true && (input.action === "open" || input.action === "activate")) {
+      return this.inInputLane(input.action === "open" ? this.laneKeyTab(input.browser) : input.tabId, "tab_" + input.action, input.taskRunId, () => this.tabActionNow(input));
+    }
+    return this.tabActionNow(input);
+  }
+  /** Khóa hàng chờ cho một lệnh mở tab: lấy một tab bất kỳ của đúng trình duyệt làm đại diện. */
+  private laneKeyTab(browser?: string) {
+    try { const picked = this.pickBrowser(browser); return [...this.tabs.values()].find(t => t.browserId === picked.browserId)?.tabId; } catch { return undefined; }
+  }
+  private async tabActionNow(input: TabActionInput) {
     if (input.acceptDialog === true && !["navigate", "reload", "close"].includes(input.action)) throw new Error("accept_dialog is only supported for navigate/reload/close.");
     if (input.action === "list") return this.browserTabs(input.browser);
     if (["open", "navigate"].includes(input.action)) assertPaymentAction(input.url);
@@ -1398,6 +1461,9 @@ export class CocCocBridgeService {
     // A legacy extension would focus the host window if sent activate_tab.
     // Only send agent activation after a positive extension inventory/pulse.
     if (input.action === "activate" && input.agentWindow === true && (!existing || this.tabs.get(existing.global)?.agentWindow !== true)) throw new Error("not_in_agent_window");
+    if (existing && input.action === "close" && input.allowUserTab !== true && this.tabs.get(existing.global)?.agentWindow !== true && !this.tabOwners.openedByHarness(existing.global)) {
+      throw new Error(`tab_cua_nguoi_dung: tab ${existing.global} không nằm trong cửa sổ làm việc và không do harness mở trong phiên này, có thể là tab Đức đang dùng. Chưa đóng. Chỉ đóng tab mình đã mở; nếu chắc chắn đây là tab bỏ quên của mình thì gọi lại với allow_user_tab=true.`);
+    }
     let tabGuard: { releaseEphemeral: () => void } | null = null;
     if (existing) {
       tabGuard = this.guardTabMutation(existing.global, effectiveTaskRunId, `coc_coc_tab_${input.action}`);
@@ -1422,6 +1488,7 @@ export class CocCocBridgeService {
       const send = () => this.issueTransport("browser_command", { action: actionMap[input.action], tabId: existing ? existing.native : undefined, url: input.url, active: input.active === true, ...(input.agentWindow === true ? { agentWindow: true } : {}), ...(input.backgroundMode === true ? { backgroundMode: true } : {}), ...(input.acceptDialog === true ? { acceptDialog: true } : {}) }, 10_000, targetBrowser);
       const response = existing && input.action === "close" ? await this.closeAndRecheck(send, existing.global, targetBrowser) : await send();
       if (!response.ok) throw new Error(response.error || `Cốc Cốc tab ${input.action} failed.`);
+      if (existing && input.action === "close") this.tabOwners.release(existing.global);
       // Claim the actual created tab before releasing the creation slot.
       // All subsequent mutations use the existing durable per-tab guard.
       if (input.action === "open") {
@@ -1431,6 +1498,7 @@ export class CocCocBridgeService {
         if (typeof createdNative !== "number" || !validNativeTabId(createdNative)) {
           throw new Error("Cốc Cốc tab creation returned no valid tab id.");
         }
+        this.tabOwners.claim(targetBrowser.slot * BROWSER_SLOT_BASE + createdNative, this.callerOwner(effectiveTaskRunId));
         if (effectiveTaskRunId) {
           this.guardTabMutation(targetBrowser.slot * BROWSER_SLOT_BASE + createdNative, effectiveTaskRunId, "coc_coc_tab_open_owned");
         }

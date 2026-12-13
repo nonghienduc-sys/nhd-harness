@@ -106,7 +106,7 @@ for (const [name, left, outcome] of [['gone', [1], 'closed'], ['still open', [1,
       if (!left) throw new Error('list failed');
       return { ok: true, result: { ok: true, tabs: left.map(tabId => ({ tabId, url, title: 'T' })) } };
     });
-    const closing = bridge.tabAction({ action: 'close', tabId: 2 });
+    const closing = bridge.tabAction({ action: 'close', tabId: 2, allowUserTab: true });
     if (outcome === 'closed') assert.equal((await closing).da_dong, true);
     else await assert.rejects(closing, outcome === 'open' ? /da_dong=false/ : /da_dong=khong_ro/);
     assert.equal(sent.filter(a => a === 'close_tab').length, 1);
@@ -116,7 +116,7 @@ for (const [name, left, outcome] of [['gone', [1], 'closed'], ['still open', [1,
 test('unsaved_changes is passed through without a recheck', async () => {
   const sent = [];
   const { bridge } = service(async payload => { sent.push(payload.action); return { ok: false, error: 'unsaved_changes: kept open' }; });
-  await assert.rejects(bridge.tabAction({ action: 'close', tabId: 2 }), /^Error: unsaved_changes:/);
+  await assert.rejects(bridge.tabAction({ action: 'close', tabId: 2, allowUserTab: true }), /^Error: unsaved_changes:/);
   assert.deepEqual(sent, ['close_tab']);
 });
 

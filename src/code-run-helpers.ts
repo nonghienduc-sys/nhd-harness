@@ -120,7 +120,7 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
 /** What tools return and the traps a schema does not show. Parameters come from the live schema. */
 const NOTES: Record<string, string> = {
   coc_coc_browsers: "Returns {browsers:[{browserId,browser,label,userAgent}]}. chromeId() picks the installed Google Chrome.",
-  coc_coc_tab: "list returns {tabs:[{tabId,browserId,url,title}]}; open returns {tab_id,da_noi}. da_noi:false = wait and reuse tab_id, never open again. Use active:false, agent_window:true. close keeps a tab with unsent text (unsaved_changes) unless accept_dialog:true, which drops that text. Prefer withTab().",
+  coc_coc_tab: "list returns {tabs:[{tabId,browserId,url,title}]}; open returns {tab_id,da_noi}. da_noi:false = wait and reuse tab_id, never open again. Use active:false, agent_window:true. close keeps a tab with unsent text (unsaved_changes) unless accept_dialog:true, which drops that text. A tab belongs to the task that opened it (list shows chu, cua_minh); other tasks get tab_cua_viec_khac on click/type/navigate/close. Closing a tab outside the agent window that the harness did not open needs allow_user_tab:true. Prefer withTab().",
   coc_coc_inspect: "inspect returns {controls:[{selectorId,tag,role,name,text,value,href}]}, cut silently at limit; snapshot returns {text}; needs tab_id and browser. selectorId expires on redraw: inspect again. Background tabs cannot take screenshots.",
   coc_coc_click: "Do not click again when clicked is true or unknown; inspect first.",
   coc_coc_action: "press needs key; type is ASCII only; x_ratio needs selector_id, plus key when action is press. Do not repeat when the result is unknown.",

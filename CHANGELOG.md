@@ -1,3 +1,11 @@
+## 0.25.4
+
+- Several threads can drive the same Chrome at once. A tab the harness opens belongs to the task that opened it: `task_run_id`, or the code_run `task` name. Another task can still read it, but clicking, typing, navigating or closing it fails with `tab_cua_viec_khac`, which names the owner. Nothing is sent. Ownership lapses after 60 minutes without use or when the task run ends. `coc_coc_tab list` shows `chu` and `cua_minh` for owned tabs.
+
+- Closing a tab outside the agent window that the harness did not open fails with `tab_cua_nguoi_dung`, unless `allow_user_tab=true`.
+
+- Real input waits its turn, per browser: real keys, real clicks, native text, file upload, and opening or activating an agent-window tab. Another thread can no longer switch the agent window's active tab in the middle of typing. A caller that waits more than 45 seconds gets `ban_phim_that_dang_ban`, which says who is typing; nothing was typed. A `debugger_busy` failure before anything reached the page is retried once after 1.5 seconds.
+
 ## 0.25.3
 
 - The Xuất video page labels each job as a workshop film or another video. Jobs without a saved `loai` are classified by folder name.
