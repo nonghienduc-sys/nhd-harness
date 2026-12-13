@@ -4,6 +4,9 @@ $InitialDelaySeconds = if($env:NHD_CUTOVER_INITIAL_DELAY_SECONDS){[int]$env:NHD_
 $TimeoutSeconds = if($env:NHD_CUTOVER_TIMEOUT_SECONDS){[int]$env:NHD_CUTOVER_TIMEOUT_SECONDS}else{90}
 $ReceiptPath = if($env:NHD_CUTOVER_RECEIPT_PATH){$env:NHD_CUTOVER_RECEIPT_PATH}else{''}
 $ErrorActionPreference='Stop'
+# Optional: name of the AI holding the edit lock, and the owner's reason for skipping the time window and video queue checks.
+$LockOwner=[string]$env:NHD_CUTOVER_AI
+$Emergency=[string]$env:NHD_CUTOVER_EMERGENCY_REASON
 $StatePath=Join-Path $Root 'runtime\release-state.json'
 $Manager=Join-Path $Root 'scripts\atomic-release.mjs'
 $initialState=Get-Content -LiteralPath $StatePath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -21,6 +24,15 @@ function Atomic([string[]]$Arguments){
   $out=& node.exe $Manager @Arguments 2>&1
   if($LASTEXITCODE -ne 0){throw "atomic-release failed: $($out -join ' ')"}
   return (($out -join [Environment]::NewLine)|ConvertFrom-Json)
+}
+function Guard([string[]]$Arguments){
+  $ErrorActionPreference='Continue'
+  try{[Console]::OutputEncoding=New-Object Text.UTF8Encoding($false)}catch{}
+  $out=& node.exe (Join-Path $Root 'scripts\harness-guard.mjs') @Arguments --root $Root 2>&1
+  $code=$LASTEXITCODE
+  $text=($out|ForEach-Object{"$_"}) -join ' '
+  Log "guard $($Arguments[0]) exit=$code $text"
+  return [pscustomobject]@{ok=($code -eq 0);text=$text}
 }
 function WaitReady([string]$version,[string]$releaseId,[int]$seconds=$TimeoutSeconds){
   for($i=0;$i -lt ($seconds*4);$i++){
@@ -67,6 +79,14 @@ try{
   $supervisorPid=[int]$before.data.tunnel.supervisor.pid;$tunnelPid=[int]$before.data.tunnel.pid;$connectedAt=[string]$before.data.tunnel.connectedAt
   Log "preflight current=$($beforeState.current.id) candidate=$ReleaseId backend=$backendPid main=$mainPid supervisor=$supervisorPid tunnel=$tunnelPid"
 
+  # Samples run first on the current release, so a sample that was already broken cannot cause a false rollback.
+  if(-not $Emergency){$sample=Guard @('thu');if(-not $sample.ok){throw "Sample checks fail before cutover: $($sample.text)"}}
+  $gateArgs=@('khoi_dong')
+  if($LockOwner){$gateArgs+=@('--ai',$LockOwner)}
+  if($Emergency){$gateArgs+=@('--khan',$Emergency)}
+  $gate=Guard $gateArgs
+  if(-not $gate.ok){throw "Restart not allowed now: $($gate.text)"}
+
   $promotedState=Atomic -Arguments @('promote','--root',$Root,'--release-id',$ReleaseId)
   $promoted=$true
   if([string]$promotedState.current.id -ne $ReleaseId){throw 'Atomic pointer promotion did not select the expected release.'}
@@ -91,6 +111,8 @@ try{
   }
   $ok=$true;foreach($v in $assertions.Values){if(-not [bool]$v){$ok=$false}}
   if(-not $ok){throw 'Post-cutover atomic release assertions failed.'}
+  $sample=Guard @('thu')
+  if(-not $sample.ok -and -not $Emergency){throw "Sample checks failed after cutover: $($sample.text)"}
   $receipt=[ordered]@{ok=$true;releaseId=$ReleaseId;version=$targetVersion;at=(Get-Date).ToUniversalTime().ToString('o');recoveryMs=[math]::Round($sw.Elapsed.TotalMilliseconds,1);before=[ordered]@{releaseId=$beforeState.current.id;version=$beforeState.current.version;backendPid=$backendPid;mainPid=$mainPid;supervisorPid=$supervisorPid;tunnelPid=$tunnelPid;connectedAt=$connectedAt};after=[ordered]@{releaseId=$identity.release.active.id;version=$after.version;backendPid=$after.runtime.pid;mainPid=$after.runtime.parentPid;supervisorPid=$after.tunnel.supervisor.pid;tunnelPid=$after.tunnel.pid;connectedAt=$after.tunnel.connectedAt;generation=$identity.release.generation};assertions=$assertions;rollback=[ordered]@{version=$identity.rollbackVersion;path=$identity.rollbackPath;releaseId=$identity.release.previous.id};fastState=$ready.fast.state;failureCount=$ready.fast.failureCount;log=$LogPath}
   [IO.File]::WriteAllText($ReceiptPath,(($receipt|ConvertTo-Json -Depth 16)+[Environment]::NewLine),(New-Object Text.UTF8Encoding($false)))
   Log "cutover passed release=$ReleaseId backend=$($after.runtime.pid) recoveryMs=$([math]::Round($sw.Elapsed.TotalMilliseconds,1))"

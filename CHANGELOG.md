@@ -1,5 +1,7 @@
 ## Unreleased
 
+- `scripts/harness-guard.mjs` adds an edit lock shared by the AI clients, a generated status page, a local auto-commit after `verify` (secret and personal data scan, never pushes) and a restart gate. Cutover now requires the night window, an idle video queue and committed work, and runs three sample checks before and after the switch.
+
 ## 0.24.96
 
 - Control Center adds a read-only Xuất video page for progress, estimated completion times and queue warnings. Set `videoQueueDir` to the video project root to enable it.

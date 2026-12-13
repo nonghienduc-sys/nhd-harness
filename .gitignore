@@ -60,6 +60,7 @@ __pycache__/
 !/scripts/audit-summary.mjs
 !/scripts/build-admin-skill-registry.mjs
 !/scripts/cutover-atomic-release.ps1
+!/scripts/harness-guard.mjs
 !/scripts/generate-admin-docx-fixtures.mjs
 !/scripts/generate-architecture-docs.mjs
 !/scripts/nap-claude-memory.mjs

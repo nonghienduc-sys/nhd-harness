@@ -267,7 +267,17 @@ async function cli() {
   if (action === 'bootstrap') return print(bootstrapReleaseState(root, String(args.release || ''), { force: Boolean(args.force) }));
   if (action === 'materialize') return print(materializeWorkspaceRelease(root, { version: args.version, verifiedAt: args['verified-at'], verificationReceipt: args.receipt }));
   if (action === 'stage') return print(stageWorkspaceRelease(root, { version: args.version }));
-  if (action === 'verify') return print(markCandidateVerified(root, String(args['release-id'] || ''), String(args.receipt || '')));
+  if (action === 'verify') {
+    const state = markCandidateVerified(root, String(args['release-id'] || ''), String(args.receipt || ''));
+    print(state);
+    // stdout must stay pure JSON for callers, so the commit outcome goes to stderr. Cutover refuses uncommitted work.
+    try {
+      const { autoCommit } = await import('./harness-guard.mjs');
+      const saved = autoCommit(root, { expectedSourceHash: state.candidate?.sourceHash });
+      console.error(saved.committed ? `Committed ${saved.commit} ${saved.message}` : `No commit: ${saved.reason}`);
+    } catch (error) { console.error(`Auto-commit stopped: ${error.message}`); }
+    return;
+  }
   if (action === 'promote') return print(promoteCandidate(root, String(args['release-id'] || '')));
   if (action === 'rollback') return print(rollbackRelease(root));
   throw new Error(`Unknown action: ${action}`);
