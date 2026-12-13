@@ -1,4 +1,8 @@
-## Unreleased
+## 0.24.97
+
+- Control Center warns on every page when the gatekeeper script is silent for over an hour during working hours, the video queue stands still for over two hours, or the daily backup failed or is older than 36 hours. Set `gatekeeperBeatPath` and `backupBeatPath` to the scripts' JSONL run logs.
+
+- The token page groups usage by work stage, names the most expensive session and counts gatekeeper runs that called Claude. Stages come from `tokenStages` (`name`, `pattern`) and are matched against session titles and opening messages; only match counts are kept.
 
 - `scripts/harness-guard.mjs` adds an edit lock shared by the AI clients, a generated status page, a local auto-commit after `verify` (secret and personal data scan, never pushes) and a restart gate. Cutover now requires the night window, an idle video queue and committed work, and runs three sample checks before and after the switch.
 

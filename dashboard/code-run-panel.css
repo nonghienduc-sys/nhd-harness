@@ -145,3 +145,9 @@ html[data-nhd-skin="v3"] [data-tab="code-run"] .nav-link-icon {
   #crFilterBar:not([hidden]) + #crList { max-height: 14rem; }
   #crTerminal { height: 56vh; }
 }
+#crStages .cr-scroll { overflow: auto; margin: .6rem 0; }
+#crStages table { width: 100%; color: inherit; font-variant-numeric: tabular-nums; }
+#crStages :is(th,td) { text-align: right; padding: .5rem; border-bottom: 1px solid #8995aa44; white-space: nowrap; }
+#crStages :is(th,td):first-child { text-align: left; }
+#automationAlerts[hidden] { display: none !important; }
+#automationAlerts { display: block; border-left: 4px solid #f59f00; font-weight: 600; }

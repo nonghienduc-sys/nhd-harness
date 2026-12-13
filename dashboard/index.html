@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/nhd-tabler.css?v=20261113-ck">
   <link rel="stylesheet" href="/nhd-theme-v3.css?v=20261211">
   <link rel="stylesheet" href="/video-queue-panel.css?v=20261213-1">
-  <link rel="stylesheet" href="/code-run-panel.css?v=20261213-7">
+  <link rel="stylesheet" href="/code-run-panel.css?v=20261213-10">
 </head>
 <body>
   <div class="page">
@@ -69,6 +69,7 @@
 
       <div class="page-body">
         <main class="container-xl">
+<div id="automationAlerts" class="alert alert-warning" role="alert" hidden></div>
 
 <!-- ===================== TỔNG QUAN ===================== -->
 <section id="overview" class="tab active">
@@ -412,6 +413,13 @@
       <button type="button" class="btn" aria-pressed="false" data-hours="168">7 ngày</button>
     </div>
     <p role="status" id="crScan"></p>
+    <article id="crStages" hidden>
+      <h3>Token theo khâu</h3>
+      <p>Khâu được đoán từ tên luồng và tin nhắn đầu tiên. Token mới gồm phần Vào, Ghi cache và Ra. Đọc cache để riêng vì rẻ hơn nhiều.</p>
+      <div class="cr-scroll"><table id="crStageTable"></table></div>
+      <p id="crTop"></p>
+      <div id="crGatekeeper" hidden></div>
+    </article>
   </section>
 </section>
 <section id="skills" class="tab">
@@ -517,7 +525,8 @@
   <script src="/roots-panel.js?v=20261120"></script>
   <script src="/lite-updates.js?v=20261109"></script>
   <script src="/chat-health-v2.js?v=20261113-vi"></script>
-  <script src="/code-run-tokens.js?v=20261213-8"></script>
+  <script src="/code-run-tokens.js?v=20261213-9"></script>
+  <script src="/automation-panel.js?v=20261213-1"></script>
   <script src="/video-queue-panel.js?v=20261213-1"></script>
   <script src="/code-run-panel.js?v=20261213-6"></script>
   <script src="/brain-mode-panel.js?v=20261114"></script>

@@ -42,7 +42,27 @@ type FileState = {
   parent?: string; fallback?: string; titles?: Map<string, Title>;
   folders?: Map<string, string>;
   messages?: Map<string, Entry>;
+  hints?: Map<string, number[]>;
 };
+export type StageRule = { name: string; pattern: string };
+type Stage = { name: string; regex: RegExp };
+export const unknownStage = "Chưa rõ";
+export function stageRules(rules: unknown): Stage[] {
+  const result: Stage[] = [];
+  for (const rule of Array.isArray(rules) ? rules.slice(0, 20) : []) {
+    if (typeof rule?.name !== "string" || !rule.name || typeof rule.pattern !== "string" || !rule.pattern) continue;
+    try { result.push({ name: rule.name.slice(0, 60), regex: new RegExp(rule.pattern, "giu") }); } catch { continue; }
+  }
+  return result;
+}
+const score = (stages: Stage[], text: string) => stages.map(({ regex }) => text.match(regex)?.length ?? 0);
+// The title says more about a session than its opening message, so its matches count three times.
+function stageOf(stages: Stage[], title: string | null, folder: string | null, hint?: number[]) {
+  const a = score(stages, title ?? ""), b = score(stages, folder ?? "");
+  const points = stages.map((_, i) => a[i] * 3 + b[i] + (hint?.[i] ?? 0));
+  const best = Math.max(0, ...points);
+  return best ? stages[points.indexOf(best)].name : unknownStage;
+}
 const number = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : 0;
 const counters = (u: any): Counts => [number(u.input_tokens), number(u.cached_input_tokens),
   number(u.output_tokens), number(u.total_tokens) || number(u.input_tokens) + number(u.output_tokens)];
@@ -97,7 +117,22 @@ function codexDetail(file: FileState, time: number, type: string, p: any) {
   }
 }
 
-function parseLine(source: Source, line: Buffer, file: FileState) {
+const userMarker = Buffer.from('"type":"user"');
+// Keeps match counts only, never the text of the message.
+function openingHint(row: any, file: FileState, stages: Stage[]) {
+  if (row?.type !== "user" || row.isSidechain || typeof row.sessionId !== "string" || !row.sessionId) return;
+  const id = hash(row.sessionId), content = row.message?.content;
+  if (file.hints?.has(id)) return;
+  const text = (typeof content === "string" ? content : Array.isArray(content) ?
+    content.map(c => typeof c?.text === "string" ? c.text : "").join(" ") : "").slice(0, 200_000)
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, " ").replace(/<[^>]*>/g, " ").trim().slice(0, 3000);
+  if (text) (file.hints ??= new Map()).set(id, score(stages, text));
+}
+
+function parseLine(source: Source, line: Buffer, file: FileState, stages: Stage[] = []) {
+  if (source === "claude" && stages.length && !file.parent && !file.hints?.size && line.includes(userMarker)) {
+    try { openingHint(JSON.parse(line.toString("utf8")), file, stages); } catch { return; }
+  }
   if (source === "claude" ? !line.includes('"usage"') && !line.includes('"ai-title"') &&
     !line.includes('"custom-title"') :
     !codexMarkers.some(marker => line.includes(marker)) &&
@@ -192,7 +227,7 @@ function readArchive(path: string, size: number, file: FileState, decode: Decode
 }
 
 // Only offsets at LF boundaries are committed. A partial tail is reread on append.
-function readFilePart(path: string, source: Source, file: FileState, size: number) {
+function readFilePart(path: string, source: Source, file: FileState, size: number, stages: Stage[]) {
   const fd = openSync(path, "r");
   const chunk = Buffer.allocUnsafe(256 * 1024);
   let pos = file.offset, length = 0, parts: Buffer[] = [];
@@ -206,7 +241,7 @@ function readFilePart(path: string, source: Source, file: FileState, size: numbe
         length += piece.length;
         if (length <= maxLine) {
           if (lf < 0) parts.push(Buffer.from(piece));
-          else parseLine(source, parts.length ? Buffer.concat([...parts, piece]) : piece, file);
+          else parseLine(source, parts.length ? Buffer.concat([...parts, piece]) : piece, file, stages);
         }
         if (lf < 0) break;
         file.offset = pos + lf + 1;
@@ -234,8 +269,12 @@ function frame(hours: Hours, now: number) {
     return { start: date.getTime(), ...empty(), codexPercent: null as number | null };
   });
   return { hours, generatedAt: now, buckets, totals: empty(), codexLimit: null as (Limit & { reset: boolean }) | null,
-    sources: { claude: "error", codex: "error" } as Record<Source, Status> };
+    sources: { claude: "error", codex: "error" } as Record<Source, Status>,
+    stages: null as StageTotals[] | null, top: null as TopSession | null };
 }
+type StageTotals = { name: string; sessions: number; requests: number; fresh: number; cached: number };
+type TopSession = { source: Source; title: string | null; folder: string | null; stage: string; firstAt: number;
+  requests: number; fresh: number; cached: number };
 
 type Tokens = ReturnType<typeof empty>["claude"];
 type RequestRow = Tokens & { at: number; model: string; subagent: boolean; work: string };
@@ -337,7 +376,8 @@ function taskTitles(root: string, cache: Map<string, TaskTitle>) {
   return titles;
 }
 
-export function createScanner(roots: Record<Source, string>, decode: Decode | null = zlib.zstdDecompressSync) {
+export function createScanner(roots: Record<Source, string>, decode: Decode | null = zlib.zstdDecompressSync, rules: StageRule[] = []) {
+  const stages = stageRules(rules);
   const cache = new Map<string, FileState>();
   const tasks = new Map<string, TaskTitle>();
   const details = new Map<Hours, Record<Source, Details>>();
@@ -351,6 +391,7 @@ export function createScanner(roots: Record<Source, string>, decode: Decode | nu
     const starts = new Map<string, number>();
     const titles = new Map<string, Title>();
     const folders = new Map<string, string>();
+    const hints = new Map<string, number[]>();
     const start = result.buckets[0].start;
     const live = new Set<string>();
     for (const source of ["claude", "codex"] as const) {
@@ -384,7 +425,7 @@ export function createScanner(roots: Record<Source, string>, decode: Decode | nu
               if (!decode) continue;
               try { readArchive(path, size, file, decode); }
               catch { continue; } // Never publish partial counts from a failed archive.
-            } else readFilePart(path, source, file, size);
+            } else readFilePart(path, source, file, size, stages);
           }
           file.size = size;
           file.modified = modified;
@@ -401,6 +442,7 @@ export function createScanner(roots: Record<Source, string>, decode: Decode | nu
             if (!prior || time > prior.time || time === prior.time && !started)
               turns.set(id, { time, running: started && now - modified < 600000 });
           });
+          file.hints?.forEach((hint, id) => { if (!hints.has(id)) hints.set(id, hint); });
           file.folders?.forEach((folder, id) => folders.set(id, folder));
           file.titles?.forEach((title, id) => {
             if (title.custom || !titles.get(id)?.custom) titles.set(id, title);
@@ -456,14 +498,33 @@ export function createScanner(roots: Record<Source, string>, decode: Decode | nu
       }
     }
     for (const key of cache.keys()) if (!live.has(key)) cache.delete(key);
+    if (stages.length) {
+      const totals = new Map<string, StageTotals>();
+      for (const name of [...stages.map(s => s.name), unknownStage])
+        totals.set(name, { name, sessions: 0, requests: 0, fresh: 0, cached: 0 });
+      for (const [source, groups] of [["claude", view.groups], ["codex", runs.groups]] as const) {
+        for (const g of groups.values()) {
+          if (!g.requests) continue;
+          const codex = "running" in g, folder = codex ? null : g.folder;
+          const cached = codex ? g.cached : g.cacheRead;
+          const fresh = g.input + g.output + (codex ? 0 : g.cacheWrite);
+          const stage = stageOf(stages, g.title, folder, hints.get(g.id));
+          const t = totals.get(stage)!;
+          t.sessions++; t.requests += g.requests; t.fresh += fresh; t.cached += cached;
+          if (!result.top || fresh + cached > result.top.fresh + result.top.cached)
+            result.top = { source, title: g.title, folder, stage, firstAt: g.firstAt, requests: g.requests, fresh, cached };
+        }
+      }
+      result.stages = [...totals.values()];
+    }
     return result;
   }
   return Object.assign(scan, { page: (q: Query, source: Source = "claude") => details.get(q.hours)?.[source].page(q) ?? null });
 }
 
-if (workerData === "token-usage") {
+if (workerData?.kind === "token-usage") {
   const scan = createScanner({ claude: join(homedir(), ".claude", "projects"),
-    codex: join(process.env.CODEX_HOME || join(homedir(), ".codex"), "sessions") });
+    codex: join(process.env.CODEX_HOME || join(homedir(), ".codex"), "sessions") }, undefined, workerData.stages);
   parentPort!.on("message", (msg: Hours | { id: number; query: Query; source: Source }) =>
     parentPort!.postMessage(typeof msg === "number" ? scan(msg) : { id: msg.id, data: scan.page(msg.query, msg.source) }));
 }
@@ -499,7 +560,9 @@ function complete(data: Snapshot) {
   snapshots.set(data.hours, { at: Date.now(), data });
   busy = undefined;
 }
-export function tokenUsage(hours: Hours) {
+let rules: StageRule[] = [];
+export function tokenUsage(hours: Hours, stages?: StageRule[]) {
+  if (stages) rules = stages;
   const cached = snapshots.get(hours);
   if (cached && Date.now() - cached.at < 30000) {
     const limit = cached.data.codexLimit;
@@ -512,7 +575,7 @@ export function tokenUsage(hours: Hours) {
       if (!worker) {
         // --input-type applies only to eval/stdin, never to the worker file.
         const current = worker = new Worker(new URL("./token-usage.js", import.meta.url), {
-          workerData: "token-usage", resourceLimits: { maxOldGenerationSizeMb: 384 },
+          workerData: { kind: "token-usage", stages: rules }, resourceLimits: { maxOldGenerationSizeMb: 384 },
           execArgv: process.execArgv.filter(arg => !arg.startsWith("--input-type="))
         });
         const failed = () => {

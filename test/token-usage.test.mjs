@@ -339,3 +339,25 @@ test("24 hourly and seven local calendar buckets include the first boundary only
     assert.equal(buckets[1].claude.output, 0);
   }
 });
+
+test("stages come from titles and opening messages without exposing their text", () => {
+  const { claude, codex } = fixture();
+  mkdirSync(claude, { recursive: true });
+  const rules = [{ name: "Film", pattern: "video|reel" }, { name: "Reply", pattern: "customer" }, { name: "Bad", pattern: "(" }];
+  const put = (sessionId, first, id, extra = "") => {
+    const row = JSON.parse(message(id, 10));
+    row.sessionId = sessionId;
+    writeFileSync(join(claude, sessionId + ".jsonl"), line({ type: "user", sessionId, message: { content: first } }) +
+      line({ type: "user", sessionId, message: { content: "video video video video" } }) + line(row) + extra);
+  };
+  put("a", [{ type: "text", text: "<system-reminder>customer customer</system-reminder>private-marker reel video customer" }], "1");
+  put("b", "customer customer video", "2");
+  put("c", "hello", "3");
+  put("d", "customer customer", "4", line({ type: "ai-title", sessionId: "d", aiTitle: "Fix video" }));
+  const data = createScanner({ claude, codex }, undefined, rules)(24, now);
+  assert.deepEqual(data.stages.map(s => [s.name, s.sessions, s.requests]), [["Film",2,2],["Reply",1,1],["Chưa rõ",1,1]]);
+  assert.deepEqual([data.stages[0].fresh, data.stages[0].cached], [26, 6]);
+  assert.equal(data.top.requests, 1);
+  assert.ok(!JSON.stringify(data).includes("private-marker"));
+  assert.equal(createScanner({ claude, codex })(24, now).stages, null);
+});

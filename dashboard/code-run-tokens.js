@@ -388,6 +388,23 @@
     usage(b ? [] : rows(({codex:c}) => [c.input,c.cached,c.output]), b);
     limit(b ? [] : rows(r => [r.codexPercent]), b);
   }
+  const stageBox = byId("crStages"), stageTable = byId("crStageTable"), topLine = byId("crTop");
+  function showStages({ stages, top }) {
+    if (!stageBox) return;
+    stageBox.hidden = !Array.isArray(stages);
+    if (stageBox.hidden) return;
+    const row = (tag, cells) => {
+      const tr = node("tr");
+      tr.append(...cells.map(text => node(tag, text)));
+      return tr;
+    };
+    stageTable.replaceChildren(row("th", ["Khâu", "Luồng", "Request", "Token mới", "Đọc cache"]),
+      ...stages.filter(s => s.requests).sort((a,b) => b.fresh - a.fresh)
+        .map(s => row("td", [s.name, fmt(s.sessions), fmt(s.requests), fmt(s.fresh), fmt(s.cached)])));
+    topLine.textContent = top ? "Luồng tốn nhất: " + (top.title || "chưa có tên, mở lúc " + date(top.firstAt)) +
+      " (" + (top.source === "codex" ? "Codex" : "Claude") + ", khâu " + top.stage + "), " +
+      fmt(top.fresh) + " token mới và " + fmt(top.cached) + " token đọc cache qua " + fmt(top.requests) + " request." : "";
+  }
   function stop() {
     for (const { groups } of panels) for (const g of groups.values()) g.cancel();
     clearTimeout(timer);
@@ -437,6 +454,7 @@
         else if (sessions.running) delay = 30000;
         if (request !== controller || !active()) return;
         update(data);
+        showStages(data);
         shown = hours;
         status.textContent = "Cập nhật " + date(data.generatedAt);
       }

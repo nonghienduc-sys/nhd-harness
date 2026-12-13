@@ -1,4 +1,5 @@
 import { readVideoQueue } from "./video-queue.js";
+import { readAutomation } from "./automation-health.js";
 import { codeRunMonitor } from "./code-run-monitor.js";
 import { tokenUsage, usageHandler } from "./token-usage.js";
 import express, { Request, Response, NextFunction } from "express";
@@ -541,11 +542,16 @@ app.get("/api/video-queue", async (_request, response) => {
   try { response.json(await readVideoQueue(config.videoQueueDir)); }
   catch { response.status(503).json({ error: "Không đọc được hàng đợi video" }); }
 });
+app.get("/api/automation", async (_request, response) => {
+  response.set("Cache-Control", "no-store");
+  try { response.json(await readAutomation(config)); }
+  catch { response.status(503).json({ error: "Không đọc được nhịp của các script" }); }
+});
 app.get("/api/code-run/tokens", (request, response) => {
   response.set("Cache-Control", "no-store");
   const hours = request.query.hours ?? "24";
   if (hours !== "24" && hours !== "168") return response.status(400).json({ error: "hours phải là 24 hoặc 168" });
-  response.json(tokenUsage(hours === "24" ? 24 : 168));
+  response.json(tokenUsage(hours === "24" ? 24 : 168, config.tokenStages));
 });
 
 app.get("/api/code-run/tokens/claude", usageHandler("claude"));

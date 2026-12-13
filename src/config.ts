@@ -21,6 +21,9 @@ export type AppConfig = {
   backupDir: string;
   projectWorkspaceRoot: string;
   videoQueueDir: string;
+  gatekeeperBeatPath: string;
+  backupBeatPath: string;
+  tokenStages: { name: string; pattern: string }[];
   writeEnabled: boolean;
   terminalEnabled: boolean;
   skillsEnabled: boolean;
@@ -97,6 +100,9 @@ function defaults(): AppConfig {
     intakeRoots: intakeCandidates.filter((path) => existsSync(path)),
     dataDir: DATA_DIR,
     videoQueueDir: "",
+    gatekeeperBeatPath: "",
+    backupBeatPath: "",
+    tokenStages: [],
     knowledgeLocalDir: resolve(DATA_DIR, "knowledge-local"),
     backupDir: resolve(DATA_DIR, "backups"),
     projectWorkspaceRoot: existsSync("D:\\") ? "D:\\NHD Projects" : resolve(userProfile, "Documents", "NHD Projects"),
@@ -140,6 +146,9 @@ export function loadConfig(): AppConfig {
   const { pairingCode: _discardedStoredPairingCode, companionSecret: _discardedCompanionSecret, ...persisted } = stored;
   const config = { ...base, ...persisted, dataDir: DATA_DIR };
   if (typeof config.videoQueueDir !== "string") config.videoQueueDir = "";
+  if (typeof config.gatekeeperBeatPath !== "string") config.gatekeeperBeatPath = "";
+  if (typeof config.backupBeatPath !== "string") config.backupBeatPath = "";
+  if (!Array.isArray(config.tokenStages)) config.tokenStages = [];
   const projectCloudflared = resolve(process.cwd(), "runtime", "cloudflared.exe");
   const configuredCloudflared = String(config.cloudflaredPath ?? "");
   if (existsSync(projectCloudflared) && !existsSync(configuredCloudflared)) config.cloudflaredPath = projectCloudflared;
