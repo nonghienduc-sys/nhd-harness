@@ -10,7 +10,7 @@ export const MAX_WAIT_MS = 60_000;
 /** Tools that only read. retry() refuses anything else, because repeating a write can send twice. */
 export const RETRYABLE_TOOLS = [
   "coc_coc_browsers", "coc_coc_status", "coc_coc_inspect", "browser_status", "browser_inspect",
-  "fs_list", "fs_stat", "fs_read", "fs_search", "fs_grep", "office_read", "web_search", "web_read",
+  "fs_list", "fs_stat", "fs_read", "fs_search", "fs_grep", "office_read", "pdf_pages_view", "pdf_contact_sheet", "office_word_job_status", "web_search", "web_read",
 ] as const;
 
 /**
@@ -142,6 +142,12 @@ const NOTES: Record<string, string> = {
   fs_search: "Returns {hits:[{path,excerpt}]} from an index that can be stale.",
   pdf_document: "Local PDFs. inspect returns {pages,scannedPages}. read takes start_page,end_page and returns {pages:[{page,text}],nextCursor:{startPage}|null,scannedPages?}. ocr is for scans: pages, or start_page/end_page, or neither = every scanned page; a PNG/JPG path needs no pages. It reads page by page, stops before the script's time runs out and returns {pages:[{page,text,confidence}],complete,unfinishedPages?,failedPages?}. A page takes 5-120 s. complete:false = call again with pages: r.unfinishedPages. Over 3 scanned pages use job: await job(async ({path}) => { const all = []; let pages; do { const r = await tools.pdf_document({action:'ocr', path, pages}); all.push(...r.pages); pages = r.unfinishedPages; } while (pages); return all; }, {task:'Đọc PDF scan', args:{path}}). Check names and numbers against the image.",
   office_read: "xlsx returns {sheets:[{name,rows}]}, first 500 rows. rows[0] is row 1, row[1] is column A (row[0] is empty, blank rows are null): const s = (await tools.office_read({path})).sheets[0]; s.rows.filter(Boolean).map(r => [r[1], r[2]]). Formula cells are {formula,result}. docx returns {text,tables}.",
+  office_word_job: "Takes .docx/.doc/.rtf. Runs in its own hidden Word, so the user's open Word is never touched. Returns {ok,status:'done',output,page_count}; status 'running' = ask office_word_job_status({job_id, wait_s:40}), never start again. An existing output name becomes _v2: use the returned output.",
+  office_fix_runts: "Returns {fixed:[{page,text,how}],needs_review,pages_before,pages_after,out} and images of the changed pages (code_run images:true). Look at them, and at needs_review, before handing the file over.",
+  pdf_pages_view: "Pages count from 1. Needs images:true on code_run to see them. Returns {page_count,images:[{page_no,width_mm,height_mm}],next_pages?}: pass pages: r.next_pages in the next code_run. crop is {x,y,w,h} from the top left in mm, or 0..1 of the page.",
+  docx_replace: "out must differ from path; an existing out becomes _v2. Returns {replaced:[{find,count}],pages_before,pages_after,shapes_before,shapes_after,out}. A phrase with count 0 was not found. count_pages:false skips Word and takes under 1 s.",
+  docx_fit_pages: "Returns {used,pages_before,pages_after,out}. FIT_IMPOSSIBLE gives min_pages and writes nothing.",
+  docx_mail_merge: "Template fields {{ten}} or «ten»; {{stt}} is the row number. name_pattern such as 'Thư mời {{ten}}'. Returns {files,count,combined_pdf?,pages_each?}.",
   fs_stat: "Returns {type,size,hash}.",
   terminal_execute: "PowerShell 5.1: no && or ||.",
   python_run: "Returns {code,stdout,stderr,json?}; json when stdout is JSON. args is a global in the code. Non-zero code does not throw. Isolated: sys.path.insert(0, dir) to import local modules.",

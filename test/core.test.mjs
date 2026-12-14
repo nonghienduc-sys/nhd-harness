@@ -398,7 +398,7 @@ test('MCP registry includes the interactive intake tool surface', async () => {
   const server = createWorkstationMcp(config, store, files, terminal, office, skills, screen, projects, documents, desktop, intake, pdf, workflow, browser);
   const inventory = getWorkstationToolInventory(server, config);
   // v0.24.15: inventory = every callable name (old names + new facade names); hidden aliases are listed:false.
-  assert.equal(inventory.length, 117);
+  assert.equal(inventory.length, 129);
   assert.ok(inventory.some(tool => tool.name === "harness_mode"));
   assert.ok(inventory.some(tool => tool.name === "channel_probe"));
   assert.ok(inventory.some(tool => tool.name === 'local_ai_router' && tool.listed === true));

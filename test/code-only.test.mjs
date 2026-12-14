@@ -112,16 +112,16 @@ test("switch applies without reconnecting; exempt client and guarded mode keep t
   } finally { await script.close(); }
 });
 
-test("images from a script are returned only when asked, newest four kept", async () => {
+test("images from a script are returned only when asked, newest eight kept", async () => {
   const f = await fixture({ enabled: true });
   try {
     f.server.registerTool("fake_shot", { description: "x", inputSchema: {} }, async () => ({ structuredContent: { ok: true }, content: [{ type: "text", text: "{}" }, { type: "image", data: PNG, mimeType: "image/png" }] }));
-    const code = "for (let i=0;i<6;i++) await callTool('fake_shot',{}); return 1";
+    const code = "for (let i=0;i<10;i++) await callTool('fake_shot',{}); return 1";
     const without = await f.call("code_run", { code });
     assert.equal(without.failed, false, without.text);
     assert.equal(without.raw.content.filter(b => b.type === "image").length, 0);
     const withImages = await f.call("code_run", { code, images: true });
-    assert.equal(withImages.raw.content.filter(b => b.type === "image").length, 4);
+    assert.equal(withImages.raw.content.filter(b => b.type === "image").length, 8);
     assert.equal(withImages.raw.structuredContent.imagesDropped, 2);
   } finally { await f.close(); }
 });

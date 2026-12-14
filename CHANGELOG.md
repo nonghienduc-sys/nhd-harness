@@ -1,3 +1,15 @@
+## 0.27.0
+
+- Word runs as a job: `office_word_job` exports a PDF or applies steps on a copy, in a hidden Word of its own with a deadline. A Word window that the user has open is never touched. A job that runs out of time stops only its own Word and answers `WORD_TIMEOUT` with the step. `office_word_job_status` waits for a job and `office_word_kill_mine` stops one.
+
+- `office_fix_runts` pulls back last lines of one short word: a non-breaking space first, then up to 0.3 pt tighter. Word measures after each try, and a try is undone if the document grows or the signature block moves to another page. What it could not fix is listed for a person to look at.
+
+- `docx_replace`, `docx_fill_signature`, `docx_keep_together`, `docx_fit_pages` and `docx_mail_merge` write a new file and report the pages that Word counts before and after. `docx_fit_pages` stays inside the Decree 30 margins and 13 pt.
+
+- `pdf_pages_view` and `pdf_contact_sheet` return pages as images without OCR, with ranges counted from 1 and a crop in mm.
+
+- `office_open_for_user` opens a document on the user's screen. A file marked as downloaded opens as an unblocked copy.
+
 ## 0.26.0
 
 - `web_search({query})` returns titles, links and short snippets. It uses Tavily when a key is in `tavily-key.txt` in the data folder, and otherwise reads Google in the Chrome agent window and closes the tab. It stops when Google asks for a robot check.

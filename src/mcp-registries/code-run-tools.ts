@@ -17,7 +17,8 @@ export type CodeRunWiring = {
 };
 
 /** Screenshots cost many tokens, so a script returns them only on request. */
-const MAX_IMAGES = 4;
+/** One pdf_pages_view batch. The byte cap keeps the reply under what the bridge carries. */
+const MAX_IMAGES = 8, MAX_IMAGE_CHARS = 5_500_000;
 
 const HELPERS = "Helpers: help('tool'), wait(ms), retry(read,args), withTab(url, async t=>…): t.read(), t.controls(query), t.waitText(text), t.scroll(dy,{selectorId}).";
 const LONG_RESULT = "Long values: fs_read resultFile.";
@@ -78,7 +79,7 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
           if (block?.type !== "image" || !block.data) continue;
           imageCount++;
           images.push({ type: "image", data: block.data, mimeType: block.mimeType });
-          if (images.length > MAX_IMAGES) images.shift();
+          while (images.length > 1 && (images.length > MAX_IMAGES || images.reduce((n, i) => n + i.data.length, 0) > MAX_IMAGE_CHARS)) images.shift();
         }
         return output;
       },

@@ -61,6 +61,7 @@ import { registerBrainKitTools } from "./mcp-registries/brain-kit-tools.js";
 import { isCodeRunInnerExtra, markCodeRunInnerExtra } from "./code-run.js";
 import { registerCodeJobTool, registerCodeRunTool, type CodeRunWiring } from "./mcp-registries/code-run-tools.js";
 import { registerCodeModeTools } from "./mcp-registries/code-mode-tools.js";
+import { registerDocTools } from "./mcp-registries/doc-tools.js";
 import { registerWebTools } from "./mcp-registries/web-tools.js";
 import { codeOnlyActive, codeOnlyDenial, codeOnlyExposed, codeOnlyTools } from "./code-only.js";
 import { registerLessonTools } from "./mcp-registries/lesson-tools.js";
@@ -252,6 +253,7 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
   if (config.knowledgeLocalDir) registerPlaybookTools(registryContext);
   registerExecutionTerminalTools(registryContext);
   registerCodeModeTools(registryContext);
+  registerDocTools(registryContext);
   registerContextTools(registryContext);
   registerOfficeTools(registryContext);
   registerBrowserTools(registryContext);

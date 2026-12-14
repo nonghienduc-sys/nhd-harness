@@ -3,6 +3,9 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
+/** Word processes owned by a running office_word_job: hidden and new, but not leftovers of a terminal command. */
+export const wordJobPids = new Set<number>();
+
 export type WordProcessInfo = {
   pid: number;
   parentPid: number | null;
@@ -105,7 +108,7 @@ export async function cleanWordProcesses(snapshot: WordRunSnapshot, provider: Wo
   const outcome: WordCleanupResult = { enabled: true, killed: [], kept: [], errors: [] };
   try {
     const after = await provider.list(snapshot.endedAt, snapshot.before);
-    const candidates = selectNewHiddenWordProcesses(snapshot.before, after, snapshot.startedAt, snapshot.endedAt, snapshot.commandPid);
+    const candidates = selectNewHiddenWordProcesses(snapshot.before, after, snapshot.startedAt, snapshot.endedAt, snapshot.commandPid).filter((item) => !wordJobPids.has(item.pid));
     const protectedPids = new Set(snapshot.before.map((item) => item.pid));
     const candidateIds = new Set(candidates.map((item) => item.pid));
     outcome.kept = after.filter((item) => !candidateIds.has(item.pid)).map((item) => item.pid);
@@ -113,7 +116,7 @@ export async function cleanWordProcesses(snapshot: WordRunSnapshot, provider: Wo
     await provider.sleep(Math.min(Math.max(graceMs, 0), 10000));
     const current = await provider.list(Date.now(), snapshot.before);
     for (const item of current) {
-      if (!candidateIds.has(item.pid) || protectedPids.has(item.pid) || item.mainWindowTitle.trim()) {
+      if (!candidateIds.has(item.pid) || protectedPids.has(item.pid) || wordJobPids.has(item.pid) || item.mainWindowTitle.trim()) {
         if (candidateIds.has(item.pid)) outcome.kept.push(item.pid);
         continue;
       }
