@@ -303,7 +303,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
         call.status = "unfinished";
         callStarts.set(index, Date.now());
         emit({ type: "call_start", index });
-        const out = toolOutputValue(await deps.callTool(name, args));
+        const out = toolOutputValue(await deps.callTool(name, withTimeLeft(name, args, timeoutMs - (Date.now() - started))));
         if (own && name === "coc_coc_tab" && args.action === "open" && out.ok) {
           const tabId = (out.value as any)?.tab_id;
           if (typeof tabId === "number") ownTabs.set(tabId, typeof args.browser === "string" ? args.browser : undefined);
@@ -402,6 +402,14 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
     failed(String(error));
     throw error;
   });
+}
+
+/** OCR stops with the pages it has before the script's own time limit would drop them all. */
+export function withTimeLeft(name: string, args: Record<string, unknown>, leftMs: number): Record<string, unknown> {
+  if (name !== "pdf_document" || args.action !== "ocr") return args;
+  const left = Math.min(1_800, Math.max(1, Math.floor((leftMs - 5_000) / 1000)));
+  const asked = args.max_seconds;
+  return { ...args, max_seconds: typeof asked === "number" ? Math.min(asked, left) : left };
 }
 
 /** Undefined means unknown. Registered tools without annotations use {}. */

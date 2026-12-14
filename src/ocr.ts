@@ -17,7 +17,11 @@ export type OcrPageResult = {
   confidence: number | null;
   engine: ConcreteOcrEngine;
   lines?: OcrLine[];
+  ms?: number;
 };
+
+/** One page, model loading included, on a machine busy with a film export. */
+const PAGE_TIMEOUT_MS = 180_000;
 
 export type OcrResult = Record<string, unknown> & {
   path?: string;
@@ -260,14 +264,14 @@ export class OcrDispatcher {
           writeFileSync(file, Buffer.from(image.data, "base64"));
           return { page: image.page, path: file };
         });
-        const result = await this.paddleRequest({ action: "ocr", items, language: modelLanguage, ...(withViet ? { polygons: true } : {}) }, 300_000) as PaddleWorkerResult;
+        const result = await this.paddleRequest({ action: "ocr", items, language: modelLanguage, ...(withViet ? { polygons: true } : {}) }, PAGE_TIMEOUT_MS * items.length) as PaddleWorkerResult;
         workerMetadata = Object.fromEntries(Object.entries(result).filter(([key]) => key !== "pages"));
         const byPage = new Map((result.pages ?? []).map((page) => [page.page, page]));
         let viet = new Map<number, Array<{ text: string; confidence: number }>>();
         if (withViet) {
           try {
             const started = Date.now();
-            const answer = await this.vietRequest({ action: "ocr", items: items.map((item) => ({ ...item, polygons: (byPage.get(item.page)?.lines ?? []).map((line) => line.poly ?? []) })) }, 300_000) as VietWorkerResult;
+            const answer = await this.vietRequest({ action: "ocr", items: items.map((item) => ({ ...item, polygons: (byPage.get(item.page)?.lines ?? []).map((line) => line.poly ?? []) })) }, PAGE_TIMEOUT_MS * items.length) as VietWorkerResult;
             viet = new Map((answer.pages ?? []).map((page) => [page.page, page.lines]));
             workerMetadata.vietocr = { model: answer.model, modelLoadMs: answer.modelLoadMs, workerMs: answer.workerMs, rttMs: Date.now() - started };
           } catch (error) {
@@ -335,7 +339,8 @@ export class OcrDispatcher {
   /** No one-shot retry here: when VietOCR fails, the PaddleOCR reading is already at hand. */
   private vietRequest(payload: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> {
     return this.tracked(async () => {
-      if (freemem() < LOW_MEMORY_BYTES && this.paddleWorker?.status().pending === 0) {
+      // Only before VietOCR loads: stopping PaddleOCR for every page would reload it for every page.
+      if (!this.vietWorker && freemem() < LOW_MEMORY_BYTES && this.paddleWorker?.status().pending === 0) {
         this.paddleWorker.stop();
         this.paddleWorker = null;
       }
@@ -367,6 +372,8 @@ export class OcrDispatcher {
       // Keep a local reference so cleanup never dereferences a null shared pointer.
       worker.stop();
       if (this.paddleWorker === worker) this.paddleWorker = null;
+      // A page that was too slow once is slower still in a fresh process.
+      if (persistentError instanceof Error && /request timed out/.test(persistentError.message)) throw new Error(`PaddleOCR quá ${Math.round(timeoutMs / 1000)} giây chưa xong.`);
       this.oneShotFallbacks += 1;
       try { return await this.runProcess(python, [script], payload, timeoutMs); }
       catch (oneShotError) {

@@ -7,11 +7,13 @@ import { Store } from "./db.js";
 import { FileService } from "./files.js";
 import { IntakeService } from "./intake.js";
 import { OcrDispatcher, RequestedOcrEngine, RenderedOcrImage, OcrResult } from "./ocr.js";
+import { joinOcrPages, OcrPageReader, OCR_DEFAULT_SECONDS, OCR_MAX_PAGES_PER_CALL } from "./pdf-ocr-pages.js";
 import { PersistentJsonWorker } from "./persistent-json-worker.js";
 
 import { resolveNhdPython } from "./python-runtime.js";
 type PdfPage = { page: number; text: string; characters: number; scanned: boolean };
 type WorkerResult = Record<string, unknown> & { images?: RenderedOcrImage[]; pages?: Array<{ page: number; text: string; confidence: number | null }> };
+type OcrSource = { path: string; key: string; pages: number[]; total: number; skipped: number[]; image: (page: number) => Promise<RenderedOcrImage[]>; canUseTesseract: boolean };
 type PdfCacheEntry = {
   path: string;
   size: number;
@@ -40,7 +42,7 @@ export class PdfService {
   private pdfWorker: PersistentJsonWorker | null = null;
   private readonly documents = new Map<string, PdfCacheEntry>();
   private readonly renderCache = new Map<string, RenderedOcrImage>();
-  private readonly ocrCache = new Map<string, OcrResult>();
+  private readonly ocrPages = new OcrPageReader();
   private metrics = { documentHits: 0, documentMisses: 0, pageHits: 0, pageMisses: 0, renderHits: 0, renderMisses: 0, ocrHits: 0, ocrMisses: 0, workerOneShotFallbacks: 0 };
   private static readonly TEXT_CACHE_VERSION = "pdfjs-text-v2";
   private static readonly RENDER_CACHE_VERSION = "pymupdf-render-v2";
@@ -56,7 +58,7 @@ export class PdfService {
     }
     this.documents.clear();
     this.renderCache.clear();
-    this.ocrCache.clear();
+    this.ocrPages.clear();
   }
 
   cacheStatus() {
@@ -65,7 +67,7 @@ export class PdfService {
       strategy: "content-hash + parser/renderer/OCR-version",
       native: { documents: this.documents.size, pages: pageEntries, maxDocuments: 8, parserVersion: PdfService.TEXT_CACHE_VERSION },
       render: { entries: this.renderCache.size, maxEntries: 12, rendererVersion: PdfService.RENDER_CACHE_VERSION },
-      ocr: { entries: this.ocrCache.size, maxEntries: 32, pageSelectiveReuse: "rendered-page-sha256 in OcrDispatcher" },
+      ocr: { entries: this.ocrPages.size, maxEntries: 256, pageSelectiveReuse: "rendered-page-sha256 in OcrDispatcher" },
       metrics: { ...this.metrics },
       worker: this.pdfWorker?.status() ?? { name: "pdf", online: false, pid: null, requests: 0, failures: 0, pending: 0, lastRttMs: null, startupMs: null, startedAt: null, stderrTail: "" },
       paddle: this.ocrDispatcher.status(),
@@ -130,7 +132,8 @@ export class PdfService {
       }
       pages.push(page); usedCharacters += cost;
     }
-    const result = { path: entry.path, pageRange: { start, end: pages.at(-1)?.page ?? start }, totalPages: entry.document.numPages, pages, usedCharacters, truncated: nextPage != null, nextCursor: nextPage == null ? null : { startPage: nextPage, endPage: end, maxChars: budget }, warnings: pages.some((page) => page.scanned) ? ["Some returned pages contain little native text. Use PDF OCR for those pages."] : [] };
+    const scannedPages = pages.filter((page) => page.scanned).map((page) => page.page);
+    const result = { path: entry.path, pageRange: { start, end: pages.at(-1)?.page ?? start }, totalPages: entry.document.numPages, pages, usedCharacters, truncated: nextPage != null, nextCursor: nextPage == null ? null : { startPage: nextPage, endPage: end, maxChars: budget }, ...(scannedPages.length ? { scannedPages } : {}), warnings: scannedPages.length ? ["Some returned pages contain little native text: they are in scannedPages. Read them with action ocr and pages = scannedPages."] : [] };
     this.store.audit("pdf_read", "success", { path: entry.path, start, returnedPages: pages.length, usedCharacters, nextPage });
     return result;
   }
@@ -155,7 +158,8 @@ export class PdfService {
 
   async render(pathInput: string, pages: number[], maxWidth = 1600): Promise<WorkerResult> {
     const entry = await this.open(pathInput);
-    const selected = [...new Set(pages.map((page) => Math.trunc(page)).filter((page) => page > 0))].slice(0, 6);
+    const wanted = [...new Set(pages.map((page) => Math.trunc(page)).filter((page) => page > 0))];
+    const selected = wanted.slice(0, 6);
     if (!selected.length) throw new Error("At least one PDF page is required.");
     const width = Math.min(Math.max(Math.trunc(maxWidth), 640), 2400);
     const resolved = new Map<number, RenderedOcrImage>();
@@ -178,55 +182,72 @@ export class PdfService {
       }
     }
     const images = selected.map((page) => resolved.get(page)).filter((image): image is RenderedOcrImage => Boolean(image));
-    const result: WorkerResult = { path: entry.path, pageCount: entry.document.numPages, images, cache: { hits: selected.length - misses.length, misses: misses.length } };
+    const result: WorkerResult = { path: entry.path, pageCount: entry.document.numPages, images, cache: { hits: selected.length - misses.length, misses: misses.length }, ...(wanted.length > 6 ? { remainingPages: wanted.slice(6), warnings: ["Mỗi lần dựng tối đa 6 trang. Gọi lại với pages = remainingPages."] } : {}) };
     this.store.audit("pdf_render", "success", { path: entry.path, pages: selected, images: images.length, cacheHits: selected.length - misses.length });
     return result;
   }
 
-  async ocr(pathInput: string, pages: number[], language = "vie+eng", engine: RequestedOcrEngine = "auto") {
+  /** Reads scanned pages one by one. Without pages or a range, every page that has no native text is read. */
+  async ocr(pathInput: string, pages: number[] = [], language = "vie+eng", engine: RequestedOcrEngine = "auto", options: { startPage?: number; endPage?: number; maxSeconds?: number } = {}) {
     if (!this.config.ocrEnabled || this.config.emergencyStop) throw new Error("PDF OCR is disabled by the owner.");
-    if (/\.(?:png|jpe?g|bmp|webp)$/i.test(pathInput)) return this.ocrImage(pathInput, language, engine);
+    const started = Date.now();
+    const isImage = /\.(?:png|jpe?g|bmp|webp)$/i.test(pathInput);
+    const source = isImage ? this.imageSource(pathInput, engine) : await this.pdfSource(pathInput, pages, options);
+    const seconds = Math.min(Math.max(options.maxSeconds ?? OCR_DEFAULT_SECONDS, 0.05), 1_800);
+    const left = Math.max(0.05, seconds - (Date.now() - started) / 1000);
+    const now = source.pages.slice(0, OCR_MAX_PAGES_PER_CALL);
+    const signature = `${language}|${engine}|${this.ocrDispatcher.vietStatus().signature}`;
+    const outcome = await this.ocrPages.read(now, left, (page) => `${source.key}|${page}|${signature}`, (page) => this.ocrPage(source, page, language, engine), () => this.config.emergencyStop);
+    outcome.unfinished.push(...source.pages.slice(OCR_MAX_PAGES_PER_CALL));
+    this.metrics.ocrHits += outcome.hits;
+    this.metrics.ocrMisses += now.length - outcome.hits;
+    if (!outcome.results.length && !outcome.unfinished.length) throw new Error(`OCR failed: ${outcome.failed.map((item) => `trang ${item.page}: ${item.error}`).join("; ")}`);
+    const result = joinOcrPages(outcome, { path: source.path, language, requestedEngine: engine, requested: source.pages.length, seconds });
+    if (source.skipped.length) result.warnings.push(`PDF chỉ có ${source.total} trang; bỏ qua trang ${source.skipped.slice(0, 12).join(", ")}.`);
+    this.store.audit(isImage ? "image_ocr" : "pdf_ocr", "success", { path: source.path, pages: now, language, requestedEngine: engine, engine: result.engine, fallbackUsed: result.fallbackUsed, returnedPages: result.pages.length, unfinishedPages: outcome.unfinished.length, failedPages: outcome.failed, elapsedMs: Date.now() - started, cacheHit: result.cache.resultHit });
+    return { ...clone(result), totalPages: source.total };
+  }
+
+  private async pdfSource(pathInput: string, pages: number[], range: { startPage?: number; endPage?: number }): Promise<OcrSource> {
     const entry = await this.open(pathInput);
-    const selected = [...new Set(pages.map((page) => Math.trunc(page)).filter((page) => page > 0))].slice(0, 20);
-    if (!selected.length) throw new Error("At least one PDF page is required for OCR.");
-    const [workerStatus, paddleStatus] = await Promise.all([this.workerStatus(), this.ocrDispatcher.paddleStatus()]);
-    const signature = `${PdfService.RENDER_CACHE_VERSION}|tess:${String(workerStatus.tesseractVersion ?? "unknown")}|paddle:${String(paddleStatus.paddleocr ?? "unknown")}|${String(paddleStatus.paddle ?? "unknown")}|viet:${this.ocrDispatcher.vietStatus().signature}`;
-    const cacheKey = `${entry.hash}|${selected.join(",")}|${language}|${engine}|${signature}`;
-    const cached = this.ocrCache.get(cacheKey);
-    if (cached) {
-      this.metrics.ocrHits += 1;
-      this.ocrCache.delete(cacheKey); this.ocrCache.set(cacheKey, cached);
-      return { ...clone(cached), cache: { resultHit: true } };
+    const total = entry.document.numPages as number;
+    let wanted = [...new Set(pages.map((page) => Math.trunc(page)).filter((page) => page > 0))];
+    if (!wanted.length && (range.startPage != null || range.endPage != null)) {
+      const start = Math.max(1, Math.trunc(range.startPage ?? 1)), end = Math.min(total, Math.trunc(range.endPage ?? total));
+      if (start > end) throw new Error(`Không có trang nào từ ${start} đến ${Math.trunc(range.endPage ?? total)}: PDF có ${total} trang.`);
+      wanted = Array.from({ length: end - start + 1 }, (_, at) => start + at);
     }
-    this.metrics.ocrMisses += 1;
-    const result = await this.ocrDispatcher.runPdf({
-      path: entry.path,
-      pages: selected,
-      language,
-      requestedEngine: engine,
-      tesseractAvailable: workerStatus.ocr === true,
-      render: () => this.render(entry.path, selected, 2000),
-      runTesseract: () => this.worker({ action: "ocr", path: entry.path, pages: selected, language }, 180_000),
-    });
-    // PaddleOCR text kept because VietOCR failed is not cached, so the next call tries again.
-    if (!(result.engine === "paddleocr" && result.fallbackUsed)) boundedSet(this.ocrCache, cacheKey, clone(result), 32);
-    this.store.audit("pdf_ocr", "success", { path: entry.path, pages: selected, language, requestedEngine: engine, engine: result.engine, fallbackUsed: result.fallbackUsed, returnedPages: result.pages.length, cacheHit: false });
-    return { ...result, cache: { ...(typeof result.cache === "object" && result.cache ? result.cache as object : {}), resultHit: false } };
+    if (!wanted.length) {
+      for (let page = 1; page <= total; page++) if ((await this.page(entry, page)).scanned) wanted.push(page);
+      if (!wanted.length) throw new Error(`PDF này có chữ thật ở cả ${total} trang: dùng action read. Vẫn muốn OCR thì ghi rõ pages.`);
+    }
+    const inside = wanted.filter((page) => page <= total);
+    if (!inside.length) throw new Error(`PDF chỉ có ${total} trang, không có trang ${wanted.slice(0, 12).join(", ")}.`);
+    return { path: entry.path, key: entry.hash, pages: inside, total, skipped: wanted.filter((page) => page > total), image: async (page) => (await this.render(entry.path, [page], 2000)).images ?? [], canUseTesseract: true };
   }
 
   /** A scan saved as a picture is read as a one-page document. */
-  private async ocrImage(pathInput: string, language: string, engine: RequestedOcrEngine) {
+  private imageSource(pathInput: string, engine: RequestedOcrEngine): OcrSource {
     if (engine === "tesseract") throw new Error("Image OCR uses vietocr or paddleocr; leave engine out.");
     const path = this.resolveReadable(pathInput);
-    if (statSync(path).size > 30 * 1024 * 1024) throw new Error("Image is larger than 30 MB.");
-    const image: RenderedOcrImage = { page: 1, mimeType: "image/png", data: readFileSync(path).toString("base64"), width: 0, height: 0 };
+    const stat = statSync(path);
+    if (stat.size > 30 * 1024 * 1024) throw new Error("Image is larger than 30 MB.");
+    const image = async (): Promise<RenderedOcrImage[]> => [{ page: 1, mimeType: "image/png", data: readFileSync(path).toString("base64"), width: 0, height: 0 }];
+    return { path, key: `${path}|${stat.size}|${stat.mtimeMs}`, pages: [1], total: 1, skipped: [], image, canUseTesseract: false };
+  }
+
+  private async ocrPage(source: OcrSource, page: number, language: string, engine: RequestedOcrEngine): Promise<OcrResult> {
+    const started = Date.now();
+    const tesseractAvailable = source.canUseTesseract && (await this.workerStatus()).ocr === true;
     const result = await this.ocrDispatcher.runPdf({
-      path, pages: [1], language, requestedEngine: engine, tesseractAvailable: false,
-      render: async () => ({ images: [image] }),
-      runTesseract: async () => { throw new Error("Image OCR needs PaddleOCR."); },
+      path: source.path, pages: [page], language, requestedEngine: engine, tesseractAvailable,
+      render: async () => ({ images: await source.image(page) }),
+      runTesseract: async () => {
+        if (!source.canUseTesseract) throw new Error("Image OCR needs PaddleOCR.");
+        return this.worker({ action: "ocr", path: source.path, pages: [page], language }, 120_000);
+      },
     });
-    this.store.audit("image_ocr", "success", { path, language, engine: result.engine });
-    return result;
+    return { ...result, pages: result.pages.map((item) => ({ ...item, ms: Date.now() - started })) };
   }
 
   private async workerStatus() {

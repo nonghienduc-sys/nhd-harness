@@ -1,3 +1,17 @@
+## 0.25.7
+
+- Reading a scanned PDF no longer ends in a timeout with nothing to show. `pdf_document` ocr reads page by page and answers before its time is up (`max_seconds`, default 45; code_run passes the time its script has left). The answer has `complete`, `unfinishedPages` and `failedPages`. Call again with `pages: unfinishedPages` to go on: the page that was running is collected, not read twice.
+
+- ocr takes `pages`, a `start_page`/`end_page` range, or neither. With neither it reads every page that has no native text.
+
+- OCR used to drop pages after the sixth without saying so when PaddleOCR or VietOCR did the reading. All pages are read now, and `render` lists `remainingPages` beyond its six.
+
+- One bad page no longer loses the others. A PaddleOCR timeout is not run a second time in a new process. With little free memory, PaddleOCR is stopped only while VietOCR loads, not for every page.
+
+- `read` names the scanned pages in `scannedPages`. `help('pdf_document')` gives the right field for the next pages and a `job()` example for long scans.
+
+- Extension 0.5.26: the user's own Chrome window no longer jumps in front when a script opens the agent window (commit 7191942).
+
 ## 0.25.6
 
 - OCR of Vietnamese scans keeps its letters. PaddleOCR's models have no ạ ả ấ ệ ộ ủ … (88 letters), dropped them and still reported about 98% confidence. PaddleOCR now only finds the lines and VietOCR reads them. On seven test images, character accuracy went from 86–90% to 98.6–100%; English stayed at 100%.
