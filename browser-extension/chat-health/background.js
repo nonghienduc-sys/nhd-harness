@@ -1007,9 +1007,18 @@ async function getAgentWindow() {
   const id = local[AGENT_WINDOW_KEY];
   if (!Number.isInteger(id)) return null;
   const session = await chrome.storage.session.get([AGENT_WINDOW_KEY, AGENT_TAB_IDS_KEY]);
-  if (session[AGENT_WINDOW_KEY] !== id) return null;
   let win;
   try { win = await chrome.windows.get(id); } catch { return null; }
+  if (session[AGENT_WINDOW_KEY] !== id) {
+    // 0.5.27: after an extension reload the session marker is gone, but the kept-alive
+    // agent window is still there holding only its parking tab. Adopt it rather than
+    // open (and show) another window. A user's window never holds only parking tabs.
+    if (win?.type !== 'normal' || win.incognito !== false) return null;
+    const tabs = await chrome.tabs.query({ windowId: id });
+    if (!tabs.length || !tabs.every(isParkTab)) return null;
+    await chrome.storage.session.set({ [AGENT_WINDOW_KEY]: id, [AGENT_TAB_IDS_KEY]: tabs.map(t => t.id) });
+    return { ...win, ownedTabIds: new Set(tabs.map(t => t.id)) };
+  }
   if (win?.id !== id || win.type !== 'normal' || win.incognito !== false) return null;
   const ids = session[AGENT_TAB_IDS_KEY];
   return { ...win, ownedTabIds: new Set(Array.isArray(ids) ? ids.filter(Number.isInteger) : []) };
@@ -1021,6 +1030,24 @@ function agentTabMeta(tab, win) {
   return { ...tabMeta(tab), agentWindow: isOwnedAgentTab(tab, win) };
 }
 let agentWindowQueue = Promise.resolve();
+// 0.5.27: never let the agent window close. Each new window flashes on screen and,
+// when it closes, Windows may hand the foreground to the user's own Chrome window
+// (seen 14/12 12:47 with withTab opening and closing a window every few seconds).
+// Before the last agent tab closes, park a blank tab in the window so it stays.
+const AGENT_PARK_URL = 'about:blank#nhd-agent';
+function isParkTab(tab) { return (tab.url || tab.pendingUrl || '') === AGENT_PARK_URL; }
+async function keepAgentWindowAlive(tabId) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const win = await getAgentWindow();
+    if (!isOwnedAgentTab(tab, win)) return;
+    const others = (await chrome.tabs.query({ windowId: win.id })).filter(t => t.id !== tabId);
+    if (others.length) return;
+    const park = await chrome.tabs.create({ windowId: win.id, url: AGENT_PARK_URL, active: false });
+    if (!Number.isInteger(park?.id) || park.windowId !== win.id) return;
+    await chrome.storage.session.set({ [AGENT_TAB_IDS_KEY]: [...win.ownedTabIds, park.id] });
+  } catch { /* Tab or window already gone: nothing to keep. */ }
+}
 function openAgentTab(url) {
   const work = agentWindowQueue.catch(() => {}).then(async () => {
     let win = await getAgentWindow();
@@ -1111,6 +1138,7 @@ async function executeBackgroundCommand(command) {
       if (action === 'navigate_tab' && agentWin) payload.active = Boolean(tab.active);
     }
   }
+  if (action === 'close_tab') await keepAgentWindowAlive(tabId);
   if ((payload.acceptDialog === true || payload.accept_dialog === true) && ['navigate_tab','reload_tab','close_tab'].includes(action)) {
     const run = () => executeTabWithDialog(command, tabId, action);
     return payload.active === true ? run() : keepingActiveTab(tabId, run);

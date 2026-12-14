@@ -235,3 +235,24 @@ test('extension reload hands agent tab ownership to the next instance once, same
   ]){f=make(bad);assert.equal(await f.adopt(),null);assert.equal('nhdAgentTabIds' in f.session,false);}
   assert.match(bg,/onStartup\.addListener\(\(\) => \{ void chrome\.storage\.local\.remove\(AGENT_HANDOFF_KEY\)/);
 });
+test('closing the last agent tab parks a blank tab so the window never closes; reused and re-adopted after reload',async()=>{
+  const f=fixture(),url='https://example.test/agent';
+  const first=(await f.cmd('create_tab',{agentWindow:true,url})).tab;
+  await f.cmd('close_tab',{tabId:first.tabId,backgroundMode:true});
+  const left=[...f.tabs.values()].filter(t=>t.windowId===first.windowId);
+  assert.equal(left.length,1);assert.equal(left[0].url,'about:blank#nhd-agent');assert.equal(left[0].active,false);
+  const creates=()=>f.calls.filter(c=>c[0]==='window.create').length;
+  const second=(await f.cmd('create_tab',{agentWindow:true,url:url+'/2'})).tab;
+  assert.equal(second.windowId,first.windowId);assert.equal(creates(),1);
+  await f.cmd('close_tab',{tabId:second.tabId,backgroundMode:true});
+  assert.equal([...f.tabs.values()].filter(t=>t.windowId===first.windowId).length,1);
+  for(const k of Object.keys(f.session))delete f.session[k];
+  const third=(await f.cmd('create_tab',{agentWindow:true,url:url+'/3'})).tab;
+  assert.equal(third.windowId,first.windowId);assert.equal(third.agentWindow,true);assert.equal(creates(),1);
+  assert.equal(f.calls.some(c=>c[0]==='window.update'),false);
+  f.tabs.get(1).url='https://example.test/user';
+  for(const k of Object.keys(f.session))delete f.session[k];
+  f.local.nhdAgentWindowId=1;
+  const fourth=(await f.cmd('create_tab',{agentWindow:true,url:url+'/4'})).tab;
+  assert.notEqual(fourth.windowId,1);
+});
