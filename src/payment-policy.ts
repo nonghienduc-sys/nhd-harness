@@ -24,6 +24,9 @@ const pattern = new RegExp("(?:^| )(?:" + terms.join("|") + ")(?: |$)", "u");
 // Keep command heads, shell separators, flags, executables, scripts and URLs.
 const dataExtension = /\.(?:doc|docx|xls|xlsx|ppt|pptx|pdf|md|txt|csv|json|log|ts|mjs|html|xml|png|jpg)$/i;
 const executableExtension = /\.(?:exe|cmd|bat|ps1|py|js|lnk|msi)$/i;
+// A file or folder path is data: a bank or payment word in a path names a
+// document or folder, not an action. Paths of executables and scripts still match.
+const pathLike = /^(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/])|\\/;
 const shortBankDomains = ["wise.com","vib.com.vn","ocb.com.vn","acb.com.vn","msb.com.vn","shb.com.vn"];
 
 function hasBankDomain(text: string): boolean {
@@ -46,6 +49,9 @@ function commandMatchText(text: string): string {
     return value.length > 0 && !/^[-]/.test(value) && !/https?:\/\//i.test(value) &&
       !/[\x60$<>=|;&(){}]/.test(value);
   };
+  // Paths may hold $variables ("$d\\x.docx") but never subexpressions, pipes or redirections.
+  const pathLiteral = (value: string) => value.length > 0 && pathLike.test(value) && !/https?:\/\/|:\/\//i.test(value) &&
+    !/^[-]/.test(value) && !/[\x60<>|;&(){}]|\$\(/.test(value);
   const result: string[] = [];
   let commandHead = true, gitOptions = false, nextDirectory = false, nextGitConfig = false;
   for (const token of tokens) {
@@ -83,6 +89,7 @@ function commandMatchText(text: string): string {
     }
     if (value === "--cwd") { nextDirectory = true; result.push(token); continue; }
     if (literal(token) && dataExtension.test(value)) { result.push(" "); continue; }
+    if (pathLiteral(value) && !executableExtension.test(value)) { result.push(" "); continue; }
     result.push(token);
   }
   return result.join(" ");

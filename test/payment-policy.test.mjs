@@ -63,6 +63,26 @@ test('A2: literal data paths and git global options are not payment actions', ()
   ];
   for (const cmd of allowed) assert.equal(isPaymentAction(cmd, 'command'), false, cmd);
 });
+test('0.25.6: a bank or payment name inside a file or folder path is data, not an action', () => {
+  const allowed = [
+    '$w=New-Object -ComObject Word.Application; $d=$w.Documents.Open("D:\\Ho so\\PVcomBank\\Hop dong vay.docx"); $d.Save()',
+    'Copy-Item "D:\\Ngân hàng\\Vietcombank\\sao kê" "D:\\Lưu trữ\\Vietcombank"',
+    'Get-ChildItem -Path D:\\NHD\\Thanh toán\\2026',
+    "$f = 'C:\\Users\\x\\Documents\\Techcombank'; Test-Path $f",
+    'python -I fix.py "$d\\MB Bank\\HĐ.docx"',
+    'Remove-Item .\\tmp\\chuyen_khoan_cu'
+  ];
+  for (const cmd of allowed) assert.equal(isPaymentAction(cmd, 'command'), false, cmd);
+  const blocked = [
+    'Start-Process https://vcbdigibank.vietcombank.com.vn/',
+    '& "D:\\Tools\\vietcombank.exe"',
+    'python "D:\\x\\chuyen_tien.py"',
+    'Get-Item "D:\\a\\b.docx"; chuyển tiền',
+    'echo "$(pay now)\\x.docx"',
+    'Invoke-WebRequest https://ebanking.pvcombank.com.vn/thanh-toan'
+  ];
+  for (const cmd of blocked) assert.equal(isPaymentAction(cmd, 'command'), true, cmd);
+});
 test('A2: non-data tokens, actual payment commands and URL domains remain blocked', () => {
   const blocked = [
     'echo payment','pay now','curl https://api.stripe.com/v1/charges',
