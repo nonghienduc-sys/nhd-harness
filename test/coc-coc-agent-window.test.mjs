@@ -51,16 +51,19 @@ function fixture(){
   const cmd=(action,opts={})=>api.run({type:'browser_command',payload:{action,...opts}});
   return {cmd,api,calls,tabs,windows,local,session,attached,debuggerCalls};
 }
-test('agent open creates a nonfocused normal window, reuses it, restores minimized state without focus',async()=>{
+test('agent open creates a nonfocused normal window, sends it behind, reuses it, never restores a minimized window',async()=>{
   const f=fixture(),url='https://example.test/agent';
   const first=(await f.cmd('create_tab',{agentWindow:true,url})).tab;
   assert.equal(first.agentWindow,true);assert.equal(first.active,true);assert.notEqual(first.windowId,1);
   assert.deepEqual(f.calls[0],['window.create',{url,focused:false,state:'normal',width:1280,height:900}]);
+  assert.deepEqual(f.calls[1],['window.update',first.windowId,{focused:false}]);
   assert.equal(f.local.nhdAgentWindowId,first.windowId);
   f.windows.get(first.windowId).state='minimized';
+  const mark=f.calls.length;
   const second=(await f.cmd('create_tab',{agentWindow:true,url:url+'/2'})).tab;
   assert.equal(second.windowId,first.windowId);assert.equal(second.active,true);
-  assert.deepEqual(f.calls.slice(1),[['window.update',first.windowId,{state:'normal'}],['tab.create',{windowId:first.windowId,url:url+'/2',active:true}]]);
+  assert.deepEqual(f.calls.slice(mark),[['tab.create',{windowId:first.windowId,url:url+'/2',active:true}]]);
+  assert.equal(f.windows.get(first.windowId).state,'minimized');
   assert.equal(f.tabs.get(1).active,true);assert.equal(f.windows.get(1).focused,true);
   const list=(await f.cmd('list_tabs')).tabs;
   assert.equal(list.find(t=>t.tabId===1).agentWindow,false);

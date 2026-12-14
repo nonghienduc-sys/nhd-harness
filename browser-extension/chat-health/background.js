@@ -1021,6 +1021,12 @@ function agentTabMeta(tab, win) {
   return { ...tabMeta(tab), agentWindow: isOwnedAgentTab(tab, win) };
 }
 let agentWindowQueue = Promise.resolve();
+async function sendAgentWindowBack(windowId) {
+  try {
+    const win = await chrome.windows.get(windowId);
+    if (win.state !== 'minimized') await chrome.windows.update(windowId, { focused: false });
+  } catch { /* Window gone or platform refused: nothing else to do. */ }
+}
 function openAgentTab(url) {
   const work = agentWindowQueue.catch(() => {}).then(async () => {
     let win = await getAgentWindow();
@@ -1034,11 +1040,15 @@ function openAgentTab(url) {
     if (!win) {
       win = await chrome.windows.create({ url, focused: false, state: 'normal', width: 1280, height: 900 });
       if (!Number.isInteger(win?.id) || win.incognito !== false || win.type !== 'normal') throw new Error('agent_window_unconfirmed');
+      // 0.5.25: Windows shows a new window on top even with focused:false. Send it
+      // behind at once so the user's own window comes back to the front.
+      await sendAgentWindowBack(win.id);
       // Trust only the tab returned by this creation call, never a later active-tab lookup.
       tab = win.tabs?.length === 1 ? win.tabs[0] : null;
       win = { ...win, ownedTabIds: new Set() };
     } else {
-      if (win.state === 'minimized') await chrome.windows.update(win.id, { state: 'normal' });
+      // Never restore a minimized agent window: that pops it in front of the user.
+      // Hidden tabs keep working through the debugger focus emulation hold.
       tab = await chrome.tabs.create({ windowId: win.id, url, active: true });
     }
     if (!Number.isInteger(tab?.id) || tab.windowId !== win.id || !tab.active || tab.incognito) throw new Error('agent_window_unconfirmed');
