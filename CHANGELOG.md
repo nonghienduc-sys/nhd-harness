@@ -1,3 +1,17 @@
+## 0.25.6
+
+- OCR of Vietnamese scans keeps its letters. PaddleOCR's models have no ạ ả ấ ệ ộ ủ … (88 letters), dropped them and still reported about 98% confidence. PaddleOCR now only finds the lines and VietOCR reads them. On seven test images, character accuracy went from 86–90% to 98.6–100%; English stayed at 100%.
+
+- Each VietOCR line is checked against PaddleOCR's reading: words that VietOCR invented are dropped, lost punctuation is put back, and lines where the two disagree are marked. `warnings` can hold `kiem_lai_so` (different digits) and `hai_bo_doc_lech_nhau`.
+
+- A page that looks stripped of Vietnamese letters, from any engine, gets the warning `co_the_mat_dau` and at most 40 confidence.
+
+- `pdf_document` ocr takes `engine: vietocr`. `auto` uses VietOCR for Vietnamese when it is installed, and keeps PaddleOCR's text with a warning if VietOCR fails. Both OCR workers stop after 5 idle minutes to free memory.
+
+- The one-shot PaddleOCR fallback works again when Paddle prints notes before its answer.
+
+- Commands are no longer refused because a file or folder path names a bank (commit 50a6456).
+
 ## 0.25.5
 
 - code_run scripts can work in the background with `code_job`, run Python directly with `python_run`, search large files with `fs_grep`, and manage the film export queue with `video_queue`.

@@ -766,7 +766,7 @@
         "verifiedExecutable": false
       },
       "instructionFile": "skills/ocr-vietnamese-paddleocr/SKILL.md",
-      "instructionSha256": "21c624dcc8de1552be55abe4caf88307e0250ac37d1d87d46bc7eabeb65e9b1a",
+      "instructionSha256": "72d8dbb5ceba96d8bdbc37c42af4675e283f938d11e46e3ad412c3db27256b6c",
       "fileCount": 2,
       "classificationProvenance": "curated_from_skill_description_and_inventory"
     },

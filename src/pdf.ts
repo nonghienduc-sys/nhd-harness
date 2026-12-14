@@ -75,6 +75,7 @@ export class PdfService {
   async status() {
     const [worker, paddleocr] = await Promise.all([this.workerStatus(), this.ocrDispatcher.paddleStatus()]);
     const tesseractAvailable = worker.ocr === true;
+    const vietocr = this.ocrDispatcher.vietStatus();
     const paddleAvailable = paddleocr.available === true;
     return {
       nativeTextExtraction: true,
@@ -86,7 +87,8 @@ export class PdfService {
         available: this.config.ocrEnabled && (paddleAvailable || tesseractAvailable),
         primaryEngine: paddleAvailable ? "paddleocr" : tesseractAvailable ? "tesseract" : null,
         fallbackEngine: paddleAvailable && tesseractAvailable ? "tesseract" : null,
-        engines: { paddleocr, tesseract: { available: tesseractAvailable, executable: typeof worker.tesseract === "string" ? worker.tesseract : null, modules: worker.modules ?? null } },
+        vietnameseEngine: paddleAvailable && vietocr.available ? "vietocr" : null,
+        engines: { vietocr, paddleocr, tesseract: { available: tesseractAvailable, executable: typeof worker.tesseract === "string" ? worker.tesseract : null, modules: worker.modules ?? null } },
       },
       performance: this.cacheStatus(),
     };
@@ -188,7 +190,7 @@ export class PdfService {
     const selected = [...new Set(pages.map((page) => Math.trunc(page)).filter((page) => page > 0))].slice(0, 20);
     if (!selected.length) throw new Error("At least one PDF page is required for OCR.");
     const [workerStatus, paddleStatus] = await Promise.all([this.workerStatus(), this.ocrDispatcher.paddleStatus()]);
-    const signature = `${PdfService.RENDER_CACHE_VERSION}|tess:${String(workerStatus.tesseractVersion ?? "unknown")}|paddle:${String(paddleStatus.paddleocr ?? "unknown")}|${String(paddleStatus.paddle ?? "unknown")}`;
+    const signature = `${PdfService.RENDER_CACHE_VERSION}|tess:${String(workerStatus.tesseractVersion ?? "unknown")}|paddle:${String(paddleStatus.paddleocr ?? "unknown")}|${String(paddleStatus.paddle ?? "unknown")}|viet:${this.ocrDispatcher.vietStatus().signature}`;
     const cacheKey = `${entry.hash}|${selected.join(",")}|${language}|${engine}|${signature}`;
     const cached = this.ocrCache.get(cacheKey);
     if (cached) {
@@ -206,19 +208,20 @@ export class PdfService {
       render: () => this.render(entry.path, selected, 2000),
       runTesseract: () => this.worker({ action: "ocr", path: entry.path, pages: selected, language }, 180_000),
     });
-    boundedSet(this.ocrCache, cacheKey, clone(result), 32);
+    // PaddleOCR text kept because VietOCR failed is not cached, so the next call tries again.
+    if (!(result.engine === "paddleocr" && result.fallbackUsed)) boundedSet(this.ocrCache, cacheKey, clone(result), 32);
     this.store.audit("pdf_ocr", "success", { path: entry.path, pages: selected, language, requestedEngine: engine, engine: result.engine, fallbackUsed: result.fallbackUsed, returnedPages: result.pages.length, cacheHit: false });
     return { ...result, cache: { ...(typeof result.cache === "object" && result.cache ? result.cache as object : {}), resultHit: false } };
   }
 
   /** A scan saved as a picture is read as a one-page document. */
   private async ocrImage(pathInput: string, language: string, engine: RequestedOcrEngine) {
-    if (engine === "tesseract") throw new Error("Image OCR uses paddleocr; leave engine out.");
+    if (engine === "tesseract") throw new Error("Image OCR uses vietocr or paddleocr; leave engine out.");
     const path = this.resolveReadable(pathInput);
     if (statSync(path).size > 30 * 1024 * 1024) throw new Error("Image is larger than 30 MB.");
     const image: RenderedOcrImage = { page: 1, mimeType: "image/png", data: readFileSync(path).toString("base64"), width: 0, height: 0 };
     const result = await this.ocrDispatcher.runPdf({
-      path, pages: [1], language, requestedEngine: "paddleocr", tesseractAvailable: false,
+      path, pages: [1], language, requestedEngine: engine, tesseractAvailable: false,
       render: async () => ({ images: [image] }),
       runTesseract: async () => { throw new Error("Image OCR needs PaddleOCR."); },
     });

@@ -77,6 +77,8 @@ def ocr(payload):
             rec_texts = list(data.get("rec_texts") or [])
             rec_scores = list(data.get("rec_scores") or [])
             rec_boxes = list(data.get("rec_boxes") or [])
+            # The slanted outline of each line, for a second recogniser. Sent only when asked for.
+            rec_polys = list(data.get("rec_polys") or []) if payload.get("polygons") else []
             for index, text in enumerate(rec_texts):
                 text = str(text).strip()
                 if not text:
@@ -91,6 +93,7 @@ def ocr(payload):
                 if score is not None: scores.append(score)
                 line = {"text": text, "confidence": round(score, 2) if score is not None else None}
                 if box is not None: line["box"] = box
+                if index < len(rec_polys): line["poly"] = plain(rec_polys[index])
                 lines.append(line)
         pages.append({"page": int(item["page"]), "text": "\n".join(texts), "confidence": round(sum(scores) / len(scores), 2) if scores else None, "lines": lines})
     return {"engine": "paddleocr", "language": language, "modelLoadedThisRequest": loaded, "modelLoadMs": model_load_ms, "cachedLanguages": sorted(ENGINE_CACHE.keys()), "pages": pages}
@@ -124,7 +127,8 @@ def main():
     if "--persistent" in sys.argv:
         persistent_main(); return
     payload = json.loads(sys.stdin.read() or "{}")
-    sys.stdout.write(json.dumps(handle(payload), ensure_ascii=False))
+    # Paddle's native code prints to stdout, so the answer goes alone on the last line.
+    sys.stdout.write("\n" + json.dumps(handle(payload), ensure_ascii=False))
 
 
 if __name__ == "__main__":

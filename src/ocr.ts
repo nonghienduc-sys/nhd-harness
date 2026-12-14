@@ -1,19 +1,22 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { freemem, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { CHECK_NUMBERS_WARNING, ENGINES_DISAGREE_WARNING, LOST_MARKS_WARNING, reconcileLine, vietnameseMarksLost } from "./ocr-vietnamese.js";
 import { PersistentJsonWorker } from "./persistent-json-worker.js";
 
-export type RequestedOcrEngine = "auto" | "paddleocr" | "tesseract";
+export type RequestedOcrEngine = "auto" | "vietocr" | "paddleocr" | "tesseract";
 export type ConcreteOcrEngine = Exclude<RequestedOcrEngine, "auto">;
+
+export type OcrLine = { text: string; confidence: number | null; box?: unknown; numbersDiffer?: boolean; enginesDisagree?: boolean };
 
 export type OcrPageResult = {
   page: number;
   text: string;
   confidence: number | null;
   engine: ConcreteOcrEngine;
-  lines?: Array<{ text: string; confidence: number | null; box?: unknown }>;
+  lines?: OcrLine[];
 };
 
 export type OcrResult = Record<string, unknown> & {
@@ -26,11 +29,15 @@ export type OcrResult = Record<string, unknown> & {
   pages: OcrPageResult[];
 };
 
-export type OcrEngineAvailability = { paddleocr: boolean; tesseract: boolean };
+export type OcrEngineAvailability = { paddleocr: boolean; tesseract: boolean; vietocr?: boolean };
 export type RenderedOcrImage = { page: number; mimeType: "image/png"; data: string; width: number; height: number };
 
 type PaddleStatus = Record<string, unknown> & { available?: boolean; paddleocr?: string; paddle?: string; numpy?: string };
-type PaddleWorkerResult = Record<string, unknown> & { language?: string; pages?: Array<{ page: number; text: string; confidence: number | null; lines?: OcrPageResult["lines"] }> };
+type PaddleLine = { text: string; confidence: number | null; box?: unknown; poly?: number[][] };
+type PaddleWorkerResult = Record<string, unknown> & { language?: string; pages?: Array<{ page: number; text: string; confidence: number | null; lines?: PaddleLine[] }> };
+type VietWorkerResult = Record<string, unknown> & { pages?: Array<{ page: number; lines: Array<{ text: string; confidence: number }> }> };
+
+const LOW_MEMORY_BYTES = 1.5 * 1024 ** 3;
 
 export function normalizePaddleLanguage(language = "vie+eng") {
   const raw = language.trim().toLowerCase();
@@ -41,7 +48,12 @@ export function normalizePaddleLanguage(language = "vie+eng") {
   return "vi";
 }
 
-export function chooseOcrEngine(requested: RequestedOcrEngine, availability: OcrEngineAvailability): ConcreteOcrEngine {
+export function chooseOcrEngine(requested: RequestedOcrEngine, availability: OcrEngineAvailability, language = "vie+eng"): ConcreteOcrEngine {
+  if (requested === "vietocr") {
+    if (!availability.vietocr) throw new Error("VietOCR was requested but its runtime or weights are missing.");
+    if (!availability.paddleocr) throw new Error("VietOCR needs PaddleOCR to find the text lines, and PaddleOCR is unavailable.");
+    return "vietocr";
+  }
   if (requested === "paddleocr") {
     if (!availability.paddleocr) throw new Error("PaddleOCR was requested but its runtime is unavailable.");
     return "paddleocr";
@@ -50,7 +62,7 @@ export function chooseOcrEngine(requested: RequestedOcrEngine, availability: Ocr
     if (!availability.tesseract) throw new Error("Tesseract was requested but its executable/runtime is unavailable.");
     return "tesseract";
   }
-  if (availability.paddleocr) return "paddleocr";
+  if (availability.paddleocr) return availability.vietocr && normalizePaddleLanguage(language) === "vi" ? "vietocr" : "paddleocr";
   if (availability.tesseract) return "tesseract";
   throw new Error("No OCR engine is currently available. PaddleOCR and Tesseract are both unavailable.");
 }
@@ -73,7 +85,25 @@ function resultQuality(result: OcrResult) {
   return result.pages.reduce((sum, page) => sum + pageQuality(page), 0) / result.pages.length;
 }
 
+/** A page that looks stripped of Vietnamese letters must not report high confidence. */
+export function flagLostMarks(result: OcrResult): OcrResult {
+  if (normalizePaddleLanguage(result.language) !== "vi") return result;
+  const lost = new Set(result.pages.filter((page) => vietnameseMarksLost(page.text).lost).map((page) => page.page));
+  if (!lost.size) return result;
+  return {
+    ...result,
+    warnings: [...result.warnings, `${LOST_MARKS_WARNING}: trang ${[...lost].join(", ")} có vẻ thiếu chữ hoặc dấu tiếng Việt. Xem lại ảnh gốc trước khi dùng.`],
+    pages: result.pages.map((page) => lost.has(page.page) ? { ...page, confidence: Math.min(page.confidence ?? 40, 40) } : page),
+  };
+}
+
 export class OcrDispatcher {
+  /** The models hold over 1 GB, so the workers stop after this long without a request. */
+  idleMs = 5 * 60_000;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeRequests = 0;
+  private idleReleases = 0;
+  private vietWorker: PersistentJsonWorker | null = null;
   private cachedPaddleStatus: { at: number; value: PaddleStatus } | null = null;
   private paddleWorker: PersistentJsonWorker | null = null;
   private readonly paddlePageCache = new Map<string, OcrPageResult>();
@@ -85,13 +115,54 @@ export class OcrDispatcher {
   constructor(readonly baseDir = process.cwd()) {}
 
   dispose() {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
     this.paddleWorker?.stop();
     this.paddleWorker = null;
+    this.vietWorker?.stop();
+    this.vietWorker = null;
+  }
+
+  private async tracked<T>(run: () => Promise<T>): Promise<T> {
+    this.activeRequests += 1;
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    try { return await run(); }
+    finally {
+      this.activeRequests -= 1;
+      if (this.activeRequests === 0) {
+        this.idleTimer = setTimeout(() => {
+          if (this.activeRequests) return;
+          if (this.paddleWorker || this.vietWorker) this.idleReleases += 1;
+          this.dispose();
+        }, this.idleMs);
+        this.idleTimer.unref();
+      }
+    }
+  }
+
+  private vietFiles() {
+    return {
+      python: resolve(this.baseDir, "runtime", "vietocr-venv", "Scripts", "python.exe"),
+      script: resolve(this.baseDir, "office", "vietocr_worker.py"),
+      weights: resolve(this.baseDir, "runtime", "vietocr-models", "vgg_transformer.pth"),
+    };
+  }
+
+  /** Looks at files only; it never loads the model. */
+  vietStatus(): { available: boolean; model: string; signature: string; missing: string[] } {
+    const files = this.vietFiles();
+    const missing = Object.values(files).filter((file) => !existsSync(file));
+    const stat = missing.length ? null : statSync(files.weights);
+    return { available: !missing.length, model: "vgg_transformer", signature: stat ? `vgg_transformer:${stat.size}:${Math.trunc(stat.mtimeMs)}` : "none", missing };
   }
 
   status() {
     return {
       persistentPaddleWorker: this.paddleWorker?.status() ?? { name: "paddleocr", online: false, pid: null, requests: 0, failures: 0, pending: 0, lastRttMs: null, startupMs: null, startedAt: null, stderrTail: "" },
+      persistentVietWorker: this.vietWorker?.status() ?? { name: "vietocr", online: false, pid: null },
+      idleReleaseMs: this.idleMs,
+      idleReleases: this.idleReleases,
       pageCache: { entries: this.paddlePageCache.size, hits: this.cacheHits, misses: this.cacheMisses, maxEntries: 256, key: "rendered-page-sha256 + PaddleOCR/Paddle version + language" },
       oneShotFallbacks: this.oneShotFallbacks,
       qualityCrossChecks: this.qualityCrossChecks,
@@ -99,7 +170,8 @@ export class OcrDispatcher {
   }
 
   async paddleStatus(): Promise<PaddleStatus> {
-    if (this.cachedPaddleStatus && Date.now() - this.cachedPaddleStatus.at < 60_000) return this.cachedPaddleStatus.value;
+    const cached = this.cachedPaddleStatus;
+    if (cached && Date.now() - cached.at < 60_000) return cached.value;
     const python = resolve(this.baseDir, "runtime", "paddleocr-venv", "Scripts", "python.exe");
     const script = resolve(this.baseDir, "office", "paddle_ocr_worker.py");
     if (!existsSync(python) || !existsSync(script)) {
@@ -107,6 +179,8 @@ export class OcrDispatcher {
       this.cachedPaddleStatus = { at: Date.now(), value };
       return value;
     }
+    // Versions do not change while running; asking again would start an idle worker for nothing.
+    if (cached?.value.available === true) return cached.value;
     try {
       const value = await this.paddleRequest({ action: "status" }, 30_000) as PaddleStatus;
       this.cachedPaddleStatus = { at: Date.now(), value };
@@ -129,35 +203,37 @@ export class OcrDispatcher {
   }): Promise<OcrResult> {
     const requestedEngine = input.requestedEngine ?? "auto";
     const paddle = await this.paddleStatus();
-    const availability = { paddleocr: paddle.available === true, tesseract: input.tesseractAvailable };
-    const selected = chooseOcrEngine(requestedEngine, availability);
-    if (selected === "tesseract") return this.normalizeTesseract(await input.runTesseract(), input.path, input.language, requestedEngine, false, []);
+    const availability = { paddleocr: paddle.available === true, tesseract: input.tesseractAvailable, vietocr: this.vietStatus().available };
+    const selected = chooseOcrEngine(requestedEngine, availability, input.language);
+    if (selected === "tesseract") return flagLostMarks(this.normalizeTesseract(await input.runTesseract(), input.path, input.language, requestedEngine, false, []));
 
     try {
-      const paddleResult = await this.runPaddle(input.path, input.language, requestedEngine, await input.render(), paddle);
+      const paddleResult = flagLostMarks(await this.runPaddle(input.path, input.language, requestedEngine, await input.render(), paddle, selected === "vietocr"));
+      const name = paddleResult.engine === "vietocr" ? "VietOCR" : "PaddleOCR";
       const lowConfidence = paddleResult.pages.some((page) => pageQuality(page) < 55);
       if (requestedEngine === "auto" && availability.tesseract && lowConfidence) {
         this.qualityCrossChecks += 1;
-        const tesseract = this.normalizeTesseract(await input.runTesseract(), input.path, input.language, requestedEngine, true, ["PaddleOCR returned low-confidence or sparse text; Tesseract was run as a quality cross-check."]);
+        const tesseract = flagLostMarks(this.normalizeTesseract(await input.runTesseract(), input.path, input.language, requestedEngine, true, [`${name} returned low-confidence or sparse text; Tesseract was run as a quality cross-check.`]));
         if (resultQuality(tesseract) >= resultQuality(paddleResult) + 5) {
-          tesseract.warnings.push("Tesseract scored materially better than PaddleOCR and was selected.");
+          tesseract.warnings.push(`Tesseract scored materially better than ${name} and was selected.`);
           return tesseract;
         }
-        paddleResult.warnings.push("PaddleOCR was low-confidence on at least one page; Tesseract was cross-checked but did not score materially better, so the PaddleOCR result was retained.");
+        paddleResult.warnings.push(`${name} was low-confidence on at least one page; Tesseract was cross-checked but did not score materially better, so the ${name} result was retained.`);
       }
       return paddleResult;
     } catch (error) {
       if (requestedEngine !== "auto" || !availability.tesseract) throw error;
       const message = error instanceof Error ? error.message : String(error);
-      return this.normalizeTesseract(await input.runTesseract(), input.path, input.language, requestedEngine, true, [`PaddleOCR failed; Tesseract fallback was used: ${message}`]);
+      return flagLostMarks(this.normalizeTesseract(await input.runTesseract(), input.path, input.language, requestedEngine, true, [`PaddleOCR failed; Tesseract fallback was used: ${message}`]));
     }
   }
 
-  private async runPaddle(path: string, language: string, requestedEngine: RequestedOcrEngine, rendered: { images?: RenderedOcrImage[] }, paddleStatus: PaddleStatus): Promise<OcrResult> {
+  private async runPaddle(path: string, language: string, requestedEngine: RequestedOcrEngine, rendered: { images?: RenderedOcrImage[] }, paddleStatus: PaddleStatus, withViet = false): Promise<OcrResult> {
     const images = rendered.images ?? [];
     if (!images.length) throw new Error("PDF rendering returned no page images for PaddleOCR.");
     const modelLanguage = normalizePaddleLanguage(language);
-    const signature = `${String(paddleStatus.paddleocr ?? "unknown")}|${String(paddleStatus.paddle ?? "unknown")}|${modelLanguage}`;
+    const signature = `${String(paddleStatus.paddleocr ?? "unknown")}|${String(paddleStatus.paddle ?? "unknown")}|${modelLanguage}${withViet ? `|${this.vietStatus().signature}` : ""}`;
+    let vietError: string | null = null;
     const resolved = new Map<number, OcrPageResult>();
     const misses: Array<{ image: RenderedOcrImage; key: string }> = [];
     for (const image of images) {
@@ -184,32 +260,71 @@ export class OcrDispatcher {
           writeFileSync(file, Buffer.from(image.data, "base64"));
           return { page: image.page, path: file };
         });
-        const result = await this.paddleRequest({ action: "ocr", items, language: modelLanguage }, 300_000) as PaddleWorkerResult;
+        const result = await this.paddleRequest({ action: "ocr", items, language: modelLanguage, ...(withViet ? { polygons: true } : {}) }, 300_000) as PaddleWorkerResult;
         workerMetadata = Object.fromEntries(Object.entries(result).filter(([key]) => key !== "pages"));
         const byPage = new Map((result.pages ?? []).map((page) => [page.page, page]));
+        let viet = new Map<number, Array<{ text: string; confidence: number }>>();
+        if (withViet) {
+          try {
+            const started = Date.now();
+            const answer = await this.vietRequest({ action: "ocr", items: items.map((item) => ({ ...item, polygons: (byPage.get(item.page)?.lines ?? []).map((line) => line.poly ?? []) })) }, 300_000) as VietWorkerResult;
+            viet = new Map((answer.pages ?? []).map((page) => [page.page, page.lines]));
+            workerMetadata.vietocr = { model: answer.model, modelLoadMs: answer.modelLoadMs, workerMs: answer.workerMs, rttMs: Date.now() - started };
+          } catch (error) {
+            vietError = error instanceof Error ? error.message : String(error);
+            if (requestedEngine === "vietocr") throw error;
+          }
+        }
         for (const miss of misses) {
           const raw = byPage.get(miss.image.page);
           if (!raw) throw new Error(`PaddleOCR did not return page ${miss.image.page}.`);
-          const normalized: OcrPageResult = { ...raw, engine: "paddleocr" as const };
+          const normalized = this.mergeViet(raw, viet.get(miss.image.page));
           resolved.set(miss.image.page, normalized);
-          boundedSet(this.paddlePageCache, miss.key, { ...normalized, page: 0 }, 256);
+          if (!vietError) boundedSet(this.paddlePageCache, miss.key, { ...normalized, page: 0 }, 256);
         }
       } finally {
         rmSync(temp, { recursive: true, force: true });
       }
     }
 
+    const pages = images.map((image) => resolved.get(image.page)).filter((page): page is OcrPageResult => Boolean(page));
+    const warnings: string[] = [];
+    if (vietError) warnings.push(`VietOCR failed, so PaddleOCR text was kept; its model lacks many Vietnamese letters: ${vietError}`);
+    const lines = (test: (line: OcrLine) => unknown) => pages.flatMap((page) => (page.lines ?? []).flatMap((line, at) => test(line) ? [`trang ${page.page} dòng ${at + 1}`] : [])).slice(0, 10).join("; ");
+    const numbers = lines((line) => line.numbersDiffer), disagree = lines((line) => line.enginesDisagree);
+    if (numbers) warnings.push(`${CHECK_NUMBERS_WARNING}: hai bộ đọc ra số khác nhau ở ${numbers}.`);
+    if (disagree) warnings.push(`${ENGINES_DISAGREE_WARNING}: ${disagree}.`);
     return {
       path,
       language,
       modelLanguage,
-      engine: "paddleocr",
       requestedEngine,
-      fallbackUsed: false,
-      warnings: [],
+      fallbackUsed: Boolean(vietError),
+      warnings,
       cache: { hits: images.length - misses.length, misses: misses.length },
       ...workerMetadata,
-      pages: images.map((image) => resolved.get(image.page)).filter((page): page is OcrPageResult => Boolean(page)),
+      engine: withViet && !vietError ? "vietocr" : "paddleocr",
+      pages,
+    };
+  }
+
+  /** PaddleOCR found the lines; VietOCR's reading of each line is checked against PaddleOCR's. */
+  private mergeViet(raw: { page: number; text: string; confidence: number | null; lines?: PaddleLine[] }, viet?: Array<{ text: string; confidence: number }>): OcrPageResult {
+    const plain = (raw.lines ?? []).map(({ poly: _poly, ...line }) => line);
+    if (!viet) return { ...raw, ...(raw.lines ? { lines: plain } : {}), engine: "paddleocr" };
+    const lines: OcrLine[] = plain.map((line, at) => {
+      const read = viet[at];
+      if (!read) return line;
+      const merged = reconcileLine(read.text, line.text, line.confidence);
+      const enginesDisagree = merged.agreement < 0.75;
+      const cap = merged.numbersDiffer ? 50 : enginesDisagree ? 60 : 100;
+      return { ...line, text: merged.text, confidence: Math.min(cap, merged.text === line.text ? Math.max(read.confidence, line.confidence ?? 0) : read.confidence), ...(merged.numbersDiffer ? { numbersDiffer: true } : {}), ...(enginesDisagree ? { enginesDisagree: true } : {}) };
+    });
+    const scores = lines.map((line) => line.confidence).filter((value): value is number => value != null);
+    return {
+      ...raw, engine: "vietocr", lines,
+      text: lines.map((line) => line.text).filter(Boolean).join("\n"),
+      confidence: scores.length ? Math.round(scores.reduce((sum, value) => sum + value, 0) / scores.length * 100) / 100 : raw.confidence,
     };
   }
 
@@ -217,7 +332,30 @@ export class OcrDispatcher {
     return { ...result, path, language, engine: "tesseract", requestedEngine, fallbackUsed, warnings, pages: (result.pages ?? []).map((page) => ({ ...page, engine: "tesseract" as const })) };
   }
 
-  private async paddleRequest(payload: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> {
+  /** No one-shot retry here: when VietOCR fails, the PaddleOCR reading is already at hand. */
+  private vietRequest(payload: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> {
+    return this.tracked(async () => {
+      if (freemem() < LOW_MEMORY_BYTES && this.paddleWorker?.status().pending === 0) {
+        this.paddleWorker.stop();
+        this.paddleWorker = null;
+      }
+      const { python, script } = this.vietFiles();
+      if (!this.vietWorker) this.vietWorker = new PersistentJsonWorker("vietocr", python, [script, "--persistent"], this.baseDir);
+      const worker = this.vietWorker;
+      try { return await worker.request(payload, timeoutMs); }
+      catch (error) {
+        worker.stop();
+        if (this.vietWorker === worker) this.vietWorker = null;
+        throw error;
+      }
+    });
+  }
+
+  private paddleRequest(payload: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> {
+    return this.tracked(() => this.paddleRequestInner(payload, timeoutMs));
+  }
+
+  private async paddleRequestInner(payload: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> {
     const python = resolve(this.baseDir, "runtime", "paddleocr-venv", "Scripts", "python.exe");
     const script = resolve(this.baseDir, "office", "paddle_ocr_worker.py");
     if (!this.paddleWorker) this.paddleWorker = new PersistentJsonWorker("paddleocr", python, [script, "--persistent"], this.baseDir);
@@ -253,7 +391,8 @@ export class OcrDispatcher {
         const output = Buffer.concat(stdout).toString("utf8").trim();
         const errors = Buffer.concat(stderr).toString("utf8").trim();
         if (code !== 0) return reject(new Error(errors || output || `OCR worker exited with ${code}.`));
-        try { resolvePromise(JSON.parse(output) as Record<string, unknown>); }
+        // Paddle's native code prints notes to stdout; the answer is the last line.
+        try { resolvePromise(JSON.parse(output.split(/\r?\n/).at(-1) ?? "") as Record<string, unknown>); }
         catch { reject(new Error(`OCR worker returned invalid JSON${errors ? `: ${errors.slice(-1000)}` : "."}`)); }
       });
       child.stdin.end(JSON.stringify(payload));

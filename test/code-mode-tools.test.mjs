@@ -185,7 +185,7 @@ test("a job left running by an earlier process reads as interrupted", async t =>
   writeFileSync(join(dir, "code-jobs", `${id}.json`), JSON.stringify({ job_id: id, task: "cũ", trang_thai: "dang_chay", bat_dau: "2026-12-14T01:00:00.000Z", boot: "khac", so_lenh: 3, lenh_loi: 0, logs: [] }));
   const r = await run(`return [await tools.code_job({ op: "status", job_id: "${id}" }), await tools.code_job({ op: "list" })]`);
   assert.equal(r.value[0].trang_thai, "bi_ngat");
-  assert.equal(r.value[1].jobs[0].trang_thai, "bi_ngat");
+  assert.equal(r.value[1].jobs.find(j => j.job_id === id)?.trang_thai, "bi_ngat");
   assert.equal((await run(`return await tools.code_job({ op: "status", job_id: "../config" })`)).ok, false);
 });
 
