@@ -1021,12 +1021,6 @@ function agentTabMeta(tab, win) {
   return { ...tabMeta(tab), agentWindow: isOwnedAgentTab(tab, win) };
 }
 let agentWindowQueue = Promise.resolve();
-async function sendAgentWindowBack(windowId) {
-  try {
-    const win = await chrome.windows.get(windowId);
-    if (win.state !== 'minimized') await chrome.windows.update(windowId, { focused: false });
-  } catch { /* Window gone or platform refused: nothing else to do. */ }
-}
 function openAgentTab(url) {
   const work = agentWindowQueue.catch(() => {}).then(async () => {
     let win = await getAgentWindow();
@@ -1038,11 +1032,12 @@ function openAgentTab(url) {
       else win.ownedTabIds = new Set(existing.map(t => t.id));
     }
     if (!win) {
-      win = await chrome.windows.create({ url, focused: false, state: 'normal', width: 1280, height: 900 });
+      // 0.5.26: never call windows.update({focused:false}) on it. On Windows that hands the
+      // foreground to the next window in z-order, usually the user's own Chrome window,
+      // which then jumps in front of them (seen 14/12 08:30). A new nonfocused window is
+      // already placed behind the active app. Ask for minimized; Chrome may still show it.
+      win = await chrome.windows.create({ url, focused: false, state: 'minimized' });
       if (!Number.isInteger(win?.id) || win.incognito !== false || win.type !== 'normal') throw new Error('agent_window_unconfirmed');
-      // 0.5.25: Windows shows a new window on top even with focused:false. Send it
-      // behind at once so the user's own window comes back to the front.
-      await sendAgentWindowBack(win.id);
       // Trust only the tab returned by this creation call, never a later active-tab lookup.
       tab = win.tabs?.length === 1 ? win.tabs[0] : null;
       win = { ...win, ownedTabIds: new Set() };
@@ -1069,7 +1064,10 @@ async function executeBackgroundCommand(command) {
     const target = Number.isInteger(requested) ? await chrome.tabs.get(requested) : (await chrome.tabs.query({ lastFocusedWindow: true })).find(tab => tab.active);
     if (!Number.isInteger(target?.id) || !/^https?:\/\//i.test(target.url || '')) throw new Error('Screenshot target must be an HTTP/HTTPS Cốc Cốc tab.');
     const inactiveError = 'cần tab hiện: screenshot chỉ chụp được tab đang hiện; dùng snapshot/inspect cho tab nền';
-    if (!target.active) {
+    // A minimized window has nothing visible to capture: read the page through the debugger.
+    let minimized = false;
+    if (target.active) { try { minimized = (await chrome.windows.get(target.windowId)).state === 'minimized'; } catch {} }
+    if (!target.active || minimized) {
       if (target.discarded) throw new Error('tab_discarded: reload the tab, then retry.');
       let dataUrl;
       try { dataUrl = await captureBackgroundTab(target); }

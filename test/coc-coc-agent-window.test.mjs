@@ -51,12 +51,12 @@ function fixture(){
   const cmd=(action,opts={})=>api.run({type:'browser_command',payload:{action,...opts}});
   return {cmd,api,calls,tabs,windows,local,session,attached,debuggerCalls};
 }
-test('agent open creates a nonfocused normal window, sends it behind, reuses it, never restores a minimized window',async()=>{
+test('agent open creates a minimized nonfocused window, reuses it, never restores a minimized window',async()=>{
   const f=fixture(),url='https://example.test/agent';
   const first=(await f.cmd('create_tab',{agentWindow:true,url})).tab;
   assert.equal(first.agentWindow,true);assert.equal(first.active,true);assert.notEqual(first.windowId,1);
-  assert.deepEqual(f.calls[0],['window.create',{url,focused:false,state:'normal',width:1280,height:900}]);
-  assert.deepEqual(f.calls[1],['window.update',first.windowId,{focused:false}]);
+  assert.deepEqual(f.calls[0],['window.create',{url,focused:false,state:'minimized'}]);
+  assert.equal(f.calls.some(c=>c[0]==='window.update'),false);
   assert.equal(f.local.nhdAgentWindowId,first.windowId);
   f.windows.get(first.windowId).state='minimized';
   const mark=f.calls.length;
