@@ -124,7 +124,7 @@ Chỉ báo "hoàn thành" sau khi structural QA và visual QA đều đạt ho�
 ## Chặn lỗi thân văn bản và vị trí đường kẻ
 
 - Cổng cấu trúc office_admin_nd30_audit phải phát hiện đoạn thân văn bản không Justify, thụt đầu dòng sai, đoạn sau dưới 6 pt và giãn dòng ngoài 1–1,5.
-- Cổng hình ảnh PDF scripts/qa_admin_pdf_geometry.py phải đo vị trí và độ dài hai line so với glyph thật của tên cơ quan và tiêu ngữ; chỉ có đủ 2 shape không được coi là đạt.
+- scripts/qa_admin_pdf_geometry.py và cổng phát hành dùng chung mã đo office/admin_geometry.py: đo vị trí và độ dài hai line so với glyph thật của tên cơ quan và tiêu ngữ; chỉ có đủ 2 shape không được coi là đạt. Thêm --docx để kết luận giống hệt cổng; không có --docx thì chỉ kiểm phần nhìn thấy trên PDF.
 - Header table có phantom cells phải chuẩn hóa một cách có kiểm tra trước khi dựng lại Shape; tránh Word COM Save tự thêm cột và làm xuống dòng quốc hiệu.
 - Khi thử nghiệm chưa đạt: giữ file gốc và ghi trạng thái NEEDS_REVIEW, không tự nhận đã hoàn thành.
 
@@ -132,8 +132,8 @@ Chỉ báo "hoàn thành" sau khi structural QA và visual QA đều đạt ho�
 
 Tất cả văn bản DOCX hành chính ở trạng thái bản cuối phải qua tuyến quản lý:
 1. Soạn/sửa bản nháp bằng Word Live, Word COM hoặc Python, không gọi đây là bản phát hành.
-2. Xuất PDF chính xác từ DOCX ứng viên.
-3. Gọi office_admin_release_prepare để kiểm tra căn lề/Justify/Shape, so khớp nội dung DOCX–PDF, đo hình học đường kẻ và xuất PNG của **từng trang** gắn hash.
+2. Không cần tự xuất PDF: office_admin_release_prepare tự xuất bằng Word từ đúng DOCX ứng viên. Đã có PDF thì truyền pdf_path.
+3. Gọi office_admin_release_prepare({path, doc_kind, layout}) để kiểm căn lề/Justify/Shape, so khớp nội dung DOCX–PDF, đo hình học đường kẻ và xuất PNG của **từng trang** gắn hash. doc_kind: admin (có cơ quan ban hành), petition (đơn cá nhân), contract, charter (Điều lệ, Quy chế), state_form (mẫu nhà nước). layout: two_column_table hoặc single_column. Chọn theo bản chất văn bản, không đổi loại để lách lỗi. Bị chặn thì sửa theo findings: mỗi lỗi có trang, tọa độ mm, đoạn chữ và luật.
 4. Gọi office_admin_release_view_page cho TỪNG trang, kiểm tra ảnh trang đầu, trang chữ ký và toàn bộ trang trung gian. Gọi office_admin_release_review với danh sách đầy đủ các trang và nhận xét có căn cứ.
 5. Gọi office_admin_release_status op=preview rồi office_admin_release_apply; bước phát hành chỉ tạo file mới, không ghi đè bản đang mở.
 6. Lưu receipt liên kết docxSha256, pdfSha256, hash ảnh từng trang và review. Nếu file thay đổi, thiếu PDF, trang chưa duyệt hay không tạo được receipt thì **FAIL CLOSED**.

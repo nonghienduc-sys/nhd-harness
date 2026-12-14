@@ -178,6 +178,42 @@ test("code_job cancels, limits concurrency, refuses nesting and times out", asyn
   assert.equal((await result(s.value.slow)).trang_thai, "qua_gio");
 });
 
+test("a script past the answer limit keeps running and code_job_wait returns its result once", async t => {
+  process.env.NHD_CODE_RUN_ANSWER_MS = "1500";
+  t.after(() => { delete process.env.NHD_CODE_RUN_ANSWER_MS; });
+  const { root, run } = await fixture(t);
+  const log = join(root, "dem.txt");
+  const started = Date.now();
+  const r = await run(`const p = await tools.python_run({ code: "open(args['f'],'a').write('x'); import time; time.sleep(4); print(7)", args: { f: ${JSON.stringify(log)} } }); return { so: p.json, chu: "đã xong" };`);
+  assert.ok(Date.now() - started < 4_000);
+  assert.equal(r.done, false);
+  assert.match(r.note, /code_job_wait/);
+  const early = await run(`return await tools.code_job_wait({ job_id: "${r.job_id}", max_s: 0, timeout_ms: 120000 })`);
+  assert.equal(early.value.done, false);
+  assert.match(early.value.note, /timeout_ms=120000/);
+  const done = await until(async () => (await run(`return await tools.code_job_wait({ job_id: "${r.job_id}" })`)).value, v => v?.done);
+  assert.equal(done.ok, true, done.error_message);
+  assert.deepEqual(done.ket_qua.value, { so: 7, chu: "đã xong" });
+  assert.equal(readFileSync(log, "utf8"), "x");
+});
+
+test("code_job_wait names the failure of a job", async t => {
+  const { run } = await fixture(t);
+  const r = await run(`const j = await job(async () => { throw new Error("hỏng giữa chừng"); }, { task: "hỏng" }); return await tools.code_job_wait({ job_id: j.job_id, max_s: 20 });`);
+  assert.equal(r.value.ok, false);
+  assert.equal(r.value.error_code, "JOB_FAILED");
+  assert.match(r.value.error_message, /hỏng giữa chừng/);
+});
+
+test("a PowerShell command in plain ASCII still returns Vietnamese file names", async t => {
+  const { root, run } = await fixture(t);
+  const names = Array.from({ length: 200 }, (_, i) => `Kế hoạch đồ gỗ ${i}.txt`);
+  for (const name of names) writeFileSync(join(root, name), "");
+  const r = await run(`return (await tools.terminal_execute({ command: "Get-ChildItem -Name", cwd: ${JSON.stringify(root)} })).stdout`);
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(r.value.trim().split(/\r?\n/).sort(), [...names].sort());
+});
+
 test("a job left running by an earlier process reads as interrupted", async t => {
   const { dir, run } = await fixture(t);
   mkdirSync(join(dir, "code-jobs"));

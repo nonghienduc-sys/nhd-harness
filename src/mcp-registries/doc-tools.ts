@@ -3,28 +3,34 @@ import { DocToolError } from "../doc-python.js";
 import { DOC_WAIT_S, DocTools } from "../doc-tools.js";
 import { destructive, readOnly, resultWithImages, reversibleMutation, type ToolRegistryContext } from "./shared.js";
 
-/** High-level Word and PDF steps. Every reply carries ok and elapsed_ms; a failure adds error_code and error_message. */
-export function registerDocTools(ctx: ToolRegistryContext) {
-  const { server, runtime } = ctx;
-  const docs = new DocTools(runtime.config, runtime.files);
-  const add = (name: string, description: string, inputSchema: any, annotations: any, run: (input: any, extra: any) => Promise<any>) =>
+/** Asking about a failed job, or running a script that exits non-zero, is a call that worked: the caller reads ok itself. */
+const REPORTS_FAILURE = /^(?:office_word_|ps_script_run$|script_from_file$)/;
+
+/** Every reply carries ok and elapsed_ms; a failure adds error_code and error_message. */
+export function stepTools(server: ToolRegistryContext["server"]) {
+  return (name: string, description: string, inputSchema: any, annotations: any, run: (input: any, extra: any) => Promise<any>) =>
     server.registerTool(name, { description, inputSchema, annotations }, async (input: any, extra: any) => {
       const started = Date.now();
       const reply = (value: any) => resultWithImages({ ok: true, elapsed_ms: Date.now() - started, ...value });
       try {
         const value = await run(input, extra);
-        // Asking about a failed job succeeds; the call that ran the job fails with it.
-        return value?.ok === false && !name.startsWith("office_word_") ? { ...reply(value), isError: true } : reply(value);
+        return value?.ok === false && !REPORTS_FAILURE.test(name) ? { ...reply(value), isError: true } : reply(value);
       } catch (error: any) {
         const known = error instanceof DocToolError;
         return { ...reply({ ok: false, error_code: known ? error.code : "INVALID_REQUEST", error_message: String(error?.message ?? error), ...(known ? error.extra : {}) }), isError: true };
       }
     });
+}
+
+/** High-level Word and PDF steps. */
+export function registerDocTools(ctx: ToolRegistryContext) {
+  const { server, runtime } = ctx;
+  const docs = new DocTools(runtime.config, runtime.files), add = stepTools(server);
   const path = z.string(), timeout_s = z.number().int().min(5).max(600).optional();
   const edit = { path, out: z.string(), count_pages: z.boolean().optional() };
 
   add("office_word_job", "Word in its own hidden process with a deadline: export_pdf, or run_steps on a copy. Returns the file or a job_id.", {
-    op: z.enum(["export_pdf", "run_steps"]), input: path, output: z.string().optional(),
+    op: z.enum(["export_pdf", "run_steps", "run_macro_steps"]), input: path, output: z.string().optional(),
     steps: z.array(z.enum(["accept_revisions", "update_fields"])).max(2).optional(), timeout_s, wait_s: z.number().int().min(0).max(DOC_WAIT_S).optional(),
   }, reversibleMutation, input => docs.wordJob(input));
   add("office_word_job_status", "Status and result of a Word job; wait_s waits for it.", { job_id: z.string(), wait_s: z.number().int().min(0).max(DOC_WAIT_S).optional() }, readOnly, input => docs.jobStatus(input.job_id, input.wait_s));

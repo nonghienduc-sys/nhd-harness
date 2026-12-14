@@ -69,7 +69,7 @@ async function call(s,session,name,args={}) {
   return rpc(s,session,'tools/call',{name,arguments:args});
 }
 const text = (out) => out.content?.filter(x=>x.type==='text').map(x=>x.text).join('\n') ?? '';
-const compactHint='Gọi tool_describe để xem tham số.';
+const compactHint='Tham số: tool_describe.';
 
 test('catalog preserves SDK full tools, validator, facades and per-client selection', {timeout:240000}, async () => {
   const servers=[];

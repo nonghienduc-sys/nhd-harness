@@ -1,7 +1,8 @@
 import { isOpenAccess } from "./access-mode.js";
 import { spawn } from "node:child_process";
 import { isAbsolute as isAbsolutePath, resolve as resolvePath } from "node:path";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { AppConfig } from "./config.js";
 import { Store } from "./db.js";
 import { FileService } from "./files.js";
@@ -24,6 +25,8 @@ export type TerminalServiceOptions = {
 };
 
 // v0.24.47: lệnh chỉ đọc/đếm tệp → gợi ý code_run (không cần preview/token, 1 lượt).
+/** Without it Windows PowerShell 5.1 answers in the OEM code page and Vietnamese file names arrive broken, even when the command itself is ASCII. */
+const UTF8_PREAMBLE = "$utf8 = New-Object System.Text.UTF8Encoding($false); [Console]::InputEncoding = $utf8; [Console]::OutputEncoding = $utf8; $OutputEncoding = $utf8; ";
 const CODE_RUN_ADVICE = "Read-only file inspection: prefer one code_run (tools.fs_list/fs_read/fs_search), no preview/token needed.";
 const READ_ONLY_CMDLETS = new Set(["get-childitem","gci","ls","dir","get-content","gc","cat","type","select-string","sls","measure-object","measure","sort-object","sort","select-object","select","where-object","where","?","foreach-object","foreach","%","format-table","ft","format-list","fl","group-object","group","test-path","get-item","gi","resolve-path","split-path","join-path","out-string","get-filehash","convertto-json","write-output","echo"]);
 export function isReadOnlyFileInspection(command: string): boolean {
@@ -60,7 +63,11 @@ export function cleanPowerShellStderr(raw: string): string {
     const at = rest.indexOf("#< CLIXML");
     if (at === -1) { parts.push(rest); break; }
     if (at > 0) parts.push(rest.slice(0, at));
-    const after = rest.slice(at + "#< CLIXML".length);
+    let after = rest.slice(at + "#< CLIXML".length);
+    // Chữ ghi thẳng ra stderr (chương trình .exe, [Console]::Error) nằm giữa dòng đầu và khối XML.
+    const open = after.indexOf("<Objs");
+    if (open > 0 && after.slice(0, open).trim()) parts.push(after.slice(0, open).trim());
+    if (open > 0) after = after.slice(open);
     const close = after.indexOf("</Objs>");
     const block = close === -1 ? after : after.slice(0, close + "</Objs>".length);
     rest = close === -1 ? "" : after.slice(close + "</Objs>".length);
@@ -73,6 +80,8 @@ export function cleanPowerShellStderr(raw: string): string {
 
 export class TerminalService {
   private readonly running = new Map<string, { pid: number; startedAt: string }>();
+  /** Actions started by runScript. Their command ends in `exit`, which would stop the shared turbo worker. */
+  private readonly scriptRuns = new Map<string, { log?: string; started?: (run: { run_id: string; pid: number }) => void }>();
   private readonly maxConcurrentRuns: number;
   private readonly drainGraceMs: number;
   private readonly spawnProcess: typeof spawn;
@@ -112,7 +121,7 @@ export class TerminalService {
     assertPaymentAction(inspection.text, "command");
     this.assertPowerShellPolicy(inspection.text);
     if (inspection.referencedScriptPath && !inspection.standaloneScriptPath) {
-      throw new Error("POWERSHELL_SCRIPT_RUNNER_REQUIRED: .ps1 fallback must be invoked as one standalone argument-free script (for example: & 'script.ps1'). MCP reads the file as UTF-8 and executes it through -EncodedCommand; nested powershell -File and script arguments are blocked to avoid encoding/quoting ambiguity.");
+      throw new Error("POWERSHELL_SCRIPT_RUNNER_REQUIRED: .ps1 fallback must be invoked as one standalone argument-free script (for example: & 'script.ps1'). For a script with arguments, or one that runs long, call ps_script_run({path, args:['-Name','value'], background}): it handles quotes and UTF-8.");
     }
     const officeMutationHint = this.detectOfficeMutationFromInspection(inspection.text);
     // v0.24.11: chấm cả nội dung script (.ps1) được gọi; lấy mức cao hơn.
@@ -164,6 +173,35 @@ export class TerminalService {
     };
   }
 
+  /** Runs a .ps1 with arguments. The caller has resolved the path and refused downloaded files. */
+  async runScript(input: { path: string; args?: string[]; cwd: string; timeoutS?: number; log?: string }) {
+    const quote = (value: string) => "'" + value.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&") + "'";
+    if (/[\0\r\n]/.test(input.path) || statSync(input.path).size > 2_000_000) throw new Error("Script quá 2 MB hoặc đường dẫn không hợp lệ.");
+    const { text } = this.inspectCommand(`& ${quote(input.path)}`, input.cwd);
+    assertPaymentAction(text, "command");
+    this.assertPowerShellPolicy(text);
+    const args = (input.args ?? []).map(arg => /^-[A-Za-z_]\w*(?::\$(?:true|false))?$/.test(arg) ? arg : quote(arg)).join(" ");
+    if (args.length > 8_000) throw new Error("args dài quá 8.000 ký tự; ghi ra tệp rồi truyền đường dẫn.");
+    // ParseInput giữ $PSScriptRoot và số dòng thật khi báo lỗi; exit 0 ở cuối để mã của lệnh .exe cuối cùng không bị tính là mã của script.
+    const command = `$p=${quote(input.path)}; $t=$null; $e=$null; $a=[Management.Automation.Language.Parser]::ParseInput([IO.File]::ReadAllText($p),$p,[ref]$t,[ref]$e); `
+      + `if($e){ [Console]::Error.WriteLine(($e | Select-Object -First 5 | ForEach-Object { "SYNTAX line $($_.Extent.StartLineNumber): $($_.Message)" }) -join "\n"); exit 87 }; $s=$a.GetScriptBlock(); & $s ${args}; exit 0`;
+    const risk = this.assess(text);
+    const pending = this.preview(command, input.cwd, input.timeoutS ?? (input.log ? 1800 : 120), {}, undefined, !input.log);
+    this.store.audit("ps_script_run", "pending", { actionId: pending.actionId, path: input.path, args: redact(args), sha256: sha256(text), riskScore: risk.score, riskLevel: risk.level, riskReasons: risk.reasons });
+    const warnings = /\$MyInvocation\b/i.test(text) ? ["Script dùng $MyInvocation: ở đây biến đó không chứa đường dẫn script, dùng $PSScriptRoot hoặc $PSCommandPath."] : [];
+    const go = () => this.execute(pending.actionId, pending.commandHash, pending.confirmationToken).finally(() => this.scriptRuns.delete(pending.actionId));
+    if (!input.log) {
+      this.scriptRuns.set(pending.actionId, {});
+      return { output: await go(), warnings };
+    }
+    writeFileSync(input.log, "", "utf8");
+    const started = await new Promise<{ run_id: string; pid: number }>((done, fail) => {
+      this.scriptRuns.set(pending.actionId, { log: input.log, started: done });
+      go().catch(fail);
+    });
+    return { started, warnings };
+  }
+
   async execute(actionId: string, commandHash: string, confirmationToken: string, _criticalConfirmation?: string): Promise<Record<string, unknown>> {
     const pending = this.store.getPending(actionId);
     const taskRunId = typeof pending.payload.taskRunId === "string" ? pending.payload.taskRunId : null;
@@ -207,7 +245,8 @@ export class TerminalService {
     const executionEnvironment = this.validateExecutionEnvironment((pending.payload.environment ?? {}) as Record<string, string>);
     const id = `run-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const startedAt = nowIso();
-    const turboEligible = Boolean(this.backgroundTurbo && ["minimal", "low"].includes(riskLevel) && Object.keys(executionEnvironment).length === 0 && isTurboSafePowerShell(command));
+    const script = this.scriptRuns.get(actionId);
+    const turboEligible = Boolean(!script && this.backgroundTurbo && ["minimal", "low"].includes(riskLevel) && Object.keys(executionEnvironment).length === 0 && isTurboSafePowerShell(command));
     if (turboEligible) {
       const turbo = await this.backgroundTurbo!.execPowerShellQuery(command, cwd);
       const result = { runId: id, pid: turbo.workerPid, startedAt, completedAt: nowIso(), timedOut: false, truncated: false, stdout: redact(turbo.stdout), stderr: redact(turbo.stderr), code: turbo.code, signal: null, turbo: true, workerElapsedMs: turbo.elapsedMs };
@@ -224,6 +263,15 @@ export class TerminalService {
         env: this.safeEnvironment(executionEnvironment),
       });
       this.running.set(id, { pid: child.pid ?? -1, startedAt });
+      // Ghi từng dòng trọn vẹn để bộ che bí mật nhìn thấy cả dòng, không phải nửa dòng.
+      const toLog = (text: string) => { if (script?.log) try { appendFileSync(script.log, text, "utf8"); } catch { /* ổ đầy: lệnh vẫn chạy tiếp */ } };
+      let rest = "";
+      const logLines = (text: string, last = false) => {
+        if (!script?.log) return;
+        const lines = (rest + text).split("\n");
+        rest = last ? "" : lines.pop()!;
+        if (lines.length) toLog(redact(lines.join("\n")) + (last ? "" : "\n"));
+      };
       let stdout = "";
       let stderr = "";
       let truncated = false;
@@ -232,13 +280,16 @@ export class TerminalService {
       let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
       let forceTimer: ReturnType<typeof setTimeout> | null = null;
       const maxOutput = 1_000_000;
-      const append = (current: string, chunk: Buffer) => {
-        const next = current + chunk.toString("utf8");
+      // Một chữ có dấu có thể nằm vắt qua hai khối dữ liệu, nên phải giải mã liền mạch.
+      const decoders = { out: new StringDecoder("utf8"), err: new StringDecoder("utf8") };
+      const append = (current: string, text: string) => {
+        const next = current + text;
         if (next.length > maxOutput) { truncated = true; return next.slice(0, maxOutput); }
         return next;
       };
-      child.stdout.on("data", (chunk: Buffer) => { stdout = append(stdout, chunk); });
-      child.stderr.on("data", (chunk: Buffer) => { stderr = append(stderr, chunk); });
+      child.stdout.on("data", (chunk: Buffer) => { const text = decoders.out.write(chunk); logLines(text); stdout = append(stdout, text); });
+      child.stderr.on("data", (chunk: Buffer) => { stderr = append(stderr, decoders.err.write(chunk)); });
+      if (child.pid) script?.started?.({ run_id: id, pid: child.pid });
       let timedOut = false;
 
       const finish = (payload: Record<string, unknown>) => {
@@ -248,6 +299,11 @@ export class TerminalService {
         if (exitGraceTimer) clearTimeout(exitGraceTimer);
         if (forceTimer) clearTimeout(forceTimer);
         this.running.delete(id);
+        if (script?.log) {
+          logLines(decoders.out.end(), true);
+          const problems = redact(cleanPowerShellStderr(stderr));
+          toLog(`${problems ? `\n[stderr]\n${problems}` : ""}\n[xong] mã thoát ${payload.code ?? "không rõ"}${timedOut ? ", bị dừng vì quá giờ" : ""}${payload.error ? `, ${payload.error}` : ""}\n`);
+        }
         // Descendants started by PowerShell may inherit the launcher's pipe handles.
         // Once PowerShell itself has exited, keeping those handles open must not occupy
         // a terminal concurrency slot indefinitely.
@@ -348,7 +404,7 @@ export class TerminalService {
 
   private buildPowerShellLaunch(command: string, cwd: string, launchMode: string, standaloneScriptPath: string | null) {
     if (launchMode === "command") {
-      return { args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-Command", command] };
+      return { args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-Command", UTF8_PREAMBLE + command] };
     }
     let body = command;
     if (launchMode === "utf8_encoded_script" && standaloneScriptPath) {
@@ -357,8 +413,7 @@ export class TerminalService {
       assertPaymentAction(body, "command");
       this.assertPowerShellPolicy(body);
     }
-    const preamble = "$utf8 = New-Object System.Text.UTF8Encoding($false); [Console]::InputEncoding = $utf8; [Console]::OutputEncoding = $utf8; $OutputEncoding = $utf8; ";
-    const encoded = Buffer.from(preamble + body, "utf16le").toString("base64");
+    const encoded = Buffer.from(UTF8_PREAMBLE + body, "utf16le").toString("base64");
     return { args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-EncodedCommand", encoded] };
   }
 

@@ -2,7 +2,7 @@
 // Cùng các cổng với terminal_execute: terminalEnabled, dừng khẩn cấp, chặn thanh toán, che bí mật.
 import { spawn } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { assertPaymentAction } from "./payment-policy.js";
 import { resolveNhdPython } from "./python-runtime.js";
 import { redactSecrets } from "./sbce-core.js";
@@ -29,13 +29,16 @@ const LAUNCHER = [
   "import sys,json,io,linecache",
   "_p=json.loads(sys.stdin.buffer.read().decode('utf-8'))",
   "sys.stdin=io.StringIO('')",
-  "sys.argv=['python_run']",
-  "linecache.cache['<python_run>']=(len(_p['code']),None,_p['code'].splitlines(True),'<python_run>')",
+  "_n=_p.get('file') or '<python_run>'",
+  "sys.argv=[_p.get('file') or 'python_run']+_p.get('argv',[])",
+  "linecache.cache[_n]=(len(_p['code']),None,_p['code'].splitlines(True),_n)",
   "_g={'__name__':'__main__','__builtins__':__builtins__,'args':_p['args'],'ARGS':_p['args']}",
-  "exec(compile(_p['code'],'<python_run>','exec'),_g)",
+  "if _p.get('file'): _g['__file__']=_n; sys.path.insert(0,_p['dir'])",
+  "exec(compile(_p['code'],_n,'exec'),_g)",
 ].join("\n");
 
-export type PythonRunInput = { code: string; args?: unknown; timeoutMs?: number; cwd: string; python?: string; signal?: AbortSignal };
+/** file: where code was read from. The script then sees __file__, sys.argv and its own folder as it would from a command line. */
+export type PythonRunInput = { code: string; args?: unknown; file?: string; argv?: string[]; timeoutMs?: number; cwd: string; python?: string; signal?: AbortSignal };
 export type PythonRunResult = { code: number | null; stdout: string; stderr: string; json?: unknown; timedOut?: true; cancelled?: true; truncated?: true; elapsedMs: number };
 
 const clean = (text: string) => redact(redactSecrets(text));
@@ -53,7 +56,7 @@ export async function runPython(input: PythonRunInput): Promise<PythonRunResult>
   if (code.length > PYTHON_LIMITS.maxCodeChars) throw new Error(`code dài quá ${PYTHON_LIMITS.maxCodeChars} ký tự.`);
   assertPaymentAction(code, "command");
   if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error("cwd phải là thư mục đang có.");
-  const payload = JSON.stringify({ code: code.replace(/^﻿/, ""), args: input.args ?? null });
+  const payload = JSON.stringify({ code: code.replace(/^﻿/, ""), args: input.args ?? null, ...(input.file ? { file: input.file, dir: dirname(input.file), argv: input.argv ?? [] } : {}) });
   if (payload.length > code.length * 6 + PYTHON_LIMITS.maxArgsChars) throw new Error(`args dài quá ${PYTHON_LIMITS.maxArgsChars} ký tự; ghi ra tệp rồi truyền đường dẫn.`);
   const l = PYTHON_LIMITS.timeoutMs;
   const timeoutMs = Math.min(l.max, Math.max(l.min, Math.floor(input.timeoutMs ?? l.def)));

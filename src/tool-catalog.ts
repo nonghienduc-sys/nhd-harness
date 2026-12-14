@@ -15,7 +15,7 @@ export const DEFAULT_TOOL_CATALOG_CORE_TOOLS = [
   "tool_governor", "brain_start",
 ] as const;
 
-const DESCRIBE_HINT = "Gọi tool_describe để xem tham số.";
+const DESCRIBE_HINT = "Tham số: tool_describe.";
 
 export function toolCatalogMode(settings?: ToolCatalogSettings, clientName?: string | null): "full" | "catalog" {
   if (settings?.mode === "catalog") return "catalog";

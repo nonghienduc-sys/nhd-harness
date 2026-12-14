@@ -2,10 +2,11 @@ import { codeRunMonitor, codeRunSession } from "../code-run-monitor.js";
 import { isOpenAccess, credentialGuardActive } from "../access-mode.js";
 import { join } from "node:path";
 import { z } from "zod";
-import { CODE_RUN_LIMITS, codeRunToolAllowed, runCodeScript, type CodeRunEvent, type CodeRunOptions } from "../code-run.js";
-import { CODE_JOB_LIMITS, cancelCodeJob, codeJobResult, codeJobStatus, listCodeJobs, runInsideJob, startCodeJob } from "../code-job.js";
+import { CODE_RUN_LIMITS, answerWithinMs, codeRunToolAllowed, runCodeScript, type CodeRunEvent, type CodeRunOptions } from "../code-run.js";
+import { CODE_JOB_LIMITS, cancelCodeJob, codeJobResult, codeJobImages, codeJobStatus, listCodeJobs, runInsideJob, runOrDetach, startCodeJob, waitCodeJob } from "../code-job.js";
 import { describeTools, saveLongResult } from "../code-run-helpers.js";
 import { listSavedScripts, readSavedScript, savedScriptNames, saveScript } from "../code-run-scripts.js";
+import { longResultDir } from "../word-job.js";
 import { failure, readOnly, result, type ToolRegistryContext } from "./shared.js";
 import { runWithTabOwner, tabOwnerLabel } from "../tab-ownership.js";
 
@@ -16,23 +17,27 @@ export type CodeRunWiring = {
   audit?: (detail: Record<string, unknown>) => void;
 };
 
+/** Under the 60 s that MCP clients allow one call. */
+const MAX_WAIT_S = 45;
+
 /** Screenshots cost many tokens, so a script returns them only on request. */
 /** One pdf_pages_view batch. The byte cap keeps the reply under what the bridge carries. */
 const MAX_IMAGES = 8, MAX_IMAGE_CHARS = 5_500_000;
 
 const HELPERS = "Helpers: help('tool'), wait(ms), retry(read,args), withTab(url, async t=>…): t.read(), t.controls(query), t.waitText(text), t.scroll(dy,{selectorId}).";
 const LONG_RESULT = "Long values: fs_read resultFile.";
+const DETACH = "Past 50 s the script keeps running and you get job_id: code_job_wait({job_id}).";
 
 const DESCRIPTION = [
   "Run async JS that chains READ-ONLY local tools; only the returned value comes back.",
   "Call `await tools.fs_read({path})` or `callTool(name,args)`; tool errors throw.",
   "Calls return uncompacted structuredContent: fs_list {entries:[{name,path,type,size}]}, fs_read {text}, fs_search {hits:[{path,excerpt}]}, fs_stat {type,size,hash}.",
   `Writes, previews, terminal, browser are refused. No require/network. ${CODE_RUN_LIMITS.maxConcurrency} parallel calls.`,
-  "Also help('tool').", LONG_RESULT,
+  "Also help('tool').", DETACH, LONG_RESULT,
 ].join(" ");
 
 type RunInput = { code: string; task?: string; timeout_ms?: number; max_calls?: number; max_result_chars?: number; images?: boolean; task_run_id?: string };
-type RunMode = Pick<CodeRunOptions, "background" | "signal"> & { onEvent?: (event: CodeRunEvent) => void };
+type RunMode = Pick<CodeRunOptions, "background" | "signal" | "detachable"> & { onEvent?: (event: CodeRunEvent) => void };
 
 /** One script run with the same gates, tab owner, monitor and audit for code_run and code_job. */
 function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
@@ -68,7 +73,7 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
     let imageCount = 0;
     const run = await runCodeScript({
       code: input.code, timeoutMs: input.timeout_ms, maxCalls: input.max_calls, maxResultChars: input.max_result_chars,
-      background: mode.background, signal: mode.signal,
+      background: mode.background, signal: mode.signal, detachable: mode.detachable,
     }, {
       onEvent: mode.onEvent ? event => { monitor(event); mode.onEvent!(event); } : monitor,
       checkTool: async (name) => codeRunToolAllowed(name, await annotationsOf(name), open && isOpenAccess(config)),
@@ -91,7 +96,7 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
       },
       describe: async (names) => describeTools(await wiring.listTools(), names),
       saveResult: async (value, sha) => {
-        const file = await saveLongResult(join(config.dataDir, "code-run-results"), value, sha);
+        const file = await saveLongResult(longResultDir(config), value, sha);
         // Chỉ báo đường dẫn khi fs_read đọc được nó với cấu hình roots hiện tại.
         try { return ctx.runtime.files.resolvePath(file); } catch { return null; }
       },
@@ -112,7 +117,7 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
   // Tên đủ nói việc; cách dùng lấy bằng scripts.list().
   const savedNote = saved ? ` Saved scripts, check first: scripts.list('keyword'), scripts.name(args): ${saved.length > 240 ? saved.slice(0, 240) + "…" : saved}.` : "";
   ctx.server.registerTool("code_run", {
-    description: open ? `Prefer one script for 3+ pages or files. Use withTab or close only tabs you opened in finally. Async JS can call any tool except code_run, including browser, writes and terminal. Payments, transfers and purchases blocked${credentialGuardActive(config) ? ", password/OTP fields blocked" : ""}. Use await tools.fs_read({path}) or await callTool(name,args). Tool errors throw. Check calls before retrying. No direct require/network. ${HELPERS} ${LONG_RESULT}${savedNote}` : DESCRIPTION,
+    description: open ? `Prefer one script for 3+ pages or files. Use withTab or close only tabs you opened in finally. Async JS can call any tool except code_run, including browser, writes and terminal. Payments, transfers and purchases blocked${credentialGuardActive(config) ? ", password/OTP fields blocked" : ""}. Use await tools.fs_read({path}) or await callTool(name,args). Tool errors throw. Check calls before retrying. No direct require/network. ${HELPERS} ${DETACH} ${LONG_RESULT}${savedNote}` : DESCRIPTION,
     inputSchema: {
       code: z.string().min(1).max(CODE_RUN_LIMITS.maxCodeChars),
       task: z.string().trim().min(1).describe("Tên việc tiếng Việt, giữ y nguyên.").optional(),
@@ -125,9 +130,18 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
     annotations: open ? { readOnlyHint: false, destructiveHint: true, openWorldHint: true } : readOnly,
   }, async (input: any, extra: any) => {
     try {
-      const { run, images, imageCount } = await execute(input, extra);
+      // Sau khi chuyển nền, lượt gọi đã đóng: không gửi gì qua kênh của nó nữa.
+      let connected = true;
+      const quiet = { ...(extra ?? {}),
+        ...(extra?.sendNotification ? { sendNotification: async (n: any) => { if (connected) await extra.sendNotification(n); } } : {}),
+        ...(extra?.sendRequest ? { sendRequest: (...a: any[]) => connected ? extra.sendRequest(...a) : Promise.reject(new Error("Lượt gọi đã đóng.")) } : {}) };
+      const ended = await runOrDetach({ dataDir: config.dataDir, task: input.task ?? "code_run", afterMs: answerWithinMs(), signal: extra?.signal, onDetach: () => { connected = false; },
+        run: ({ signal, onEvent }) => execute(input, { ...quiet, signal }, { signal, onEvent, detachable: true }) });
+      if ("job" in ended) return result({ ok: true, done: false, status: "running", ...ended.job,
+        note: `Script vẫn đang chạy, KHÔNG chạy lại. Lượt sau: return await tools.code_job_wait({job_id:"${ended.job.job_id}"}). Dừng: tools.code_job({op:"cancel",job_id}).` });
+      const { run, images = [], imageCount = 0 } = ended.output;
       const output = result(imageCount > images.length ? { ...run, imagesDropped: imageCount - images.length } : run);
-      const content = [...output.content, ...images];
+      const content = [...output.content, ...images as any[]];
       return run.ok ? { ...output, content } : { ...output, content, isError: true };
     } catch (e) { return failure(e); }
   });
@@ -159,10 +173,28 @@ export function registerCodeJobTool(ctx: ToolRegistryContext, wiring: CodeRunWir
         // Lượt gọi mở việc sẽ đóng trước khi việc xong: không dùng tín hiệu hủy và kênh thông báo của nó.
         const { signal: _signal, sendNotification: _notify, sendRequest: _request, ...rest } = extra ?? {};
         return result(startCodeJob({ dataDir, task: input.task, run: async ({ signal, onEvent }) =>
-          (await execute(input, { ...rest, signal }, { background: { timeoutMs, maxCalls }, signal, onEvent })).run }));
+          execute(input, { ...rest, signal }, { background: { timeoutMs, maxCalls }, signal, onEvent }) }));
       }
       if (!job_id) throw new Error(`${op} cần job_id.`);
       return result(await (op === "status" ? codeJobStatus : op === "result" ? codeJobResult : cancelCodeJob)(dataDir, job_id));
+    } catch (e) { return failure(e); }
+  });
+
+  ctx.server.registerTool("code_job_wait", {
+    description: "Wait up to 45 s for a background job. Returns done:true with ket_qua, or done:false with progress: call again in the next code_run.",
+    inputSchema: {
+      job_id: z.string().max(64),
+      max_s: z.number().min(0).max(3_600).optional(),
+      timeout_ms: z.number().min(0).optional(),
+    },
+    annotations: readOnly,
+  }, async ({ job_id, max_s, timeout_ms }: any) => {
+    try {
+      const asked = max_s ?? MAX_WAIT_S;
+      const value = await waitCodeJob(config.dataDir, job_id, Math.min(MAX_WAIT_S, asked));
+      const ignored = [asked > MAX_WAIT_S ? `max_s=${asked}` : "", timeout_ms > MAX_WAIT_S * 1000 ? `timeout_ms=${timeout_ms}` : ""].filter(Boolean);
+      const output = result(ignored.length ? { ...value, note: `Bỏ qua ${ignored.join(", ")}: mỗi lượt chờ tối đa ${MAX_WAIT_S} giây.` } : value);
+      return value.done ? { ...output, content: [...output.content, ...codeJobImages(job_id) as any[]] } : output;
     } catch (e) { return failure(e); }
   });
 }

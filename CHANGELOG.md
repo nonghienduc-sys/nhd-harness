@@ -1,3 +1,17 @@
+## 0.28.0
+
+- `office_admin_release_prepare({path, doc_kind, layout})` exports the PDF itself and knows five kinds of document (`admin`, `petition`, `contract`, `charter`, `state_form`) and a single-column header. The old spelling of tone marks, attachment and form-number lines, a word broken inside a table cell and ticked boxes no longer block. Every block lists `findings` with page, position in mm, text and the rule. The duty to look at every page, the hashes and the preview step are unchanged.
+
+- `scripts/qa_admin_pdf_geometry.py` and the gate share `office/admin_geometry.py`. With `--docx` the script gives the verdict of the gate.
+
+- Text with Vietnamese marks survives every step of code_run. A result over 15,000 characters is cut with `truncated: true` and the full text is in a file. Bridge failures have their own codes.
+
+- A `code_job` runs longer than one call. `code_job_wait` waits up to 45 seconds at a time.
+
+- `print_duplex_plan`, `print_pass` and `printer_status` print on both sides by hand, and stop when the printer is off or a page is blank.
+
+- `fs_inbox_list`, `fs_inbox_take` and `fs_fetch_url` bring a file to its folder and compare size and SHA-256. `ps_script_run` runs a PowerShell script from a UTF-8 file, and `script_from_file` runs a saved code_run script.
+
 ## 0.27.0
 
 - Word runs as a job: `office_word_job` exports a PDF or applies steps on a copy, in a hidden Word of its own with a deadline. A Word window that the user has open is never touched. A job that runs out of time stops only its own Word and answers `WORD_TIMEOUT` with the step. `office_word_job_status` waits for a job and `office_word_kill_mine` stops one.

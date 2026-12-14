@@ -56,7 +56,12 @@ function decodeQuoted(text, start) {
   throw new Error('Unterminated string literal while generating architecture docs.');
 }
 
+// stepTools(server)(name, description, schema, annotations, run) takes the same facts by position.
+const STEP_TOOL = /^stepTools\(server\)\(\s*"[^"]+",\s*/;
+
 function extractDescription(chunk) {
+  const step = chunk.match(STEP_TOOL);
+  if (step) return decodeQuoted(chunk, step[0].length).value.replace(/\s+/g, ' ').trim();
   const marker = chunk.search(/description\s*:/);
   if (marker < 0) return '';
   const colon = chunk.indexOf(':', marker);
@@ -68,13 +73,14 @@ function extractDescription(chunk) {
 }
 
 function extractAnnotation(chunk) {
+  if (STEP_TOOL.test(chunk)) return chunk.match(/},\s*(readOnly|preview|destructive|reversibleMutation),\s*(?:async\b|\w+\s*=>|\()/)?.[1] ?? 'destructive';
   const match = chunk.match(/annotations\s*:\s*(readOnly|preview|destructive|reversibleMutation|navigation|webRead|webNavigation)\b/);
   return match?.[1] ?? 'readOnly';
 }
 
 function literalRegistrations(file, registryDomain) {
   const text = readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
-  const starts = [...text.matchAll(/server\.registerTool\(\s*"([^"]+)"/g)];
+  const starts = [...text.matchAll(/(?:server\.registerTool|stepTools\(server\))\(\s*"([^"]+)"/g)];
   const records = [];
   for (let index = 0; index < starts.length; index += 1) {
     const current = starts[index];

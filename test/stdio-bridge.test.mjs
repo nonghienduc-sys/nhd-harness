@@ -32,3 +32,19 @@ test('stdio bridge forwards MCP JSON-RPC to loopback HTTP without polluting stdo
     await new Promise(resolve=>server.close(resolve));
   }
 });
+
+test('stdio bridge names the failure instead of passing on "Bad Gateway"',async()=>{
+  const replies=[[502,'Bad Gateway','SERVER_DOWN'],[413,'request entity too large','BRIDGE_PAYLOAD_TOO_LARGE'],[418,'teapot','BRIDGE_HTTP_ERROR'],[200,'<html>','BRIDGE_ENCODING']];
+  const ask=async url=>{
+    const bridge=spawn(process.execPath,[bridgePath],{stdio:['pipe','pipe','pipe'],windowsHide:true,env:{...process.env,NHD_MCP_LOCAL_URL:url,NHD_MCP_HARNESS_ID:'codex-test',NHD_MCP_CONNECTION_ID:'stdio-bridge-test'}});
+    try{const line=firstLine(bridge.stdout,15000);bridge.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})+'\n');return await line}
+    finally{bridge.stdin.end();await new Promise(resolve=>{if(bridge.exitCode!=null)return resolve();bridge.once('exit',resolve);setTimeout(resolve,2000)})}
+  };
+  let current;
+  const server=createServer(async(req,res)=>{for await(const _ of req);res.writeHead(current[0],{'content-type':'text/plain'});res.end(current[1])});
+  await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
+  const url=`http://127.0.0.1:${server.address().port}/mcp`;
+  for(current of replies){const line=await ask(url);assert.ok(line.includes(current[2]),`${current[0]}: ${line}`);assert.equal(JSON.parse(line).id,1)}
+  await new Promise(resolve=>server.close(resolve));
+  assert.match(await ask(url),/SERVER_DOWN/);
+});

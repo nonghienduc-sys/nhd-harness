@@ -17,10 +17,12 @@ export const CODE_JOB_LIMITS = {
 export type CodeJobStatus = "dang_chay" | "xong" | "loi" | "qua_gio" | "da_huy" | "bi_ngat";
 type Saved = { job_id: string; task: string; trang_thai: CodeJobStatus; bat_dau: string; ket_thuc?: string; boot: string;
   so_lenh: number; lenh_loi: number; logs: string[]; loi?: string; ket_qua?: Record<string, unknown> };
-type Live = Saved & { started: number; lastAt: number; step: Map<number, { tool: string; at: number }>; names: string[]; abort: AbortController };
+type Live = Saved & { started: number; lastAt: number; step: Map<number, { tool: string; at: number }>; names: string[]; abort: AbortController; images?: unknown[] };
 
+/** images stay in memory only: they are too large for the job file. */
+export type CodeJobOutput = { run: CodeRunResult; images?: unknown[]; imageCount?: number };
 export type CodeJobStart = { dataDir: string; task: string;
-  run: (hooks: { signal: AbortSignal; onEvent: (event: CodeRunEvent) => void }) => Promise<CodeRunResult> };
+  run: (hooks: { signal: AbortSignal; onEvent: (event: CodeRunEvent) => void }) => Promise<CodeJobOutput> };
 
 const BOOT = randomUUID();
 const ID = /^job_\d{8}_\d{6}_[a-f0-9]{6}$/;
@@ -35,7 +37,7 @@ const fileOf = (dataDir: string, id: string) => join(folder(dataDir), `${id}.jso
 const running = () => [...live.values()].filter(j => j.trang_thai === "dang_chay");
 
 function save(dataDir: string, job: Live) {
-  const { started: _s, lastAt: _l, step: _t, names: _n, abort: _a, ...saved } = job;
+  const { started: _s, lastAt: _l, step: _t, names: _n, abort: _a, images: _i, ...saved } = job;
   mkdirSync(folder(dataDir), { recursive: true });
   const file = fileOf(dataDir, job.job_id), temp = `${file}.tmp`;
   writeFileSync(temp, JSON.stringify(saved, null, 1), "utf8");
@@ -60,22 +62,36 @@ export function startCodeJob({ dataDir, task, run }: CodeJobStart) {
   const busy = running();
   if (busy.length >= CODE_JOB_LIMITS.maxRunning)
     throw new Error(`Đang có ${busy.length} việc nền (${busy.map(j => `${j.job_id}: ${j.task}`).join("; ")}). Chờ xong hoặc cancel một việc.`);
-  const now = new Date();
-  const job: Live = { job_id: `job_${localStamp(now)}_${randomBytes(3).toString("hex")}`, task, trang_thai: "dang_chay", bat_dau: now.toISOString(),
-    boot: BOOT, so_lenh: 0, lenh_loi: 0, logs: [], started: now.getTime(), lastAt: now.getTime(), step: new Map(), names: [], abort: new AbortController() };
+  const job = newJob(task);
   // Ghi được sổ rồi mới chạy: không có sổ thì sau khi khởi động lại không biết việc bị ngắt.
   save(dataDir, job);
   live.set(job.job_id, job);
-  let timeout = false;
-  void (async () => {
+  void follow(job, run).then(() => settle(dataDir, job));
+  return { job_id: job.job_id, trang_thai: job.trang_thai, task };
+}
+
+function newJob(task: string): Live {
+  const now = new Date();
+  return { job_id: `job_${localStamp(now)}_${randomBytes(3).toString("hex")}`, task, trang_thai: "dang_chay", bat_dau: now.toISOString(),
+    boot: BOOT, so_lenh: 0, lenh_loi: 0, logs: [], started: now.getTime(), lastAt: now.getTime(), step: new Map(), names: [], abort: new AbortController() };
+}
+
+/** Runs the script and leaves its outcome in the job. Returns the raw output, or the error it threw. */
+async function follow(job: Live, run: CodeJobStart["run"]): Promise<{ output?: CodeJobOutput; error?: unknown }> {
+    let timeout = false;
+    let outcome: { output?: CodeJobOutput; error?: unknown };
     try {
-      const out = await run({ signal: job.abort.signal, onEvent: event => { if (event.type === "finish") timeout = event.timeout === true; record(job, event); } });
+      const output = await run({ signal: job.abort.signal, onEvent: event => { if (event.type === "finish") timeout = event.timeout === true; record(job, event); } });
+      const out = output.run;
       const bad = out.calls.filter(c => c.status !== "ok").slice(0, 20);
       const { calls: _calls, logs, ...rest } = out;
       job.ket_qua = { ...rest, logs, ...(bad.length ? { lenh_khong_dat: bad } : {}) };
       if (out.error) job.loi = out.error;
+      if (output.images?.length) job.images = output.images;
       job.trang_thai = out.ok ? "xong" : job.abort.signal.aborted ? "da_huy" : timeout ? "qua_gio" : "loi";
+      outcome = { output };
     } catch (error) {
+      outcome = { error };
       job.trang_thai = "loi";
       job.loi = error instanceof Error ? error.message : String(error);
     }
@@ -83,11 +99,41 @@ export function startCodeJob({ dataDir, task, run }: CodeJobStart) {
     job.step.clear();
     // Dừng cả lệnh còn dở, ví dụ python_run đang chạy khi việc quá giờ.
     job.abort.abort();
+    return outcome;
+}
+
+function settle(dataDir: string, job: Live) {
     try { save(dataDir, job); } catch { /* vẫn còn trong bộ nhớ */ }
     const done = [...live.values()].filter(j => j.trang_thai !== "dang_chay");
     for (const old of done.slice(0, Math.max(0, done.length - CODE_JOB_LIMITS.listed))) live.delete(old.job_id);
-  })();
-  return { job_id: job.job_id, trang_thai: job.trang_thai, task };
+    for (const old of done.slice(0, -5)) delete old.images;
+}
+
+/**
+ * Runs the script and answers within afterMs. A script still going by then keeps running as a
+ * background job, so nothing it already did is lost or done twice.
+ * It is not held to maxRunning: refusing would mean killing work that is half done.
+ */
+export async function runOrDetach({ dataDir, task, run, afterMs, signal, onDetach }: CodeJobStart & { afterMs: number; signal?: AbortSignal; onDetach?: () => void }):
+  Promise<{ output: CodeJobOutput } | { job: ReturnType<typeof view> }> {
+  const job = newJob(task);
+  const cancel = () => job.abort.abort();
+  signal?.addEventListener("abort", cancel, { once: true });
+  if (signal?.aborted) cancel();
+  const work = follow(job, run);
+  let timer: NodeJS.Timeout | undefined;
+  const first = await Promise.race([work, new Promise<null>(done => { timer = setTimeout(() => done(null), afterMs); })]);
+  clearTimeout(timer);
+  signal?.removeEventListener("abort", cancel);
+  if (first) {
+    if (first.output) return { output: first.output };
+    throw first.error;
+  }
+  onDetach?.();
+  live.set(job.job_id, job);
+  try { save(dataDir, job); } catch { /* vẫn theo dõi được trong bộ nhớ */ }
+  void work.then(() => settle(dataDir, job));
+  return { job: view(job) };
 }
 
 const seconds = (ms: number) => Math.round(ms / 100) / 10;
@@ -121,6 +167,24 @@ export async function codeJobStatus(dataDir: string, id: string) {
 export async function codeJobResult(dataDir: string, id: string) {
   const job = await find(dataDir, id);
   return { ...view(job), ...(job.trang_thai === "dang_chay" ? { logs: job.logs } : { ket_qua: job.ket_qua ?? null }) };
+}
+
+export const codeJobImages = (id: string) => live.get(id)?.images ?? [];
+
+const FAILED: Partial<Record<CodeJobStatus, string>> = { loi: "JOB_FAILED", qua_gio: "JOB_TIMEOUT", da_huy: "JOB_CANCELLED", bi_ngat: "JOB_INTERRUPTED" };
+
+/** One short wait: the result when the job ends in time, otherwise its progress. */
+export async function waitCodeJob(dataDir: string, id: string, maxSeconds: number) {
+  const started = Date.now();
+  let job = await find(dataDir, id);
+  while (job.trang_thai === "dang_chay" && Date.now() - started < maxSeconds * 1000) {
+    await new Promise(done => setTimeout(done, Math.min(200, Math.max(1, maxSeconds * 1000 - (Date.now() - started)))));
+    job = await find(dataDir, id);
+  }
+  const code = FAILED[job.trang_thai];
+  const done = job.trang_thai !== "dang_chay";
+  return { ok: !code, done, ...(code ? { error_code: code, error_message: job.loi ?? code } : {}), ...view(job),
+    ...(done ? { ket_qua: job.ket_qua ?? null } : { logs: job.logs }), elapsed_ms: Date.now() - started };
 }
 
 export async function cancelCodeJob(dataDir: string, id: string) {

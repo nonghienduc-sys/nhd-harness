@@ -92,3 +92,60 @@ test("tampered or forged pending publish previews are rejected",()=>{
   assert.throws(()=>gate.applyPublish("../../evil","t"),/preview missing or already consumed/);
  } finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+const MAKE=`
+import sys,json,fitz
+o=json.loads(sys.argv[2]); F="C:/Windows/Fonts/times.ttf"; d=fitz.open(); pg=d.new_page(width=595.3,height=841.9); f=fitz.Font(fontfile=F)
+def put(x,y,t,s=13): pg.insert_text((x,y),t,fontsize=s,fontname="tnr",fontfile=F)
+def mid(c,y,t,s=13):
+    w=f.text_length(t,s); put(c-w/2,y,t,s); return c-w/2,c+w/2
+a,b=mid(165,75,"HỢP TÁC XÃ THỬ NGHIỆM",12); w=(b-a)*.45
+pg.draw_line((165-w/2,84),(165+w/2,84),width=.75)
+mid(420,75,"CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM",12); a,b=mid(420,92,"Độc lập - Tự do - Hạnh phúc")
+if o.get("motto",True): pg.draw_line((a,101),(b,101),width=.75)
+for i,t in enumerate(o["body"]): put(85+(28 if i==0 else 0),150+i*18,t)
+d.save(sys.argv[1])`;
+const BODY=["Điều 1. Hội đồng quản trị thông qua kế hoạch sản xuất của hợp tác xã trong","năm tới và giao Giám đốc tổ chức thực hiện theo đúng tiến độ đã được các","thành viên thống nhất tại cuộc họp gần nhất của Hội đồng quản trị, báo cáo","kết quả bằng văn bản trước ngày cuối cùng của mỗi quý để Hội đồng quản trị","xem xét, điều chỉnh và thông báo cho toàn thể thành viên được biết rõ."];
+async function pair(dir,name,{motto=true,body=BODY,left=1701,drop=0}={}){
+ const {default:JSZip}=await import("jszip"); const {execFileSync}=await import("node:child_process");
+ const line='<w:r><w:drawing><wp:anchor><wp:docPr id="1" name="L"/><a:graphic><a:graphicData><wps:wsp><wps:spPr><a:prstGeom prst="line"/></wps:spPr></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
+ const p=(t,x="")=>"<w:p><w:r><w:t>"+t+"</w:t></w:r>"+x+"</w:p>",zip=new JSZip();
+ zip.file("word/document.xml",'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body><w:tbl><w:tr><w:tc>'+p("HỢP TÁC XÃ THỬ NGHIỆM",line)+"</w:tc><w:tc>"+p("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM")+p("Độc lập - Tự do - Hạnh phúc",line)+'</w:tc></w:tr></w:tbl><w:p><w:pPr><w:jc w:val="both"/><w:ind w:firstLine="567"/><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:sz w:val="26"/></w:rPr><w:t>'+body.join(" ")+'</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1247" w:bottom="1247" w:left="'+left+'" w:right="1020"/></w:sectPr></w:body></w:document>');
+ zip.file("word/styles.xml",'<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Times New Roman"/><w:sz w:val="26"/></w:rPr></w:style></w:styles>');
+ const docx=join(dir,name+".docx"),pdf=join(dir,name+".pdf"),py=join(dir,"make.py");
+ writeFileSync(docx,await zip.generateAsync({type:"nodebuffer"})); writeFileSync(py,MAKE);
+ execFileSync("python",["-X","utf8",py,pdf,JSON.stringify({motto,body:body.slice(0,body.length-drop)})]);
+ return [docx,pdf];
+}
+const onWindows={skip:process.platform!=="win32"};
+test("prepare opens a review for a clean file and blocks each real defect with its place on the page",onWindows,async()=>{
+ const dir=mkdtempSync(join(tmpdir(),"nhd-admin-gate-prepare-"));
+ try{
+  const gate=new AdminDocxReleaseGate(join(dir,"gate"));
+  const run=async(name,o)=>gate.prepare(...await pair(dir,name,o),"cooperative_admin_style");
+  const good=await run("Tốt",{});
+  assert.equal(good.status,"visual_review_required"); assert.equal(good.readyToSign,false); assert.equal(good.renderedPages.length,1);
+  assert.equal(gate.status(good.reviewId).pass??false,false,"nobody has looked at the pages yet");
+  const blocked=async(name,o,reason,code)=>{
+   const error=await run(name,o).then(()=>assert.fail(name+" must be blocked"),e=>e);
+   assert.equal(error.code,"ADMIN_RELEASE_BLOCKED",String(error)); assert.match(error.message,reason);
+   const f=error.extra.findings.find(x=>x.code===code); assert.ok(f,JSON.stringify(error.extra));
+   assert.ok(f.page>=1&&f.mm&&f.text&&f.rule,JSON.stringify(f));
+  };
+  await blocked("ke",{motto:false},/PDF geometry motto-line-not-rendered/,"motto-line-not-rendered");
+  await blocked("le",{left:1134},/left-margin-out-of-range/,"left-margin-out-of-range");
+  const lost=await run("chu",{drop:1}).then(()=>assert.fail("lost text must be blocked"),e=>e);
+  assert.match(lost.message,/PDF does not reproduce DOCX text/);
+ } finally{rmSync(dir,{recursive:true,force:true});}
+});
+test("the QA script and the release gate reach the same verdict",onWindows,async()=>{
+ const {spawnSync}=await import("node:child_process");
+ const dir=mkdtempSync(join(tmpdir(),"nhd-admin-gate-qa-"));
+ try{
+  for(const [name,o,code] of [["a",{},0],["b",{motto:false},2],["c",{left:1134},2]]){
+   const [docx,pdf]=await pair(dir,name,o);
+   const r=spawnSync("python",["-X","utf8","scripts/qa_admin_pdf_geometry.py","--pdf",pdf,"--docx",docx],{encoding:"utf8"});
+   assert.equal(r.status,code,r.stdout+r.stderr);
+  }
+ } finally{rmSync(dir,{recursive:true,force:true});}
+});

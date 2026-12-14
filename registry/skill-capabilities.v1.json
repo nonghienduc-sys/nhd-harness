@@ -1793,7 +1793,7 @@
         "verifiedExecutable": false
       },
       "instructionFile": "skills/viet-admin-format-checker/SKILL.md",
-      "instructionSha256": "6c147db1a35cf7aaba43e02da7d863f195a2d3011b9955a18358cff50c72ce34",
+      "instructionSha256": "cec2c64c49f6d9f9e2ff598e12dd87560502b5357779017a502218ce0c3dbbe5",
       "fileCount": 21,
       "classificationProvenance": "curated_from_skill_description_and_inventory"
     },

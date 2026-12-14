@@ -23,7 +23,7 @@ const ALWAYS_EXPOSED = ["code_run", "tool_describe"];
 /** Some clients cut tool descriptions at 2,048 characters. */
 const MAX_INDEX_CHARS = 2_000;
 /** Listed first so a truncated index still names the everyday tools. */
-const INDEX_ORDER = ["coc_coc_", "web_", "fs_", "terminal_", "python_", "code_", "docx_", "pdf_", "office_", "video_", "brain_", "tri_", "bai_", "quy_", "project_", "context_", "task_", "doc_", "document_", "media_", "desktop_", "screen_", "intake_", "browser_"];
+const INDEX_ORDER = ["coc_coc_", "web_", "fs_", "terminal_", "python_", "code_", "script_", "ps_", "print_", "docx_", "pdf_", "office_", "video_", "brain_", "tri_", "bai_", "quy_", "project_", "context_", "task_", "doc_", "document_", "media_", "desktop_", "screen_", "intake_", "browser_"];
 
 type Config = { accessMode?: AccessModeSettings; codeOnly?: CodeOnlySettings };
 

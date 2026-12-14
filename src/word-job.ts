@@ -237,10 +237,19 @@ export class WordJobs {
 
 const shared = new Map<string, WordJobs>();
 /** One job book per data folder: every MCP connection of this server sees the same jobs. */
+/** Plain-ASCII temp root for Word, PDF and long script results. */
+export function tempRoot(config: { tempDir?: string; dataDir: string }): string {
+  return config.tempDir?.trim() || (existsSync("D:\\") ? "D:\\_nhd_tmp" : join(config.dataDir, "tmp"));
+}
+
+/** A runtime without the tempDir setting (bare fixtures) keeps its results in its own data folder. */
+export const longResultDir = (config: { tempDir?: string; dataDir: string }): string =>
+  config.tempDir === undefined ? join(config.dataDir, "code-run-results") : tempRoot(config);
+
 export function wordJobsFor(config: { tempDir: string; dataDir: string; documentTemplateTools?: { python?: string } }): WordJobs {
   let jobs = shared.get(config.dataDir);
   if (!jobs) {
-    const tempDir = config.tempDir?.trim() || (existsSync("D:\\") ? "D:\\_nhd_tmp" : join(config.dataDir, "tmp"));
+    const tempDir = tempRoot(config);
     jobs = new WordJobs({ tempDir, dataDir: config.dataDir });
     shared.set(config.dataDir, jobs);
     void jobs.recover().catch(() => {});

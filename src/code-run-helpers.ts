@@ -10,7 +10,7 @@ export const MAX_WAIT_MS = 60_000;
 /** Tools that only read. retry() refuses anything else, because repeating a write can send twice. */
 export const RETRYABLE_TOOLS = [
   "coc_coc_browsers", "coc_coc_status", "coc_coc_inspect", "browser_status", "browser_inspect",
-  "fs_list", "fs_stat", "fs_read", "fs_search", "fs_grep", "office_read", "pdf_pages_view", "pdf_contact_sheet", "office_word_job_status", "web_search", "web_read",
+  "fs_list", "fs_stat", "fs_read", "fs_search", "fs_grep", "office_read", "pdf_pages_view", "pdf_contact_sheet", "office_word_job_status", "fs_inbox_list", "web_search", "web_read",
 ] as const;
 
 /**
@@ -148,12 +148,19 @@ const NOTES: Record<string, string> = {
   docx_replace: "out must differ from path; an existing out becomes _v2. Returns {replaced:[{find,count}],pages_before,pages_after,shapes_before,shapes_after,out}. A phrase with count 0 was not found. count_pages:false skips Word and takes under 1 s.",
   docx_fit_pages: "Returns {used,pages_before,pages_after,out}. FIT_IMPOSSIBLE gives min_pages and writes nothing.",
   docx_mail_merge: "Template fields {{ten}} or «ten»; {{stt}} is the row number. name_pattern such as 'Thư mời {{ten}}'. Returns {files,count,combined_pdf?,pages_each?}.",
+  ps_script_run: "args is an array, one item per word: ['-Path', 'D:\\HTX\\Kế hoạch']. Returns {ok,exit_code,stdout,stderr}; a failing script gives ok:false and does not throw. background:true returns {run_id,log}: read the log later, its last line is [xong] with the exit code. Inside the script, $PSScriptRoot works, $MyInvocation does not.",
+  script_from_file: "Use it instead of pasting a long script. A .py sees sys.argv, __file__ and its own folder for imports. Returns {ok,exit_code,stdout,stderr,json?}.",
+  fs_inbox_take: "Two steps from Claude to disk: device_commit_files into the drop folder, then this. An existing name becomes _v2: use the returned path. Compare bytes and sha256 with what you sent.",
+  fs_fetch_url: "Returns {path,bytes,sha256,content_type,host}. FETCH_GOT_PAGE = the address gives a sign-in or preview page. At most 45 s.",
+  print_duplex_plan: "Returns {plan_id,paper_sheets,passes:[{pass,side,pages,sheets}],instructions}. Tell the user instructions.truoc_luot_1, then print_pass({plan_id, pass:1}), one pass per code_run: pass 2 only after the user says the paper is back in the tray. BLANK_PAGES names pages to remove first.",
+  print_pass: "Returns tell_user: say it to the user as is. PRINTER_OFFLINE or PRINTER_BUSY = nothing was sent. PRINT_NOT_QUEUED or PASS_ALREADY_SENT = ask what came out before again:true.",
   fs_stat: "Returns {type,size,hash}.",
   terminal_execute: "PowerShell 5.1: no && or ||.",
   python_run: "Returns {code,stdout,stderr,json?}; json when stdout is JSON. args is a global in the code. Non-zero code does not throw. Isolated: sys.path.insert(0, dir) to import local modules.",
   fs_grep: "For files too long for fs_read. Returns {hitCount,returned,passages:[{from,to,hits,text}]}; each line of text starts with its number.",
   video_queue: "xem returns {videos:[{phim,trang_thai,percent,eta,loi}]}; them/bo need ten = film folder; han_dang gio_dang:[{ten,luc:'2026-12-14T19:30'}] returns {canh_bao}. Films take hours: never wait for one.",
-  code_job: "Work over 60 s: const {job_id} = await job(async (args) => {…}, {task, args}); later tools.code_job({op:'status'|'result'|'cancel', job_id}). Same helpers inside; outside variables only through args. Max 2 at once, 2 h.",
+  code_job_wait: "Returns {done,ket_qua:{ok,value}} when finished, else {done:false,so_lenh,dang_lam,logs}. One call per code_run, at most 45 s.",
+  code_job: "Work known to take minutes: const {job_id} = await job(async (args) => {…}, {task, args}); later tools.code_job_wait({job_id}), or code_job({op:'status'|'cancel', job_id}). Same helpers inside; outside variables only through args. Max 2 at once, 2 h.",
 };
 
 const scalar = (s: any): string => {
@@ -227,8 +234,8 @@ export function valueShape(value: unknown): string {
 export async function saveLongResult(dir: string, value: unknown, codeSha256: string): Promise<string> {
   await mkdir(dir, { recursive: true });
   const text = typeof value === "string" ? value : JSON.stringify(value, null, 1);
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const file = join(dir, `${stamp}_${codeSha256.slice(0, 8)}.${typeof value === "string" ? "txt" : "json"}`);
+  const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 17);
+  const file = join(dir, `out_${stamp}_${codeSha256.slice(0, 8)}.${typeof value === "string" ? "txt" : "json"}`);
   await writeFile(file, redact(redactSecrets(text)), { encoding: "utf8", flag: "wx" });
   return file;
 }

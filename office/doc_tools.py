@@ -174,6 +174,27 @@ def pdf_merge(p):
     return {"out": p["out"], "page_count": out.page_count}
 
 
+def print_scan(p):
+    """Pages the printer driver would skip because nothing is on them."""
+    doc, blank = open_pdf(p["path"]), []
+    for page in doc:
+        if min(page.get_pixmap(dpi=72, colorspace="gray", alpha=False).samples) > 245:
+            blank.append(page.number + 1)
+    return {"page_count": doc.page_count, "blank_pages": blank}
+
+
+def print_split(p):
+    """One PDF per print pass; a page may appear more than once and in any order."""
+    import fitz
+    for part in p["parts"]:
+        os.makedirs(os.path.dirname(part["out"]), exist_ok=True)
+        source, out = open_pdf(p["path"]), fitz.open()
+        for number in part["pages"]:
+            out.insert_pdf(source, from_page=number - 1, to_page=number - 1)
+        out.save(part["out"], garbage=3, deflate=True)
+    return {"parts": len(p["parts"])}
+
+
 # ---------- DOCX ----------
 def open_docx(path):
     try:
@@ -782,7 +803,18 @@ def docx_mail_merge(p):
     return {"files": files, "count": len(files), "fields": sorted(fields)}
 
 
-ACTIONS = {f.__name__: f for f in (pdf_pages_view, pdf_contact_sheet, pdf_info, pdf_merge, docx_info, docx_replace, docx_fill_signature, docx_keep_together, docx_fit_candidates, docx_mail_merge)}
+# ---------- administrative release gate ----------
+def admin_release_measure(p):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import admin_geometry
+    try:
+        return admin_geometry.measure(p["pdf"], p.get("docx"), p.get("doc_kind", "admin"), p.get("layout", "two_column_table"),
+                                      p.get("accept_old_spelling", True), p.get("structural") or (), p.get("outdir"))
+    except ValueError as error:
+        raise ToolError("ADMIN_MEASURE_INPUT", str(error))
+
+
+ACTIONS = {f.__name__: f for f in (pdf_pages_view, pdf_contact_sheet, pdf_info, pdf_merge, print_scan, print_split, docx_info, docx_replace, docx_fill_signature, docx_keep_together, docx_fit_candidates, docx_mail_merge, admin_release_measure)}
 
 
 def main():

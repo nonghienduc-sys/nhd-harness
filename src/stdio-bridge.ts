@@ -15,6 +15,15 @@ function rpcError(id: unknown, message: string) {
   emit({ jsonrpc: "2.0", id: id ?? null, error: { code: -32000, message } });
 }
 
+/** 413, or an SDK/parser message about size, means the request never ran. */
+function httpFailure(status: number, body: string): string {
+  const detail = body.trim().slice(0, 500);
+  const code = status === 413 || /too large|payload.{0,20}large/i.test(detail) ? "BRIDGE_PAYLOAD_TOO_LARGE"
+    : status >= 502 && status <= 504 ? "SERVER_DOWN"
+    : /encoding|charset|parse error|unexpected token|invalid json/i.test(detail) ? "BRIDGE_ENCODING" : "BRIDGE_HTTP_ERROR";
+  return `${code}: NHD local MCP returned HTTP ${status}${detail ? `: ${detail}` : ""}`;
+}
+
 function parseSse(text: string): unknown[] {
   const result: unknown[] = [];
   for (const line of text.split(/\r?\n/)) {
@@ -47,8 +56,7 @@ async function forward(rawLine: string) {
     });
     const body = await response.text();
     if (!response.ok) {
-      const detail = body.trim().slice(0, 500);
-      rpcError(message?.id, `NHD local MCP returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
+      rpcError(message?.id, httpFailure(response.status, body));
       return;
     }
     if (!body.trim()) return;
@@ -58,11 +66,11 @@ async function forward(rawLine: string) {
       return;
     }
     try { emit(JSON.parse(body)); }
-    catch { rpcError(message?.id, "NHD local MCP returned a non-JSON response."); }
+    catch { rpcError(message?.id, "BRIDGE_ENCODING: NHD local MCP returned a non-JSON response."); }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     process.stderr.write(`[nhd-stdio] local MCP unavailable at ${target}: ${detail}\n`);
-    rpcError(message?.id, `NHD local MCP unavailable: ${detail}`);
+    rpcError(message?.id, `SERVER_DOWN: NHD local MCP unavailable: ${detail}. Open the Harness NHD app again; check calls before repeating a write.`);
   }
 }
 

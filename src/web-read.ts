@@ -41,7 +41,7 @@ function parseUrl(value: string, base?: string): URL {
   return url;
 }
 
-function open(url: URL, signal: AbortSignal, allowed: (address: string) => boolean): Promise<IncomingMessage> {
+function open(url: URL, signal: AbortSignal, allowed: (address: string) => boolean, encoding: string): Promise<IncomingMessage> {
   const host = url.hostname.replace(/^\[|\]$/g, "");
   if (isIP(host) && !allowed(host)) throw privateError(host);
   const lookup = (name: string, options: any, done: any) => dnsLookup(name, { ...options, all: true }, (error, found) => {
@@ -53,11 +53,24 @@ function open(url: URL, signal: AbortSignal, allowed: (address: string) => boole
   return new Promise((resolve, reject) => {
     const request = (url.protocol === "https:" ? httpsRequest : httpRequest)(url, {
       lookup, signal, agent: false,
-      headers: { "user-agent": USER_AGENT, accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5", "accept-language": "vi,en;q=0.8", "accept-encoding": "gzip, deflate, br" },
+      headers: { "user-agent": USER_AGENT, accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5", "accept-language": "vi,en;q=0.8", "accept-encoding": encoding },
     }, resolve);
     request.on("error", reject);
     request.end();
   });
+}
+
+/** Every hop is checked again, so a public page cannot redirect to an address inside the network. */
+export async function openPublicUrl(address: string, signal: AbortSignal, allowed: (address: string) => boolean = isPublicAddress, encoding = "gzip, deflate, br"): Promise<{ response: IncomingMessage; url: URL }> {
+  let url = parseUrl(address);
+  for (let hop = 0; ; hop++) {
+    const response = await open(url, signal, allowed, encoding);
+    const status = response.statusCode ?? 0, next = response.headers.location;
+    if (status < 300 || status >= 400 || !next) return { response, url };
+    response.destroy();
+    if (hop >= WEB_READ_LIMITS.maxRedirects) throw new Error("Trang chuyển hướng quá nhiều lần.");
+    url = parseUrl(next, url.href);
+  }
 }
 
 async function readBody(response: IncomingMessage): Promise<{ body: Buffer; cut: boolean }> {
@@ -79,28 +92,18 @@ async function readBody(response: IncomingMessage): Promise<{ body: Buffer; cut:
 async function fetchPage(address: string, deps: WebReadDeps): Promise<Page> {
   const timeoutMs = deps.timeoutMs ?? WEB_READ_LIMITS.timeoutMs;
   const signal = AbortSignal.timeout(timeoutMs);
-  let url = parseUrl(address);
   try {
-    for (let hop = 0; ; hop++) {
-      const response = await open(url, signal, deps.isAllowed ?? isPublicAddress);
-      const status = response.statusCode ?? 0, next = response.headers.location;
-      if (status >= 300 && status < 400 && next) {
-        response.destroy();
-        if (hop >= WEB_READ_LIMITS.maxRedirects) throw new Error("Trang chuyển hướng quá nhiều lần.");
-        url = parseUrl(next, url.href);
-        continue;
-      }
-      const type = String(response.headers["content-type"] ?? "").toLowerCase();
-      if (status >= 400) {
-        response.destroy();
-        throw new Error(`Trang trả HTTP ${status}.${[401, 403, 429, 503].includes(status) ? " Trang chặn đọc tự động hoặc đòi đăng nhập: mở bằng withTab." : ""}`);
-      }
-      if (type && !/^(?:text\/|application\/(?:xhtml\+xml|xml|json|ld\+json|rss\+xml|atom\+xml))/.test(type)) {
-        response.destroy();
-        throw new Error(`Không phải trang chữ (${type.split(";")[0]}).${type.includes("pdf") ? " Tải tệp về rồi dùng pdf_document." : ""}`);
-      }
-      return { url: url.href, status, type, ...await readBody(response) };
+    const { response, url } = await openPublicUrl(address, signal, deps.isAllowed);
+    const status = response.statusCode ?? 0, type = String(response.headers["content-type"] ?? "").toLowerCase();
+    if (status >= 400) {
+      response.destroy();
+      throw new Error(`Trang trả HTTP ${status}.${[401, 403, 429, 503].includes(status) ? " Trang chặn đọc tự động hoặc đòi đăng nhập: mở bằng withTab." : ""}`);
     }
+    if (type && !/^(?:text\/|application\/(?:xhtml\+xml|xml|json|ld\+json|rss\+xml|atom\+xml))/.test(type)) {
+      response.destroy();
+      throw new Error(`Không phải trang chữ (${type.split(";")[0]}).${type.includes("pdf") ? " Tải về bằng fs_fetch_url rồi dùng pdf_document." : ""}`);
+    }
+    return { url: url.href, status, type, ...await readBody(response) };
   } catch (error) {
     if (signal.aborted) throw new Error(`Trang không trả lời xong trong ${Math.round(timeoutMs / 1000)} giây.`);
     throw error;

@@ -87,3 +87,36 @@ test("strict body formatting gate rejects too-short paragraph gap and line spaci
  assert.ok(a.errors.includes("body-paragraph-gap-under-6pt"),JSON.stringify(a.errors));
  assert.ok(a.errors.includes("body-line-spacing-outside-1-to-1.5"),JSON.stringify(a.errors));
 });
+
+async function edited(change,options){
+ const zip=await JSZip.loadAsync(await synthetic()),xml=await zip.file("word/document.xml").async("string");
+ const next=change(xml); assert.notEqual(next,xml);
+ zip.file("word/document.xml",next);
+ return auditAdminDocxBuffer(await zip.generateAsync({type:"nodebuffer"}),options);
+}
+const centred=text=>'<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>'+text+'</w:t></w:r></w:p><w:sectPr>';
+test("old tone spelling of the national title is a warning, an error only on request",async()=>{
+ const old=xml=>xml.replace("CỘNG HÒA","CỘNG HOÀ");
+ const a=await edited(old);
+ assert.equal(a.structuralPass,true,JSON.stringify(a.errors));
+ assert.ok(a.warnings.join(" ").includes("old-tone-spelling"),JSON.stringify(a.warnings));
+ assert.equal((await edited(old,{acceptOldSpelling:false})).structuralPass,false);
+});
+test("form-number and attachment lines are exempt; other phrases only when asked",async()=>{
+ const line=text=>xml=>xml.replace("<w:sectPr>",centred(text));
+ assert.equal((await edited(line("(Kèm theo Nghị quyết số 01/NQ-HĐQT ngày 14 tháng 12 năm 2026 của Hội đồng quản trị)"))).structuralPass,true);
+ const odd=line("Ghi chú nội bộ của bản thảo này được viết bằng chữ nhỏ hơn phần thân bài bên trên.");
+ assert.equal((await edited(odd)).structuralPass,false);
+ assert.equal((await edited(odd,{exemptParagraphs:["Ghi chú nội bộ"]})).structuralPass,true);
+ await assert.rejects(edited(odd,{exemptParagraphs:["a"]}),/exempt_paragraphs/);
+});
+test("a petition needs no issuing organisation, yet keeps margins and the national title",async()=>{
+ const noIssuer=await synthetic({issuerLine:false});
+ assert.equal((await auditAdminDocxBuffer(noIssuer)).structuralPass,false);
+ assert.equal((await auditAdminDocxBuffer(noIssuer,{docKind:"petition"})).structuralPass,true);
+ for(const docKind of ["petition","contract","charter","state_form"]){
+  const bad=await auditAdminDocxBuffer(await synthetic({marginLeft:1134,bodySize:24,mottoLine:false}),{docKind});
+  for(const code of ["left-margin-out-of-range","body-text-below-13pt","missing-or-undetected-motto-rule"])assert.ok(bad.errors.includes(code),docKind+" "+code);
+  assert.ok(bad.issues.find(i=>i.code==="body-text-below-13pt").text.startsWith("Điều 1"));
+ }
+});

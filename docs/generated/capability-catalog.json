@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.27.0",
+  "version": "0.28.0",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
@@ -1505,7 +1505,7 @@
         "office"
       ],
       "annotation": "reversibleMutation",
-      "description": "Prepare an administrative DOCX for release (draft only). Independently run canonical ND30 structural audit, render EVERY PDF page, hash all page PNGs, measure issuer/motto Shape Line geometry and create an immutable-hash-bound review receipt. FAIL CLOSED on any missing check. It never declares a document signed or legally approved."
+      "description": "Check an administrative DOCX and open its release review (draft only, fail closed). Runs the ND30 audit, exports the PDF with Word unless pdf_path is given, measures the header rules on the PDF, compares the text and renders every page into a hash-bound receipt. Never signs or approves. doc_kind: admin (issued by an organisation, default) | petition (personal request) | contract | charter | state_form (form set by the State). layout: two_column_table | single_column. exempt_paragraphs: phrases whose paragraphs skip the justify and size checks. A block lists findings with page, mm, text and rule."
     },
     {
       "name": "office_admin_release_preview",

@@ -1,8 +1,11 @@
 import { z } from "zod";
 import type { OfficeLiveApplication, OfficeLiveOperation } from "../office.js";
 import { captureOfficeVisualReview } from "../office-live-visual.js";
-import { auditAdminDocxFile } from "../admin-docx-quality-gate.js";
+import { ADMIN_DOC_KINDS, ADMIN_LAYOUTS, auditAdminDocxFile } from "../admin-docx-quality-gate.js";
 import { AdminDocxReleaseGate } from "../admin-docx-release-gate.js";
+import { DocTools } from "../doc-tools.js";
+import { DocToolError } from "../doc-python.js";
+import { stepTools } from "./doc-tools.js";
 import { join } from "node:path";
 import { readOnly, preview, destructive, reversibleMutation, result, failure, type ToolRegistryContext } from "./shared.js";
 
@@ -10,34 +13,49 @@ export function registerOfficeTools(ctx: ToolRegistryContext) {
   const { server, runtime } = ctx;
   const { office, screen, workspaceMemory, files, config } = runtime;
   const adminReleaseGate = new AdminDocxReleaseGate(join(config.backupDir, "admin-docx-managed-release"));
+  const docs = new DocTools(config, files);
+  const adminRules = {
+    doc_kind: z.enum(ADMIN_DOC_KINDS).optional(), layout: z.enum(ADMIN_LAYOUTS).optional(),
+    accept_old_spelling: z.boolean().optional(), exempt_paragraphs: z.array(z.string()).max(20).optional(),
+  };
+  const ruleOptions = (input: any) => ({ docKind: input.doc_kind, layout: input.layout, acceptOldSpelling: input.accept_old_spelling, exemptParagraphs: input.exempt_paragraphs });
   server.registerTool("office_status" , { description: "Report offline Office support and live Office Companion/application status.", inputSchema: {}, annotations: readOnly }, async () => result(await office.status()));
   server.registerTool("office_read", { description: "Read DOCX, XLSX/XLSM, or PPTX structure without opening Microsoft Office. Provide query when you need a bounded evidence-oriented read from a large file; without query the full raw structure is preserved.", inputSchema: { path: z.string(), query: z.string().min(1).max(2000).optional() }, annotations: readOnly }, async ({ path }) => { try { return result(await office.read(path)); } catch (e) { return failure(e); } });
   // Read-only independent gate; NEVER implies that a visual QA receipt exists.
   // Restrict the path with the existing OfficeService approval check before reading bytes.
   server.registerTool("office_admin_nd30_audit", {
     description: "Independently audit an approved DOCX for requested ND30 presentation: A4, margins, Normal font/size, issuer/motto rules, mandatory markers. Cooperative documents require separate source/template classification. Fail-closed: structural errors block; a pass remains visual_qa_pending until real PDF/PNG visual review. Never certify signing/issuing authority.",
-    inputSchema: { path: z.string().min(1) },
+    inputSchema: { path: z.string().min(1), ...adminRules },
     annotations: readOnly,
-  }, async ({ path }) => {
+  }, async ({ path, ...rules }) => {
     try {
       await office.read(path); // validates approved-root file path and DOCX support
-      return result({ path, ...(await auditAdminDocxFile(path)) });
+      return result({ path, ...(await auditAdminDocxFile(path, ruleOptions(rules))) });
     } catch(e) { return failure(e); }
   });
   // Canonical managed release: every formal-document publishing path must use these
   // tools. Generic DOCX editors may only produce drafts; no tool here signs or issues.
-  server.registerTool("office_admin_release_prepare", {
-    description:"Prepare an administrative DOCX for release (draft only). Independently run canonical ND30 structural audit, render EVERY PDF page, hash all page PNGs, measure issuer/motto Shape Line geometry and create an immutable-hash-bound review receipt. FAIL CLOSED on any missing check. It never declares a document signed or legally approved.",
-    inputSchema:{candidate_path:z.string().min(1),pdf_path:z.string().min(1),classification:z.enum(["government_admin","cooperative_admin_style"])},
-    annotations:reversibleMutation,
-  }, async({candidate_path,pdf_path,classification})=>{
-    try{
-      const docx=files.resolvePath(candidate_path);
-      const pdf=files.resolvePath(pdf_path);
+  stepTools(server)("office_admin_release_prepare",
+    "Check an administrative DOCX and open its release review (draft only, fail closed). Runs the ND30 audit, exports the PDF with Word unless pdf_path is given, measures the header rules on the PDF, compares the text and renders every page into a hash-bound receipt. Never signs or approves. doc_kind: admin (issued by an organisation, default) | petition (personal request) | contract | charter | state_form (form set by the State). layout: two_column_table | single_column. exempt_paragraphs: phrases whose paragraphs skip the justify and size checks. A block lists findings with page, mm, text and rule.",
+    {
+      path: z.string().min(1).optional(), candidate_path: z.string().min(1).optional().describe("Old name of path"), pdf_path: z.string().min(1).optional(),
+      classification: z.enum(["government_admin", "cooperative_admin_style"]).optional(), ...adminRules, explain: z.boolean().optional(),
+    },
+    reversibleMutation,
+    async ({ path, candidate_path, pdf_path, classification = "cooperative_admin_style", explain = true, ...rules }) => {
+      const asked = path ?? candidate_path;
+      if (!asked) throw new DocToolError("PATH_REQUIRED", "Cần path của tệp DOCX.");
+      const docx = files.resolvePath(asked);
       await office.read(docx);
-      return result(await adminReleaseGate.prepare(docx,pdf,classification));
-    }catch(e){return failure(e)}
-  });
+      const pdf = pdf_path ? files.resolvePath(pdf_path) : await docs.adminPdf(docx, join(adminReleaseGate.reviewDir, "pdf"));
+      try {
+        const { findings, ...review } = await adminReleaseGate.prepare(docx, pdf, classification, { ...ruleOptions(rules), python: config.documentTemplateTools?.python });
+        return explain ? { ...review, findings } : review;
+      } catch (error) {
+        if (!explain && error instanceof DocToolError) delete error.extra.findings;
+        throw error;
+      }
+    });
   server.registerTool("office_admin_release_view_page", {
     description:"Fetch exactly one verified page PNG for human/model visual inspection, recording that page as viewed in its signed, hash-bound review receipt. Approval is blocked until EVERY page has been viewed this way.",
     inputSchema:{review_id:z.string(),page:z.number().int().min(1).max(200)},annotations:reversibleMutation,

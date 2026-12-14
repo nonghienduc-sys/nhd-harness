@@ -1,9 +1,8 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import JSZip from "jszip";
 import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync, renameSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
-import { auditAdminDocxFile, type AdminDocxAudit } from "./admin-docx-quality-gate.js";
+import { auditAdminDocxFile, type AdminAuditOptions, type AdminDocxAudit } from "./admin-docx-quality-gate.js";
+import { DocToolError, runDocTool } from "./doc-python.js";
 
 export type AdminReview = {
   schemaVersion:1; id:string; candidatePath:string; pdfPath:string;
@@ -20,74 +19,11 @@ const sha=(b:Uint8Array)=>createHash("sha256").update(b).digest("hex");
 const hash=(p:string)=>sha(readFileSync(p));
 const hex=()=>randomBytes(12).toString("hex");
 const isSha=(s:string)=>/^[a-f0-9]{64}$/.test(s);
-function tokens(value:string) { return value.normalize("NFC").toLowerCase().match(/[\p{L}\p{N}]+/gu)??[]; }
-async function assertSameDocumentText(docx:string,pdfText:string) {
-  const zip=await JSZip.loadAsync(readFileSync(docx));
-  const docXml=await zip.file("word/document.xml")?.async("string");
-  if(!docXml)throw new Error("ADMIN_RELEASE_BLOCKED: missing DOCX XML");
-  const text=[...docXml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)]
-    .map(m=>m[1].replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&apos;/g,"'")).join(" ");
-  const a=tokens(text),b=tokens(pdfText);
-  if(a.length<50)throw new Error("ADMIN_RELEASE_BLOCKED: insufficient DOCX body for proof");
-  const counts=new Map<string,number>();
-  for(const w of b)counts.set(w,(counts.get(w)??0)+1);
-  let missed=0;
-  for(const w of a){
-    const n=counts.get(w)??0;
-    if(n<1) missed++; else counts.set(w,n-1);
-  }
-  if(missed>0)throw new Error("ADMIN_RELEASE_BLOCKED: PDF does not reproduce DOCX text; unmatched tokens="+missed);
-}
-
-const geometricalRenderer=String.raw`
-import sys,os,json,hashlib,unicodedata,fitz
-src,outdir=sys.argv[1:3]
-doc=fitz.open(src)
-if not 1<=len(doc)<=200:raise RuntimeError('invalid page count')
-os.makedirs(outdir,exist_ok=True)
-pages=[]
-for i,p in enumerate(doc):
-    img=p.get_pixmap(matrix=fitz.Matrix(1.35,1.35),alpha=False)
-    filename=os.path.abspath(os.path.join(outdir,'page-%03d.png'%(i+1)))
-    img.save(filename)
-    with open(filename,'rb') as f:h=hashlib.sha256(f.read()).hexdigest()
-    pages.append(dict(page=i+1,pngPath=filename,sha256=h))
-def norm(t):return unicodedata.normalize('NFC',t).strip()
-page=doc[0]
-texts=[]
-for block in page.get_text('dict')['blocks']:
-    for line in block.get('lines',[]):
-        txt=norm(''.join(sp.get('text','') for sp in line['spans']))
-        if txt:texts.append((txt,fitz.Rect(line['bbox'])))
-issuer=next(((t,r) for t,r in texts if any(k in t for k in ['HỢP TÁC XÃ','ỦY BAN NHÂN DÂN','HỘI ĐỒNG NHÂN DÂN']) and r.y0<125),None)
-motto=next(((t,r) for t,r in texts if 'Độc lập - Tự do - Hạnh phúc' in t and r.y0<130),None)
-errors=[]
-measured={}
-if not issuer:errors.append('issuer-text-missing')
-if not motto:errors.append('motto-text-missing')
-if issuer and motto:
-    eligible=[(t,r) for t,r in texts if r.x0<295 and 50<r.y0<125 and r.y0>=issuer[1].y0-2 and r.y0<issuer[1].y1+42 and t!='Số:']
-    issuerbottom=max((r.y1 for t,r in eligible if r.y0<105),default=issuer[1].y1)
-    lines=[]
-    for d in page.get_drawings():
-        r=d.get('rect')
-        if r and r.height<1.6 and 40<=r.width<250 and 65<r.y0<175:lines.append(r)
-    left=next((r for r in sorted(lines,key=lambda r:r.x0) if r.x0<295),None)
-    right=next((r for r in sorted(lines,key=lambda r:r.x0) if r.x0>=295),None)
-    measured=dict(issuerBottom=round(issuerbottom,2),mottoBottom=round(motto[1].y1,2))
-    if not left:errors.append('issuer-line-not-rendered')
-    else:
-        if not .325<=left.width/issuer[1].width<=.525:errors.append('issuer-line-width')
-        if not 2.5<=left.y0-issuerbottom<=12.5:errors.append('issuer-line-gap')
-        if abs((left.x0+left.x1-issuer[1].x0-issuer[1].x1)/2)>8:errors.append('issuer-line-centre')
-    if not right:errors.append('motto-line-not-rendered')
-    else:
-        if abs(right.width-motto[1].width)>8:errors.append('motto-line-width')
-        if not 2.5<=right.y0-motto[1].y1<=12.5:errors.append('motto-line-gap')
-        if abs((right.x0+right.x1-motto[1].x0-motto[1].x1)/2)>8:errors.append('motto-line-centre')
-text='\n'.join(p.get_text() for p in doc)
-print(json.dumps(dict(status='PASS' if not errors else 'FAIL',errors=errors,docPages=len(doc),measurements=measured,pages=pages,pdfText=text),ensure_ascii=True))
-`;
+export type AdminFinding={code:string;severity:"error"|"warning";message:string;rule:string;page?:number;
+  mm?:{x:number;y:number;w:number;h:number};text?:string;measured?:unknown;expected?:unknown;missing?:unknown};
+type MeasuredPdf={status:string;errors:string[];warnings:string[];findings:AdminFinding[];docPages:number;layout:string;
+  measurements:unknown;pages:AdminReview["pages"]};
+const blocked=(reason:string,extra:Record<string,unknown>={})=>new DocToolError("ADMIN_RELEASE_BLOCKED","ADMIN_RELEASE_BLOCKED: "+reason,extra);
 function exact(path:string,ext:string) {
   const abs=resolve(path);
   if(extname(abs).toLowerCase()!==ext||!existsSync(abs)||!statSync(abs).isFile())
@@ -190,25 +126,35 @@ export class AdminDocxReleaseGate {
     for(const p of r.pages)
       if(hash(exact(p.pngPath,".png"))!==p.sha256)throw new Error("ADMIN_RELEASE_BLOCKED: rendered page "+p.page+" changed");
   }
-  async prepare(candidatePath:string,pdfPath:string,classification:AdminReview["classification"]) {
-    const docx=exact(candidatePath,".docx"),pdf=exact(pdfPath,".pdf");
-    const structural=await auditAdminDocxFile(docx);
-    if(!structural.structuralPass)throw new Error("ADMIN_RELEASE_BLOCKED: "+structural.errors.join(", "));
+  /**
+   * Audit the DOCX, then measure the PDF even when the audit failed, so the caller gets every
+   * problem at once, each with its page, position and text. Any error blocks the release.
+   */
+  async prepare(candidatePath:string,pdfPath:string,classification:AdminReview["classification"],options:AdminAuditOptions&{python?:string}={}) {
+    const docx=exact(candidatePath,".docx"),pdf=exact(pdfPath,".pdf"),pdfSha=hash(pdf);
+    const {python,...audit}=options;
+    const structural=await auditAdminDocxFile(docx,audit);
     const reviewId=hex(),outdir=join(this.reviewDir,reviewId);
-    mkdirSync(outdir,{recursive:true});
-    const proc=spawnSync("python",["-c",geometricalRenderer,pdf,outdir],
-      {encoding:"utf8",timeout:120_000,maxBuffer:3_000_000,windowsHide:true});
-    if(proc.error||proc.status!==0)throw new Error("ADMIN_RELEASE_BLOCKED: render failure "+String(proc.error?.message||proc.stderr||proc.status).slice(0,600));
-    let report:{status:string;errors:string[];docPages:number;measurements:unknown;pages:AdminReview["pages"];pdfText:string};
-    try{report=JSON.parse(proc.stdout.trim());}catch{throw new Error("ADMIN_RELEASE_BLOCKED: invalid render result");}
-    if(report.status!=="PASS"||report.errors.length)throw new Error("ADMIN_RELEASE_BLOCKED: PDF geometry "+report.errors.join(", "));
-    await assertSameDocumentText(docx,report.pdfText);
+    let report:MeasuredPdf;
+    try{
+      report=await runDocTool("admin_release_measure",{pdf,docx,doc_kind:structural.docKind,layout:structural.layout,
+        accept_old_spelling:audit.acceptOldSpelling??true,structural:structural.issues,outdir},{timeoutMs:120_000,...(python?{python}:{})});
+    }catch(e:any){throw blocked("render failure "+String(e?.message??e).slice(0,600),{errors:structural.errors});}
+    const details={errors:report.errors,warnings:report.warnings,findings:report.findings};
+    if(!structural.structuralPass)throw blocked(structural.errors.join(", "),details);
+    if(report.status!=="PASS"||report.errors.length){
+      const text=report.findings.find(f=>f.severity==="error"&&(f.code==="docx-body-too-short"||f.code==="pdf-text-mismatch"));
+      const geometry=report.errors.filter(c=>c!=="docx-body-too-short"&&c!=="pdf-text-mismatch");
+      throw blocked([...(geometry.length||!text?["PDF geometry "+geometry.join(", ")]:[]),...(text?[text.message]:[])].join("; "),details);
+    }
+    if(report.pages.length!==report.docPages)throw blocked("render failure: incomplete pages",details);
     const r:AdminReview={schemaVersion:1,id:reviewId,candidatePath:docx,pdfPath:pdf,docxSha256:structural.sha256,
-      pdfSha256:hash(pdf),formatterSkill:"viet-admin-format-checker",classification,
+      pdfSha256:pdfSha,formatterSkill:"viet-admin-format-checker",classification,
       structural,geometry:{status:report.status,errors:report.errors,docPages:report.docPages,measurements:report.measurements},
       pages:report.pages,viewedPages:[],review:null,preparedAt:new Date().toISOString()};
     this.verifyFiles(r);this.save(r);
-    return {reviewId,status:"visual_review_required",docxSha256:r.docxSha256,pdfSha256:r.pdfSha256,renderedPages:r.pages,
+    return {reviewId,status:"visual_review_required",docxSha256:r.docxSha256,pdfSha256:r.pdfSha256,pdfPath:pdf,renderedPages:r.pages,
+      docKind:structural.docKind,layout:report.layout,warnings:report.warnings,findings:report.findings,measurements:report.measurements,
       legalApproval:false,readyToSign:false};
   }
   viewPage(id:string,pageNumber:number) {

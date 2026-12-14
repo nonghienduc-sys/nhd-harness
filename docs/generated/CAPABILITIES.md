@@ -2,7 +2,7 @@
 
 > GENERATED FILE. Do not maintain tool counts or capability policy by hand. Regenerate with `npm run docs:architecture` and verify with `npm run docs:architecture:check`.
 
-- Version: 0.27.0
+- Version: 0.28.0
 - Registered tools: 171
 - Registration source: `src/mcp-registries/*.ts`
 - Capability policy source: `src/capability-registry.ts`
@@ -125,7 +125,7 @@
 | `local_ai_verify` | Execution | Local AI | read | background | read-only | no | no | none | Apply the tiny/deterministic routing confidence and verification gate. It can accept advisory routing, request re-observation, require the existing NHD policy gate, or escalate to ChatGPT cloud; it never authorizes or replays actions. |
 | `office_admin_nd30_audit` | Office | Office | read | either | read-only | no | no | office | Independently audit an approved DOCX for requested ND30 presentation: A4, margins, Normal font/size, issuer/motto rules, mandatory markers. Cooperative documents require separate source/template classification. Fail-closed: structural errors block; a pass remains visual_qa_pending until real PDF/PNG visual review. Never certify signing/issuing authority. |
 | `office_admin_release_apply` | Office | Office | read | either | destructive | no | no | office | Apply a previously previewed, one-time, hash-bound formal DOCX publication into a NEW output (never overwrites existing files). Rechecks every SHA-256, emits a durable publication receipt, still does NOT certify legal authority or signatures. |
-| `office_admin_release_prepare` | Office | Office | read | either | read-only | no | no | office | Prepare an administrative DOCX for release (draft only). Independently run canonical ND30 structural audit, render EVERY PDF page, hash all page PNGs, measure issuer/motto Shape Line geometry and create an immutable-hash-bound review receipt. FAIL CLOSED on any missing check. It never declares a document signed or legally approved. |
+| `office_admin_release_prepare` | Office | Office | read | either | read-only | no | no | office | Check an administrative DOCX and open its release review (draft only, fail closed). Runs the ND30 audit, exports the PDF with Word unless pdf_path is given, measures the header rules on the PDF, compares the text and renders every page into a hash-bound receipt. Never signs or approves. doc_kind: admin (issued by an organisation, default) \| petition (personal request) \| contract \| charter \| state_form (form set by the State). layout: two_column_table \| single_column. exempt_paragraphs: phrases whose paragraphs skip the justify and size checks. A block lists findings with page, mm, text and rule. |
 | `office_admin_release_preview` | Office | Office | read | either | read-only | no | no | office | Preview one new-file-only formal administrative DOCX publication. Requires verified structural, PDF geometry and all-page visual QA bound to the same DOCX hash. Does not write a final output. |
 | `office_admin_release_review` | Office | Office | read | either | read-only | no | no | office | Record explicit per-page visual review of a prepared DOCX/PDF candidate. Every rendered page must be reviewed and the hashes must still match. A reviewer statement is not an automated visual inspection. |
 | `office_admin_release_status` | Office | Office | read | either | read-only | no | no | office | Check the finalization status of a document; stale hashes, missing review or missing pages block publication. |

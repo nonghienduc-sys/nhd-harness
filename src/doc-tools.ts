@@ -1,7 +1,7 @@
 // Các bước ghép của nhóm tool tài liệu: kiểm đường dẫn, chạy trên bản sao, đếm trang theo Word, trả tệp về chỗ có dấu.
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, statSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
 import { isOpenAccess } from "./access-mode.js";
 import { DocToolError, runDocTool } from "./doc-python.js";
@@ -70,7 +70,7 @@ export class DocTools {
     const asked = this.target(input.output ?? join(dirname(from), basename(from, extname(from)) + (exporting ? ".pdf" : "_da_sua.docx")), from, exporting ? ".pdf" : ".docx");
     const steps: WordStep[] = exporting ? [] : input.steps ?? [];
     if (!exporting && !steps.length) throw new DocToolError("STEPS_REQUIRED", "run_steps cần steps, ví dụ ['accept_revisions','update_fields'].");
-    const view = this.jobs.start(input.op, input.timeout_s, async ctl => {
+    const view = this.jobs.start(exporting ? "export_pdf" : "run_steps", input.timeout_s, async ctl => {
       const src = ctl.take(from), made = join(ctl.dir, exporting ? "out.pdf" : "out.docx");
       const list = [...steps.map((name: any) => ({ do: String(name) })), { do: exporting ? "export_pdf" : "save_docx", to: made }];
       let engine = "word", data: any = {}, built = made;
@@ -85,6 +85,23 @@ export class DocTools {
       return { ...named, output: named.out, page_count, engine };
     });
     return this.settle(view, input.wait_s ?? 40);
+  }
+
+  /** PDF of exactly these DOCX bytes, made by Word for the release gate; the same bytes are exported once. */
+  async adminPdf(path: string, dir: string): Promise<string> {
+    this.assertWrite();
+    const from = this.source(path, [".docx"]), sha = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+    const want = sha(from), out = join(dir, want + ".pdf");
+    if (existsSync(out)) return out;
+    const view = await this.settle(this.jobs.start("export_pdf", undefined, async ctl => {
+      const src = ctl.take(from), made = join(ctl.dir, "out.pdf");
+      if (sha(src) !== want) throw new DocToolError("FILE_CHANGED", "Tệp DOCX vừa bị sửa trong lúc xuất PDF. Gọi lại.");
+      await ctl.word([{ do: "export_pdf", to: made }], src);
+      return { output: ctl.give(made, out) };
+    }));
+    if (view.status === "done") return String((view as any).output);
+    if (view.status === "failed" || view.status === "killed") throw new DocToolError(String(view.error_code), String(view.error_message), { job_id: view.job_id });
+    throw new DocToolError("PDF_EXPORT_RUNNING", "Word còn đang xuất PDF. Chờ job xong rồi gọi lại đúng lệnh này.", { job_id: view.job_id, next: view.next });
   }
 
   async jobStatus(id: string, waitS?: number) { return this.settle(await this.jobs.status(id), waitS ?? 0); }

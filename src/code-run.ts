@@ -22,6 +22,8 @@ export type CodeRunOptions = {
   maxResultChars?: number;
   /** Việc nền có trần cao hơn và giữ các dòng log cuối thay vì các dòng đầu. */
   background?: { timeoutMs: Limit; maxCalls: Limit };
+  /** Lượt gọi trả lời sớm còn script chạy tiếp ở nền: không đặt timeout_ms thì được tới trần. */
+  detachable?: boolean;
   signal?: AbortSignal;
 };
 type Limit = { def: number; min: number; max: number };
@@ -75,14 +77,14 @@ export const CODE_RUN_LIMITS = {
   maxCalls: { def: 50, min: 1, max: 200 },
   // Script trong kho đọc trang dài: người gọi không đặt trần thì nới tới đây, dưới mốc 85 giây đường truyền cắt.
   savedScriptTimeoutMs: 82_000,
-  maxResultChars: { def: 8_000, min: 200, max: 50_000 },
+  maxResultChars: { def: 15_000, min: 200, max: 50_000 },
   maxCodeChars: 20_000,
   maxConcurrency: 4,
   maxValueChars: 2_000_000,
   maxLogLines: 50,
   maxLogChars: 500,
-  /** Đoạn đầu trả về khi toàn bộ đã nằm trong tệp. */
-  filePreviewChars: 1_500,
+  /** Client MCP cắt một lượt gọi ở 60 giây và không nới được: trả lời trước mốc đó. */
+  answerWithinMs: 50_000,
 } as const;
 
 const clamp = (v: number | undefined, l: Limit) =>
@@ -173,7 +175,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
   const code = String(options.code ?? "");
   const started = Date.now();
   const codeSha256 = createHash("sha256").update(code, "utf8").digest("hex");
-  let timeoutMs = clamp(options.timeoutMs, options.background?.timeoutMs ?? CODE_RUN_LIMITS.timeoutMs);
+  let timeoutMs = clamp(options.timeoutMs ?? (options.detachable ? CODE_RUN_LIMITS.timeoutMs.max : undefined), options.background?.timeoutMs ?? CODE_RUN_LIMITS.timeoutMs);
   let maxCalls = clamp(options.maxCalls, options.background?.maxCalls ?? CODE_RUN_LIMITS.maxCalls);
   const maxResultChars = clamp(options.maxResultChars, CODE_RUN_LIMITS.maxResultChars);
   const logs: string[] = [];
@@ -266,7 +268,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
     const widenForSavedScript = () => {
       if (options.background) return;
       if (options.maxCalls === undefined) maxCalls = CODE_RUN_LIMITS.maxCalls.max;
-      if (options.timeoutMs !== undefined || timeoutMs === CODE_RUN_LIMITS.savedScriptTimeoutMs) return;
+      if (options.detachable || options.timeoutMs !== undefined || timeoutMs === CODE_RUN_LIMITS.savedScriptTimeoutMs) return;
       timeoutMs = CODE_RUN_LIMITS.savedScriptTimeoutMs;
       clearTimeout(wall);
       wall = setTimeout(expire, timeoutMs - (Date.now() - started));
@@ -303,7 +305,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
         call.status = "unfinished";
         callStarts.set(index, Date.now());
         emit({ type: "call_start", index });
-        const out = toolOutputValue(await deps.callTool(name, withTimeLeft(name, args, timeoutMs - (Date.now() - started))));
+        const out = toolOutputValue(await deps.callTool(name, withTimeLeft(name, args, timeoutMs - (Date.now() - started), options.detachable ? answerWithinMs() - (Date.now() - started) : undefined)));
         if (own && name === "coc_coc_tab" && args.action === "open" && out.ok) {
           const tabId = (out.value as any)?.tab_id;
           if (typeof tabId === "number") ownTabs.set(tabId, typeof args.browser === "string" ? args.browser : undefined);
@@ -388,7 +390,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
         if (!deps.saveResult) return void short({}, maxResultChars);
         // Trần thời gian vẫn chạy trong lúc ghi tệp; finish chỉ nhận lần gọi đầu.
         deps.saveResult(m.value, codeSha256).catch(() => null).then(file => file
-          ? short({ resultFile: file, resultChars: json.length, resultShape: valueShape(m.value) }, Math.min(maxResultChars, CODE_RUN_LIMITS.filePreviewChars))
+          ? short({ resultFile: file, resultChars: json.length, resultShape: valueShape(m.value) }, maxResultChars)
           : short({}, maxResultChars));
       }
     });
@@ -404,8 +406,16 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
   });
 }
 
+/** NHD_CODE_RUN_ANSWER_MS is for tests. */
+export const answerWithinMs = () => Number(process.env.NHD_CODE_RUN_ANSWER_MS) || CODE_RUN_LIMITS.answerWithinMs;
+
 /** OCR stops with the pages it has before the script's own time limit would drop them all. */
-export function withTimeLeft(name: string, args: Record<string, unknown>, leftMs: number): Record<string, unknown> {
+export function withTimeLeft(name: string, args: Record<string, unknown>, leftMs: number, answerLeftMs?: number): Record<string, unknown> {
+  if (name === "code_job_wait" && answerLeftMs !== undefined) {
+    // Chờ lâu hơn phần còn lại của lượt gọi thì lượt chờ lại tự thành một việc nền nữa.
+    const left = Math.max(0, Math.floor((answerLeftMs - 2_000) / 1000));
+    return { ...args, max_s: Math.min(typeof args.max_s === "number" ? args.max_s : 45, left) };
+  }
   if (name !== "pdf_document" || args.action !== "ocr") return args;
   const left = Math.min(1_800, Math.max(1, Math.floor((leftMs - 5_000) / 1000)));
   const asked = args.max_seconds;

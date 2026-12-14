@@ -1,69 +1,86 @@
 ﻿# -*- coding: utf-8 -*-
-"""NHD: DOCX-derived PDF visual geometry QA for government-style issuer/motto lines.
-Use --mode plan before Word COM correction, then --mode verify on the final rendered PDF.
-Neither mode claims legal approval, nor substitutes for a complete page visual review.
+"""NHD: geometry QA of an administrative PDF exported from DOCX.
+Use --mode plan before correcting the lines in Word, then --mode verify on the final PDF.
+The measuring code is office/admin_geometry.py, the same one the managed release gate runs,
+so this script and the gate cannot disagree. It claims no legal approval and does not
+replace looking at every page.
 """
-import argparse, fitz, json, math, pathlib, hashlib, unicodedata, sys
+import argparse, hashlib, json, pathlib, subprocess, sys
 
-def normalize(s): return unicodedata.normalize("NFC",s).strip()
-def measure(pdf):
-    doc=fitz.open(pdf)
-    if not doc.page_count: raise ValueError("empty PDF")
-    p=doc[0]
-    textlines=[]
-    for b in p.get_text("dict")["blocks"]:
-        for ln in b.get("lines", []):
-            txt=normalize("".join(sp.get("text","") for sp in ln["spans"]))
-            if txt: textlines.append({"text":txt,"rect":fitz.Rect(ln["bbox"])})
-    issuer=next((x for x in textlines if ("HỢP TÁC XÃ" in x["text"] or "ỦY BAN NHÂN DÂN" in x["text"] or "HỘI ĐỒNG NHÂN DÂN" in x["text"]) and x["rect"].y0<115),None)
-    motto=next((x for x in textlines if "Độc lập - Tự do - Hạnh phúc" in x["text"] and x["rect"].y0<115),None)
-    if not issuer or not motto:raise ValueError("issuer or motto not found in top page header")
-    issuerlines=[x for x in textlines if x["rect"].x0<295 and 50<x["rect"].y0<115 and x["rect"].y0>=issuer["rect"].y0-2 and x["rect"].y0<issuer["rect"].y1+30 and x["text"] not in ("Số:",)]
-    issuerbottom=max((x["rect"].y1 for x in issuerlines if x["rect"].y0<96),default=issuer["rect"].y1)
-    lines=[]
-    for item in p.get_drawings():
-        r=item.get("rect")
-        if r and r.height<1.6 and 40<=r.width<240 and 85<r.y0<150:
-            lines.append(r)
-    lines.sort(key=lambda z:z.x0)
-    actualIssuer=next((z for z in lines if z.x0<295),None)
-    actualMotto=next((z for z in lines if z.x0>=295),None)
-    ratio=0.45
-    target={
-        "issuer": {"x":round(issuer["rect"].x0 + issuer["rect"].width*(1-ratio)/2,2),
-                   "y":round(issuerbottom+6.0,2),
-                   "width":round(issuer["rect"].width*ratio,2)},
-        "motto": {"x":round(motto["rect"].x0,2),"y":round(motto["rect"].y1+7.5,2),
-                  "width":round(motto["rect"].width,2)}
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "office"))
+import admin_geometry
+
+# Names this script has always printed.
+NAMES = {
+    "line-not-rendered": "native-line-missing",
+    "line-gap": "line-vertical-gap-out-of-range",
+    "line-centre": "line-horizontal-centre-out-of-range",
+}
+LENGTHS = {"issuer-line-width": "issuer-line-length-not-1-3-to-1-2", "motto-line-width": "motto-line-length-not-text-width"}
+
+
+def old_name(code):
+    who, _, rest = code.partition("-")
+    return LENGTHS.get(code) or (who + "-" + NAMES[rest] if who in ("issuer", "motto") and rest in NAMES else code)
+
+
+AUDIT = """const [url, path, docKind, layout, spelling] = process.argv.slice(1);
+const { auditAdminDocxFile } = await import(url);
+const { issues } = await auditAdminDocxFile(path, { docKind, layout, acceptOldSpelling: spelling === "1" });
+process.stdout.write(JSON.stringify(issues));"""
+
+
+def audit_docx(docx, doc_kind, layout, accept_old_spelling):
+    """The DOCX half of the release gate, run from the same compiled code."""
+    gate = (ROOT / "dist" / "admin-docx-quality-gate.js").as_uri()
+    done = subprocess.run(["node", "--input-type=module", "-e", AUDIT, "--", gate, str(pathlib.Path(docx).resolve()), doc_kind, layout, "1" if accept_old_spelling else "0"],
+                          capture_output=True, text=True, encoding="utf-8")
+    if done.returncode:
+        raise RuntimeError("DOCX audit failed: " + done.stderr[-800:])
+    return json.loads(done.stdout)
+
+
+def measure(pdf, docx=None, doc_kind="admin", layout="two_column_table", accept_old_spelling=True):
+    got = admin_geometry.measure(pdf, docx, doc_kind, layout, accept_old_spelling,
+                                 audit_docx(docx, doc_kind, layout, accept_old_spelling) if docx else ())
+    m = got["measurements"]
+    issuer, motto = m["issuerBox"], m["mottoBox"]
+    line = lambda r: r and {"x": r[0], "y": r[1], "width": round(r[2] - r[0], 2)}
+    targets = {}
+    if issuer:
+        width = max(b[2] - b[0] for b in m["issuerLineBoxes"])
+        targets["issuer"] = {"x": round((issuer[0] + issuer[2] - width * 0.45) / 2, 2), "y": round(issuer[3] + 6, 2), "width": round(width * 0.45, 2)}
+    if motto:
+        targets["motto"] = {"x": motto[0], "y": round(motto[3] + 7.5, 2), "width": round(motto[2] - motto[0], 2)}
+    return {
+        "scope": "docx+pdf" if docx else "pdf-only", "docPages": got["docPages"], "docKind": doc_kind, "layout": got["layout"],
+        "issuerText": m["issuerText"], "issuerTextBox": issuer, "issuerBottom": issuer and issuer[3],
+        "mottoText": m["mottoText"], "mottoBox": motto, "targets": targets,
+        "actual": {"issuer": line(m["issuerRule"]), "motto": line(m["mottoRule"])},
+        "leftMarginMm": m["leftMarginMm"], "bodySizePt": m["bodySizePt"],
+        "errors": [old_name(c) for c in got["errors"]], "warnings": [old_name(c) for c in got["warnings"]], "findings": got["findings"],
     }
-    details={"docPages":len(doc),"issuerText":issuer["text"],"issuerTextBox":[round(z,2) for z in issuer["rect"]],
-             "issuerBottom":round(issuerbottom,2),
-             "mottoText":motto["text"],"mottoBox":[round(z,2) for z in motto["rect"]],
-             "targets":target,"actual":{},"errors":[]}
-    for name,r in (("issuer",actualIssuer),("motto",actualMotto)):
-        details["actual"][name]=None if r is None else {"x":round(r.x0,2),"y":round(r.y0,2),"width":round(r.width,2)}
-        if r is None:details["errors"].append(name+"-native-line-missing");continue
-        t=target[name]
-        gap=r.y0-(issuerbottom if name=="issuer" else motto["rect"].y1)
-        centerDiff=abs((r.x0+r.x1)/2 - (t["x"]+t["width"]/2))
-        if not 2.5<=gap<=12.5: details["errors"].append(name+"-line-vertical-gap-out-of-range")
-        if centerDiff>7.5: details["errors"].append(name+"-line-horizontal-centre-out-of-range")
-        if name=="issuer":
-            actualRatio=r.width/issuer["rect"].width
-            if not (0.325<=actualRatio<=0.525):details["errors"].append("issuer-line-length-not-1-3-to-1-2")
-        elif abs(r.width-motto["rect"].width)>8: details["errors"].append("motto-line-length-not-text-width")
-    return details
+
 
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument("--pdf",required=True);ap.add_argument("--mode",choices=("plan","verify"),default="verify");ap.add_argument("--json")
-    args=ap.parse_args()
-    receipt=measure(args.pdf)
-    receipt["pdfSha256"]=hashlib.sha256(pathlib.Path(args.pdf).read_bytes()).hexdigest()
-    receipt["status"]="PASS" if not receipt["errors"] else "FAIL"
-    result=json.dumps(receipt,ensure_ascii=True,indent=2)
-    if args.json:pathlib.Path(args.json).write_text(result+"\n",encoding="utf-8")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--pdf", required=True)
+    ap.add_argument("--docx", help="also run the DOCX audit and text comparison, for exactly the verdict of the release gate")
+    ap.add_argument("--mode", choices=("plan", "verify"), default="verify")
+    ap.add_argument("--doc-kind", choices=admin_geometry.DOC_KINDS, default="admin")
+    ap.add_argument("--layout", choices=admin_geometry.LAYOUTS, default="two_column_table")
+    ap.add_argument("--json")
+    args = ap.parse_args()
+    receipt = measure(args.pdf, args.docx, args.doc_kind, args.layout)
+    receipt["pdfSha256"] = hashlib.sha256(pathlib.Path(args.pdf).read_bytes()).hexdigest()
+    receipt["status"] = "PASS" if not receipt["errors"] else "FAIL"
+    result = json.dumps(receipt, ensure_ascii=True, indent=2)
+    if args.json:
+        pathlib.Path(args.json).write_text(result + "\n", encoding="utf-8")
     print(result)
-    return 2 if args.mode=="verify" and receipt["errors"] else 0
+    return 2 if args.mode == "verify" and receipt["errors"] else 0
 
-if __name__=="__main__":sys.exit(main())
 
+if __name__ == "__main__":
+    sys.exit(main())
