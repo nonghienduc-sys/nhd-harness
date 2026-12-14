@@ -186,7 +186,7 @@
     CommandExecution: "Chạy lệnh", FileChange: "Sửa tệp", ImageView: "Xem ảnh", Extension: "Tìm trên web",
     Bash: "Chạy lệnh", PowerShell: "Chạy lệnh", Read: "Đọc tệp", Edit: "Sửa tệp", Write: "Ghi tệp",
     Grep: "Tìm trong tệp", Glob: "Tìm trong tệp", ToolSearch: "Tìm công cụ", code_run: "Chạy code mode",
-    code_job: "Chạy script nền", python_run: "Chạy Python", fs_grep: "Tìm trong tệp", video_queue: "Hàng đợi video",
+    code_job: "Chạy script nền", python_run: "Chạy Python", fs_grep: "Tìm trong tệp", web_search: "Tìm trên web", web_read: "Đọc trang web", video_queue: "Hàng đợi video",
     post_message: "Gửi trả lời", update_progress_checklist: "Cập nhật tiến độ",
     no_reply_needed: "Kết thúc lượt, không cần trả lời", ai_submit_task: "Giao việc cho Codex",
     ai_task_continue: "Giao việc cho Codex", ai_task_status: "Xem việc Codex", ai_task_result: "Xem việc Codex"

@@ -213,3 +213,11 @@ test("scripts.save needs a trial result, stamps it and archives the old version"
   await assert.rejects(saveScript(scripts, "../ra", src, { thu_dat: "1" }));
   await assert.rejects(saveScript(scripts, "khong_mo_ta", "return 1", { thu_dat: "1" }), /\/\//);
 });
+
+test("web_read and web_search are callable inside code_run and keep their guards", async t => {
+  const { run } = await fixture(t);
+  const r = await run("const e = async f => { try { await f(); return 'ok'; } catch (x) { return String(x.message); } }; return [await e(() => tools.web_read({ url: 'http://127.0.0.1:39100/' })), await help('web_search', 'web_read')]");
+  assert.equal(r.ok, true, r.error);
+  assert.match(r.value[0], /Địa chỉ nội bộ/);
+  assert.match(JSON.stringify(r.value[1]), /web_search\(query: .*web_read\(url: /);
+});

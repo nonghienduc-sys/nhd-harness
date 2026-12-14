@@ -10,7 +10,7 @@ export const MAX_WAIT_MS = 60_000;
 /** Tools that only read. retry() refuses anything else, because repeating a write can send twice. */
 export const RETRYABLE_TOOLS = [
   "coc_coc_browsers", "coc_coc_status", "coc_coc_inspect", "browser_status", "browser_inspect",
-  "fs_list", "fs_stat", "fs_read", "fs_search", "fs_grep", "office_read",
+  "fs_list", "fs_stat", "fs_read", "fs_search", "fs_grep", "office_read", "web_search", "web_read",
 ] as const;
 
 /**
@@ -135,6 +135,8 @@ const NOTES: Record<string, string> = {
   coc_coc_fill: "Facebook/Draft.js editors: mode:paste, clear_first:true, then read the text back.",
   coc_coc_edit_text: "Facebook/Draft.js editors: mode:paste, clear_first:true, then read the text back.",
   coc_coc_upload_file: "Business Suite: method:debugger without selector.",
+  web_search: "Returns {source,results:[{title,url,snippet}],note?}. Takes 1-10 s. Use it instead of opening Google in a tab, then web_read the pages you need. Snippets can be old or wrong: read the page before quoting a number.",
+  web_read: "Returns {title,url,text,chars,truncated,note?}. Public pages only: for sign-in or JavaScript pages use withTab. Read several at once with Promise.allSettled, and return only the lines you need.",
   fs_list: "Returns {entries:[{name,path,type,size,modifiedAt}]}.",
   fs_read: "Returns {text,redacted}. Default is lines 1-400 only: pass end_line for more. Never write back text with [REDACTED].",
   fs_search: "Returns {hits:[{path,excerpt}]} from an index that can be stale.",

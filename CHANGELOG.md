@@ -1,3 +1,9 @@
+## 0.26.0
+
+- `web_search({query})` returns titles, links and short snippets. It uses Tavily when a key is in `tavily-key.txt` in the data folder, and otherwise reads Google in the Chrome agent window and closes the tab. It stops when Google asks for a robot check.
+
+- `web_read({url})` returns the main text of a public page over HTTP, without opening a browser. Private and local addresses are refused, also after a redirect. A page that needs sign-in or JavaScript says so.
+
 ## 0.25.7
 
 - Reading a scanned PDF no longer ends in a timeout with nothing to show. `pdf_document` ocr reads page by page and answers before its time is up (`max_seconds`, default 45; code_run passes the time its script has left). The answer has `complete`, `unfinishedPages` and `failedPages`. Call again with `pages: unfinishedPages` to go on: the page that was running is collected, not read twice.
