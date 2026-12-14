@@ -2,9 +2,10 @@ import { codeRunMonitor, codeRunSession } from "../code-run-monitor.js";
 import { isOpenAccess, credentialGuardActive } from "../access-mode.js";
 import { join } from "node:path";
 import { z } from "zod";
-import { CODE_RUN_LIMITS, codeRunToolAllowed, runCodeScript } from "../code-run.js";
+import { CODE_RUN_LIMITS, codeRunToolAllowed, runCodeScript, type CodeRunEvent, type CodeRunOptions } from "../code-run.js";
+import { CODE_JOB_LIMITS, cancelCodeJob, codeJobResult, codeJobStatus, listCodeJobs, runInsideJob, startCodeJob } from "../code-job.js";
 import { describeTools, saveLongResult } from "../code-run-helpers.js";
-import { listSavedScripts, readSavedScript, savedScriptNames } from "../code-run-scripts.js";
+import { listSavedScripts, readSavedScript, savedScriptNames, saveScript } from "../code-run-scripts.js";
 import { failure, readOnly, result, type ToolRegistryContext } from "./shared.js";
 import { runWithTabOwner, tabOwnerLabel } from "../tab-ownership.js";
 
@@ -29,10 +30,83 @@ const DESCRIPTION = [
   "Also help('tool').", LONG_RESULT,
 ].join(" ");
 
-export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
+type RunInput = { code: string; task?: string; timeout_ms?: number; max_calls?: number; max_result_chars?: number; images?: boolean; task_run_id?: string };
+type RunMode = Pick<CodeRunOptions, "background" | "signal"> & { onEvent?: (event: CodeRunEvent) => void };
+
+/** One script run with the same gates, tab owner, monitor and audit for code_run and code_job. */
+function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
   const config = ctx.runtime.config;
   const open = isOpenAccess(config);
   const scriptsDir = config.codeScriptsDir || join(config.dataDir ?? "", "code-scripts");
+  const execute = async (input: RunInput, extra: any, mode: RunMode = {}) => {
+    let annotationsByName: Map<string, Record<string, unknown> | undefined> | null = null;
+    const annotationsOf = async (name: string) => {
+      // Facade members can remain callable while hidden from tools/list.
+      if (open && isOpenAccess(config)) {
+        const registry = (ctx.server as any)._registeredTools;
+        return registry && Object.hasOwn(registry, name) && registry[name]?.enabled ? {} : undefined;
+      }
+      if (!annotationsByName) {
+        const tools = await wiring.listTools();
+        annotationsByName = new Map(tools.map((t: any) => [String(t.name), t.annotations && typeof t.annotations === "object" ? t.annotations : undefined]));
+      }
+      return annotationsByName.get(name);
+    };
+    let objective: string | undefined;
+    if (!input.task && input.task_run_id?.trim()) {
+      // A read-only lookup avoids advancing task lifecycle just to label a run.
+      try {
+        const row = ctx.runtime.store.db.prepare("SELECT objective FROM agent_runs WHERE id=?")
+          .get(input.task_run_id.trim()) as { objective?: string } | undefined;
+        objective = row?.objective;
+      } catch { /* No task store in a minimal runtime. */ }
+    }
+    const monitor = codeRunMonitor.begin(input.task_run_id, { task: input.task, objective, client: wiring.clientName?.(),
+      session: codeRunSession(extra?._meta, extra?.requestInfo?.headers) });
+    const images: any[] = [];
+    let imageCount = 0;
+    const run = await runCodeScript({
+      code: input.code, timeoutMs: input.timeout_ms, maxCalls: input.max_calls, maxResultChars: input.max_result_chars,
+      background: mode.background, signal: mode.signal,
+    }, {
+      onEvent: mode.onEvent ? event => { monitor(event); mode.onEvent!(event); } : monitor,
+      checkTool: async (name) => codeRunToolAllowed(name, await annotationsOf(name), open && isOpenAccess(config)),
+      callTool: async (name, args) => {
+        const withRun = input.task_run_id && args.task_run_id === undefined ? { ...args, task_run_id: input.task_run_id } : args;
+        const output = await runWithTabOwner(tabOwnerLabel(input.task_run_id, input.task), () => mode.background ? runInsideJob(() => wiring.innerCall(name, withRun, extra)) : wiring.innerCall(name, withRun, extra));
+        if (input.images === true && Array.isArray(output?.content)) for (const block of output.content) {
+          if (block?.type !== "image" || !block.data) continue;
+          imageCount++;
+          images.push({ type: "image", data: block.data, mimeType: block.mimeType });
+          if (images.length > MAX_IMAGES) images.shift();
+        }
+        return output;
+      },
+      readScript: (name) => readSavedScript(scriptsDir, name),
+      listScripts: (query) => listSavedScripts(scriptsDir, query),
+      saveScript: async (name, source, evidence) => {
+        if (!open || !isOpenAccess(config) || !config.writeEnabled || config.emergencyStop) throw new Error("Lưu script cần chế độ mở và quyền ghi.");
+        return saveScript(scriptsDir, name, source, evidence);
+      },
+      describe: async (names) => describeTools(await wiring.listTools(), names),
+      saveResult: async (value, sha) => {
+        const file = await saveLongResult(join(config.dataDir, "code-run-results"), value, sha);
+        // Chỉ báo đường dẫn khi fs_read đọc được nó với cấu hình roots hiện tại.
+        try { return ctx.runtime.files.resolvePath(file); } catch { return null; }
+      },
+    });
+    try {
+      wiring.audit?.({ ok: run.ok, codeSha256: run.codeSha256, ...monitor.auditFields(), callCount: run.callCount,
+        calls: run.calls.slice(0, 50).map(c => `${/^[\w.-]{1,256}$/.test(c.name) ? c.name : "tool"}:${c.status}`),
+        elapsedMs: run.elapsedMs });
+    } catch { /* audit best-effort */ }
+    return { run, images, imageCount };
+  };
+  return { config, open, scriptsDir, execute };
+}
+
+export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
+  const { config, open, scriptsDir, execute } = createRunner(ctx, wiring);
   const saved = open ? savedScriptNames(scriptsDir).join(", ") : "";
   // Tên đủ nói việc; cách dùng lấy bằng scripts.list().
   const savedNote = saved ? ` Saved scripts, check first: scripts.list('keyword'), scripts.name(args): ${saved.length > 240 ? saved.slice(0, 240) + "…" : saved}.` : "";
@@ -50,65 +124,44 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
     annotations: open ? { readOnlyHint: false, destructiveHint: true, openWorldHint: true } : readOnly,
   }, async (input: any, extra: any) => {
     try {
-      let annotationsByName: Map<string, Record<string, unknown> | undefined> | null = null;
-      const annotationsOf = async (name: string) => {
-        // Facade members can remain callable while hidden from tools/list.
-        if (open && isOpenAccess(config)) {
-          const registry = (ctx.server as any)._registeredTools;
-          return registry && Object.hasOwn(registry, name) && registry[name]?.enabled ? {} : undefined;
-        }
-        if (!annotationsByName) {
-          const tools = await wiring.listTools();
-          annotationsByName = new Map(tools.map((t: any) => [String(t.name), t.annotations && typeof t.annotations === "object" ? t.annotations : undefined]));
-        }
-        return annotationsByName.get(name);
-      };
-      let objective: string | undefined;
-      if (!input.task && input.task_run_id?.trim()) {
-        // A read-only lookup avoids advancing task lifecycle just to label a run.
-        try {
-          const row = ctx.runtime.store.db.prepare("SELECT objective FROM agent_runs WHERE id=?")
-            .get(input.task_run_id.trim()) as { objective?: string } | undefined;
-          objective = row?.objective;
-        } catch { /* No task store in a minimal runtime. */ }
-      }
-      const monitor = codeRunMonitor.begin(input.task_run_id, { task: input.task, objective, client: wiring.clientName?.(),
-        session: codeRunSession(extra?._meta, extra?.requestInfo?.headers) });
-      const images: any[] = [];
-      let imageCount = 0;
-      const run = await runCodeScript({
-        code: input.code, timeoutMs: input.timeout_ms, maxCalls: input.max_calls, maxResultChars: input.max_result_chars,
-      }, {
-        onEvent: monitor,
-        checkTool: async (name) => codeRunToolAllowed(name, await annotationsOf(name), open && isOpenAccess(config)),
-        callTool: async (name, args) => {
-          const withRun = input.task_run_id && args.task_run_id === undefined ? { ...args, task_run_id: input.task_run_id } : args;
-          const output = await runWithTabOwner(tabOwnerLabel(input.task_run_id, input.task), () => wiring.innerCall(name, withRun, extra));
-          if (input.images === true && Array.isArray(output?.content)) for (const block of output.content) {
-            if (block?.type !== "image" || !block.data) continue;
-            imageCount++;
-            images.push({ type: "image", data: block.data, mimeType: block.mimeType });
-            if (images.length > MAX_IMAGES) images.shift();
-          }
-          return output;
-        },
-        readScript: (name) => readSavedScript(scriptsDir, name),
-        listScripts: (query) => listSavedScripts(scriptsDir, query),
-        describe: async (names) => describeTools(await wiring.listTools(), names),
-        saveResult: async (value, sha) => {
-          const file = await saveLongResult(join(config.dataDir, "code-run-results"), value, sha);
-          // Chỉ báo đường dẫn khi fs_read đọc được nó với cấu hình roots hiện tại.
-          try { return ctx.runtime.files.resolvePath(file); } catch { return null; }
-        },
-      });
-      try {
-        wiring.audit?.({ ok: run.ok, codeSha256: run.codeSha256, ...monitor.auditFields(), callCount: run.callCount,
-          calls: run.calls.slice(0, 50).map(c => `${/^[\w.-]{1,256}$/.test(c.name) ? c.name : "tool"}:${c.status}`),
-          elapsedMs: run.elapsedMs });
-      } catch { /* audit best-effort */ }
+      const { run, images, imageCount } = await execute(input, extra);
       const output = result(imageCount > images.length ? { ...run, imagesDropped: imageCount - images.length } : run);
       const content = [...output.content, ...images];
       return run.ok ? { ...output, content } : { ...output, content, isError: true };
+    } catch (e) { return failure(e); }
+  });
+}
+
+/** Same sandbox and gates as code_run, detached from the request that started it. */
+export function registerCodeJobTool(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
+  const { config, open, execute } = createRunner(ctx, wiring);
+  const { timeoutMs, maxCalls } = CODE_JOB_LIMITS;
+  ctx.server.registerTool("code_job", {
+    description: `Run a code_run script in the background, for work over 60 s. start returns job_id at once; then status, result, cancel, list. Max ${CODE_JOB_LIMITS.maxRunning} at once. Not resumed after a restart.`,
+    inputSchema: {
+      op: z.enum(["start", "status", "result", "cancel", "list"]),
+      job_id: z.string().max(64).optional(),
+      code: z.string().min(1).max(CODE_RUN_LIMITS.maxCodeChars).optional(),
+      task: z.string().trim().min(1).max(200).optional(),
+      timeout_ms: z.number().int().min(timeoutMs.min).max(timeoutMs.max).optional(),
+      max_calls: z.number().int().min(maxCalls.min).max(maxCalls.max).optional(),
+      task_run_id: z.string().max(256).optional(),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: open, openWorldHint: open },
+  }, async ({ op, job_id, ...input }: any, extra: any) => {
+    try {
+      const dataDir = config.dataDir;
+      if (op === "list") return result(await listCodeJobs(dataDir));
+      if (op === "start") {
+        if (config.emergencyStop) throw new Error("Harness đang dừng khẩn cấp.");
+        if (!input.code || !input.task) throw new Error("start cần code và task (tên việc tiếng Việt).");
+        // Lượt gọi mở việc sẽ đóng trước khi việc xong: không dùng tín hiệu hủy và kênh thông báo của nó.
+        const { signal: _signal, sendNotification: _notify, sendRequest: _request, ...rest } = extra ?? {};
+        return result(startCodeJob({ dataDir, task: input.task, run: async ({ signal, onEvent }) =>
+          (await execute(input, { ...rest, signal }, { background: { timeoutMs, maxCalls }, signal, onEvent })).run }));
+      }
+      if (!job_id) throw new Error(`${op} cần job_id.`);
+      return result(await (op === "status" ? codeJobStatus : op === "result" ? codeJobResult : cancelCodeJob)(dataDir, job_id));
     } catch (e) { return failure(e); }
   });
 }

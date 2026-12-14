@@ -1,3 +1,21 @@
+## 0.25.5
+
+- code_run scripts can work in the background with `code_job`, run Python directly with `python_run`, search large files with `fs_grep`, and manage the film export queue with `video_queue`.
+
+- `code_job` start returns a `job_id` at once; status, result, cancel and list follow it. It uses the same sandbox, gates, tab owner and dashboard panel as code_run. Two jobs at once, 2 hours each. In a script, `job(fn, {task, args})` starts one. State and the full result are kept in `code-jobs` in the data folder. After a restart an unfinished job reads `bi_ngat`; it is not resumed. A job cannot start another job.
+
+- `python_run` takes code and JSON `args`, and returns `{code, stdout, stderr, json?}`. It needs open access and the terminal switch, stays inside the allowed roots for its working folder, and refuses payment commands.
+
+- `fs_grep` returns only the matching passages of a file up to 64 MB, with line numbers and secrets redacted.
+
+- `video_queue` has xem, them, bo, chay and han_dang. `han_dang` compares the estimated finish with the post time. It never waits for a film.
+
+- `scripts.save(name, source, {thu_dat})` stores a code_run script only with the result of a trial run, writes the trial date into its notes, and moves the previous version to `_archive`.
+
+- `brain_start` no longer fails when `max_chars` is too small. It trims the extras, keeps the base law and the process whole, and says it went over. It returns `quy_trinh: null` with candidates when the match is weak, or when the user asks for a review and the process only drafts.
+
+- `pdf_document` ocr also reads a PNG, JPG, BMP or WEBP scan. `help()` explains PDF text, OCR and how `office_read` lays out Excel rows.
+
 ## 0.25.4
 
 - Several threads can drive the same Chrome at once. A tab the harness opens belongs to the task that opened it: `task_run_id`, or the code_run `task` name. Another task can still read it, but clicking, typing, navigating or closing it fails with `tab_cua_viec_khac`, which names the owner. Nothing is sent. Ownership lapses after 60 minutes without use or when the task run ends. `coc_coc_tab list` shows `chu` and `cua_minh` for owned tabs.

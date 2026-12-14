@@ -47,6 +47,27 @@ test("bounded output preserves the entire law", t => {
   assert.equal(out.luat_nen, "Luật nền luôn phải giữ nguyên.");
   assert.equal(out.quy_trinh.id, "bao_cao");
 });
+test("a limit too small for the law is raised with a note, never an error", t => {
+  const f = fixture(); t.after(() => rmSync(f.base, { recursive: true, force: true }));
+  const law = "Luật nền dài. ".repeat(90);
+  f.save(f.pub, "luat_nen.md", law);
+  const out = brainStart({ yeu_cau: "soạn báo cáo rà soát", max_chars: 300 }, f.opts);
+  assert.equal(out.luat_nen.trim(), law.trim());
+  assert.equal(out.quy_trinh.buoc.length, 1);
+  assert.match(out.ghi_chu_do_dai, /300/);
+  assert.equal(brainStart({ yeu_cau: "soạn báo cáo rà soát" }, f.opts).ghi_chu_do_dai, undefined);
+});
+test("a review request never selects a drafting process; weak matches give null and candidates", t => {
+  const f = fixture(); t.after(() => rmSync(f.base, { recursive: true, force: true }));
+  f.save(f.pub, "quy_trinh/ho_so.md", ["---", "id: ho_so", "ten: Lập hồ sơ đề xuất dự án", "tu_khoa: [hồ sơ dự án, thuyết minh, dự toán]",
+    "khi_nao: Cần lập hồ sơ trình phê duyệt", "buoc:", "  - so: 1", "    viec: Đọc bài mẫu đăng nội bộ", "    cong: [kiem]", "---", ""].join("\n"));
+  for (const yeu_cau of ["Rà soát lại hồ sơ dự án và báo chỗ sai", "Rà soát lại toàn bộ dự án marketing xưởng", "Đăng bài Fanpage xưởng nội thất"]) {
+    const out = brainStart({ yeu_cau }, f.opts);
+    assert.equal(out.quy_trinh, null, yeu_cau);
+    assert.ok(out.ung_vien.length, yeu_cau);
+  }
+  assert.equal(brainStart({ yeu_cau: "Lập hồ sơ dự án nuôi ong" }, f.opts).quy_trinh.id, "ho_so");
+});
 test("broken front matter is skipped with warning", t => {
   const f = fixture(); t.after(() => rmSync(f.base, { recursive: true, force: true }));
   f.save(f.pub, "memory/hong.md", "---\nid: hong\nloai: user\n");
@@ -146,7 +167,7 @@ test("deictic references without task context ask for clarification", t => {
   const f = fixture(); t.after(() => rmSync(f.base, { recursive: true, force: true }));
   for (const yeu_cau of ["Làm cái đó giúp tôi", "Xem tài liệu này", "Như hôm qua nhé"]) {
     const out = brainStart({ yeu_cau }, f.opts);
-    assert.equal(out.quy_trinh.id, undefined, yeu_cau);
+    assert.equal(out.quy_trinh, null, yeu_cau);
     assert.ok(out.can_hoi_lai?.cau_hoi);
   }
 });

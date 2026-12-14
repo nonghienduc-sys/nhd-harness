@@ -121,7 +121,7 @@ const nestedKeys = new Set(["steps","ops","operations","nodes","calls","args","a
 export function assertPaymentTool(name: string, input: unknown): void {
   assertPaymentAction(name);
   const ui = /(?:browser|coc_coc|desktop)/i.test(name);
-  const nested = /(?:browser_batch|background_(?:turbo|micro_batch|dag)|code_run)/i.test(name);
+  const nested = /(?:browser_batch|background_(?:turbo|micro_batch|dag)|code_(?:run|job))/i.test(name);
   const visit = (value: unknown, depth: number) => {
     if (depth > 12 || value == null || typeof value !== "object") return;
     if (Array.isArray(value)) { for (const item of value) visit(item, depth+1); return; }

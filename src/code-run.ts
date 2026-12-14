@@ -20,7 +20,11 @@ export type CodeRunOptions = {
   timeoutMs?: number;
   maxCalls?: number;
   maxResultChars?: number;
+  /** Việc nền có trần cao hơn và giữ các dòng log cuối thay vì các dòng đầu. */
+  background?: { timeoutMs: Limit; maxCalls: Limit };
+  signal?: AbortSignal;
 };
+type Limit = { def: number; min: number; max: number };
 
 export type CodeRunEvent =
   | { type: "start"; code: string; codeSha256: string; startedAt: number }
@@ -43,6 +47,7 @@ export type CodeRunDeps = {
   /** Kho script gọi theo tên: mã nguồn, và danh sách kèm chú thích. */
   readScript?: (name: string) => Promise<string>;
   listScripts?: (query: string) => Promise<unknown>;
+  saveScript?: (name: string, source: string, evidence: unknown) => Promise<unknown>;
 };
 
 export type CodeRunCall = { name: string; status: "not_started" | "unfinished" | "ok" | "err"; ok: boolean; ms: number; error?: string };
@@ -80,7 +85,7 @@ export const CODE_RUN_LIMITS = {
   filePreviewChars: 1_500,
 } as const;
 
-const clamp = (v: number | undefined, l: { def: number; min: number; max: number }) =>
+const clamp = (v: number | undefined, l: Limit) =>
   Math.min(l.max, Math.max(l.min, Number.isFinite(v) ? Math.floor(v as number) : l.def));
 
 /** Mã khởi tạo chạy BÊN TRONG vm context (realm riêng), không dùng đối tượng host. */
@@ -168,8 +173,8 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
   const code = String(options.code ?? "");
   const started = Date.now();
   const codeSha256 = createHash("sha256").update(code, "utf8").digest("hex");
-  let timeoutMs = clamp(options.timeoutMs, CODE_RUN_LIMITS.timeoutMs);
-  let maxCalls = clamp(options.maxCalls, CODE_RUN_LIMITS.maxCalls);
+  let timeoutMs = clamp(options.timeoutMs, options.background?.timeoutMs ?? CODE_RUN_LIMITS.timeoutMs);
+  let maxCalls = clamp(options.maxCalls, options.background?.maxCalls ?? CODE_RUN_LIMITS.maxCalls);
   const maxResultChars = clamp(options.maxResultChars, CODE_RUN_LIMITS.maxResultChars);
   const logs: string[] = [];
   const calls: CodeRunCall[] = [];
@@ -236,6 +241,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
     }));
     const finish = async (r: Omit<CodeRunResult, keyof ReturnType<typeof base>>, value = r.value, timeout = false) => {
       if (settled) return; settled = true; clearTimeout(wall);
+      options.signal?.removeEventListener("abort", cancel);
       queue.length = 0;
       for (const timer of waits) clearTimeout(timer);
       try { child.kill(); } catch { /* đã thoát */ }
@@ -256,7 +262,9 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
       return finish({ ok: false, error: `Quá thời gian ${timeoutMs} ms, đã dừng tiến trình mã. Kẹt ở: ${where}.` }, undefined, true);
     };
     let wall = setTimeout(expire, timeoutMs);
+    const cancel = () => void finish({ ok: false, error: `Đã hủy. Lúc hủy: ${whereStuck()}.` });
     const widenForSavedScript = () => {
+      if (options.background) return;
       if (options.maxCalls === undefined) maxCalls = CODE_RUN_LIMITS.maxCalls.max;
       if (options.timeoutMs !== undefined || timeoutMs === CODE_RUN_LIMITS.savedScriptTimeoutMs) return;
       timeoutMs = CODE_RUN_LIMITS.savedScriptTimeoutMs;
@@ -323,6 +331,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
     child.on("message", (m: any) => {
       if (stopped() || !m || typeof m !== "object") return;
       if (m.type === "log") {
+        if (options.background && logs.length >= CODE_RUN_LIMITS.maxLogLines) logs.shift();
         if (logs.length < CODE_RUN_LIMITS.maxLogLines) {
           const text = String(m.text ?? "");
           logs.push(text.slice(0, CODE_RUN_LIMITS.maxLogChars));
@@ -360,6 +369,9 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
         const work = m.type === "script" ? deps.readScript?.(String(m.name)) : deps.listScripts?.(String(m.query ?? ""));
         (work ?? Promise.reject(new Error("Kho script không có ở lượt chạy này.")))
           .then(value => { if (m.type === "script") widenForSavedScript(); reply(m.id, { ok: true, value }); }, e => reply(m.id, { ok: false, error: String(e?.message ?? e) }));
+      } else if (m.type === "script_save") {
+        (deps.saveScript?.(String(m.name), String(m.source ?? ""), m.evidence) ?? Promise.reject(new Error("Không lưu được script ở lượt chạy này.")))
+          .then(value => reply(m.id, { ok: true, value }), e => reply(m.id, { ok: false, error: String(e?.message ?? e) }));
       } else if (m.type === "chrome") {
         installedChromeMajors().then(majors => reply(m.id, { ok: true, value: { fixed: process.env.NHD_CHROME_BROWSER_ID || null, majors } }),
           e => reply(m.id, { ok: false, error: String(e) }));
@@ -383,6 +395,8 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
     child.on("error", (e) => finish({ ok: false, error: "Không chạy được tiến trình mã: " + e.message }));
     // Tiến trình con thoát ngay sau "done", trong lúc kết quả dài còn đang ghi ra tệp.
     child.on("exit", (code) => void (delivered || finish({ ok: false, error: `Tiến trình mã thoát (${code}) trước khi trả kết quả. ${stderr}`.trim() })));
+    options.signal?.addEventListener("abort", cancel, { once: true });
+    if (options.signal?.aborted) return cancel();
     child.send({ type: "start", bootstrap: CONTEXT_BOOTSTRAP, code, syncTimeoutMs: Math.min(timeoutMs, 30_000) });
   }).catch(error => {
     failed(String(error));

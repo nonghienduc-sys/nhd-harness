@@ -10,7 +10,7 @@ export const MAX_WAIT_MS = 60_000;
 /** Tools that only read. retry() refuses anything else, because repeating a write can send twice. */
 export const RETRYABLE_TOOLS = [
   "coc_coc_browsers", "coc_coc_status", "coc_coc_inspect", "browser_status", "browser_inspect",
-  "fs_list", "fs_stat", "fs_read", "fs_search", "office_read",
+  "fs_list", "fs_stat", "fs_read", "fs_search", "fs_grep", "office_read",
 ] as const;
 
 /**
@@ -113,8 +113,16 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
   // "then" must stay undefined, or awaiting the object would look like a promise.
   const scripts = new Proxy({}, { get: (_t, name) => typeof name !== "string" || name === "then" ? undefined
     : name === "list" ? (query = "") => ask({ type: "scripts", query: String(query) })
+    : name === "save" ? async (ten, source, evidence) => {
+      (0, eval)("(async (args) => {" + source + "\n})");
+      const saved = await ask({ type: "script_save", name: String(ten), source: String(source), evidence });
+      loaded.delete(ten);
+      return saved;
+    }
     : async (args = {}) => (await load(name))(args) });
-  Object.assign(globalThis, { scripts, wait, help, retry, chromeId, withTab, useTab: (tabId, browser) => tabOf(tabId, browser) });
+  const job = (fn, { args, ...options } = {}) => callTool("code_job", { op: "start",
+    code: typeof fn === "string" ? fn : "return await (" + fn + ")(" + JSON.stringify(args === undefined ? {} : args) + ");", ...options });
+  Object.assign(globalThis, { scripts, job, wait, help, retry, chromeId, withTab, useTab: (tabId, browser) => tabOf(tabId, browser) });
 })`;
 
 /** What tools return and the traps a schema does not show. Parameters come from the live schema. */
@@ -130,8 +138,14 @@ const NOTES: Record<string, string> = {
   fs_list: "Returns {entries:[{name,path,type,size,modifiedAt}]}.",
   fs_read: "Returns {text,redacted}. Default is lines 1-400 only: pass end_line for more. Never write back text with [REDACTED].",
   fs_search: "Returns {hits:[{path,excerpt}]} from an index that can be stale.",
+  pdf_document: "Local PDFs. inspect returns {pages,scannedPages}; read returns {pages:[{page,text}],nextPage}. Scans: {action:'ocr', path, pages:[1,2]} returns {pages:[{page,text,confidence}]}, max 20 pages; a PNG/JPG path needs no pages. OCR drops some Vietnamese accents: check names and key words. Slow: use job() for many pages.",
+  office_read: "xlsx returns {sheets:[{name,rows}]}, first 500 rows. rows[0] is row 1, row[1] is column A (row[0] is empty, blank rows are null): const s = (await tools.office_read({path})).sheets[0]; s.rows.filter(Boolean).map(r => [r[1], r[2]]). Formula cells are {formula,result}. docx returns {text,tables}.",
   fs_stat: "Returns {type,size,hash}.",
   terminal_execute: "PowerShell 5.1: no && or ||.",
+  python_run: "Returns {code,stdout,stderr,json?}; json when stdout is JSON. args is a global in the code. Non-zero code does not throw. Isolated: sys.path.insert(0, dir) to import local modules.",
+  fs_grep: "For files too long for fs_read. Returns {hitCount,returned,passages:[{from,to,hits,text}]}; each line of text starts with its number.",
+  video_queue: "xem returns {videos:[{phim,trang_thai,percent,eta,loi}]}; them/bo need ten = film folder; han_dang gio_dang:[{ten,luc:'2026-12-14T19:30'}] returns {canh_bao}. Films take hours: never wait for one.",
+  code_job: "Work over 60 s: const {job_id} = await job(async (args) => {…}, {task, args}); later tools.code_job({op:'status'|'result'|'cancel', job_id}). Same helpers inside; outside variables only through args. Max 2 at once, 2 h.",
 };
 
 const scalar = (s: any): string => {

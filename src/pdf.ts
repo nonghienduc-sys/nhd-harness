@@ -183,6 +183,7 @@ export class PdfService {
 
   async ocr(pathInput: string, pages: number[], language = "vie+eng", engine: RequestedOcrEngine = "auto") {
     if (!this.config.ocrEnabled || this.config.emergencyStop) throw new Error("PDF OCR is disabled by the owner.");
+    if (/\.(?:png|jpe?g|bmp|webp)$/i.test(pathInput)) return this.ocrImage(pathInput, language, engine);
     const entry = await this.open(pathInput);
     const selected = [...new Set(pages.map((page) => Math.trunc(page)).filter((page) => page > 0))].slice(0, 20);
     if (!selected.length) throw new Error("At least one PDF page is required for OCR.");
@@ -208,6 +209,21 @@ export class PdfService {
     boundedSet(this.ocrCache, cacheKey, clone(result), 32);
     this.store.audit("pdf_ocr", "success", { path: entry.path, pages: selected, language, requestedEngine: engine, engine: result.engine, fallbackUsed: result.fallbackUsed, returnedPages: result.pages.length, cacheHit: false });
     return { ...result, cache: { ...(typeof result.cache === "object" && result.cache ? result.cache as object : {}), resultHit: false } };
+  }
+
+  /** A scan saved as a picture is read as a one-page document. */
+  private async ocrImage(pathInput: string, language: string, engine: RequestedOcrEngine) {
+    if (engine === "tesseract") throw new Error("Image OCR uses paddleocr; leave engine out.");
+    const path = this.resolveReadable(pathInput);
+    if (statSync(path).size > 30 * 1024 * 1024) throw new Error("Image is larger than 30 MB.");
+    const image: RenderedOcrImage = { page: 1, mimeType: "image/png", data: readFileSync(path).toString("base64"), width: 0, height: 0 };
+    const result = await this.ocrDispatcher.runPdf({
+      path, pages: [1], language, requestedEngine: "paddleocr", tesseractAvailable: false,
+      render: async () => ({ images: [image] }),
+      runTesseract: async () => { throw new Error("Image OCR needs PaddleOCR."); },
+    });
+    this.store.audit("image_ocr", "success", { path, language, engine: result.engine });
+    return result;
   }
 
   private async workerStatus() {

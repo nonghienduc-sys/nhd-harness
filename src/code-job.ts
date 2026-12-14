@@ -1,0 +1,140 @@
+// Script code_run chạy nền: đường truyền cắt một lượt gọi ở khoảng 85 giây, việc dài thì tách khỏi lượt gọi.
+// Sổ việc nằm ở cấp module vì mỗi kết nối MCP có một McpServer riêng.
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { CodeRunEvent, CodeRunResult } from "./code-run.js";
+import { redact } from "./security.js";
+
+export const CODE_JOB_LIMITS = {
+  timeoutMs: { def: 1_800_000, min: 1_000, max: 7_200_000 },
+  maxCalls: { def: 500, min: 1, max: 2_000 },
+  maxRunning: 2, logs: 10, listed: 30,
+} as const;
+
+export type CodeJobStatus = "dang_chay" | "xong" | "loi" | "qua_gio" | "da_huy" | "bi_ngat";
+type Saved = { job_id: string; task: string; trang_thai: CodeJobStatus; bat_dau: string; ket_thuc?: string; boot: string;
+  so_lenh: number; lenh_loi: number; logs: string[]; loi?: string; ket_qua?: Record<string, unknown> };
+type Live = Saved & { started: number; lastAt: number; step: Map<number, { tool: string; at: number }>; names: string[]; abort: AbortController };
+
+export type CodeJobStart = { dataDir: string; task: string;
+  run: (hooks: { signal: AbortSignal; onEvent: (event: CodeRunEvent) => void }) => Promise<CodeRunResult> };
+
+const BOOT = randomUUID();
+const ID = /^job_\d{8}_\d{6}_[a-f0-9]{6}$/;
+const live = new Map<string, Live>();
+const inside = new AsyncLocalStorage<true>();
+
+/** Every tool call a job makes runs in here, so a job cannot start another job. */
+export const runInsideJob = <T>(fn: () => T): T => inside.run(true, fn);
+
+const folder = (dataDir: string) => join(dataDir, "code-jobs");
+const fileOf = (dataDir: string, id: string) => join(folder(dataDir), `${id}.json`);
+const running = () => [...live.values()].filter(j => j.trang_thai === "dang_chay");
+
+function save(dataDir: string, job: Live) {
+  const { started: _s, lastAt: _l, step: _t, names: _n, abort: _a, ...saved } = job;
+  mkdirSync(folder(dataDir), { recursive: true });
+  const file = fileOf(dataDir, job.job_id), temp = `${file}.tmp`;
+  writeFileSync(temp, JSON.stringify(saved, null, 1), "utf8");
+  renameSync(temp, file);
+}
+
+function localStamp(now: Date) {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}_${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`;
+}
+
+function record(job: Live, event: CodeRunEvent) {
+  job.lastAt = Date.now();
+  if (event.type === "log") { job.logs.push(redact(event.text).slice(0, 500)); if (job.logs.length > CODE_JOB_LIMITS.logs) job.logs.shift(); }
+  else if (event.type === "call") { job.so_lenh++; job.names[event.index] = event.name; }
+  else if (event.type === "call_start") job.step.set(event.index, { tool: job.names[event.index] ?? "?", at: Date.now() });
+  else if (event.type === "call_end") { job.step.delete(event.index); if (!event.ok) job.lenh_loi++; }
+}
+
+export function startCodeJob({ dataDir, task, run }: CodeJobStart) {
+  if (inside.getStore()) throw new Error("Việc nền không được mở thêm việc nền.");
+  const busy = running();
+  if (busy.length >= CODE_JOB_LIMITS.maxRunning)
+    throw new Error(`Đang có ${busy.length} việc nền (${busy.map(j => `${j.job_id}: ${j.task}`).join("; ")}). Chờ xong hoặc cancel một việc.`);
+  const now = new Date();
+  const job: Live = { job_id: `job_${localStamp(now)}_${randomBytes(3).toString("hex")}`, task, trang_thai: "dang_chay", bat_dau: now.toISOString(),
+    boot: BOOT, so_lenh: 0, lenh_loi: 0, logs: [], started: now.getTime(), lastAt: now.getTime(), step: new Map(), names: [], abort: new AbortController() };
+  // Ghi được sổ rồi mới chạy: không có sổ thì sau khi khởi động lại không biết việc bị ngắt.
+  save(dataDir, job);
+  live.set(job.job_id, job);
+  let timeout = false;
+  void (async () => {
+    try {
+      const out = await run({ signal: job.abort.signal, onEvent: event => { if (event.type === "finish") timeout = event.timeout === true; record(job, event); } });
+      const bad = out.calls.filter(c => c.status !== "ok").slice(0, 20);
+      const { calls: _calls, logs, ...rest } = out;
+      job.ket_qua = { ...rest, logs, ...(bad.length ? { lenh_khong_dat: bad } : {}) };
+      if (out.error) job.loi = out.error;
+      job.trang_thai = out.ok ? "xong" : job.abort.signal.aborted ? "da_huy" : timeout ? "qua_gio" : "loi";
+    } catch (error) {
+      job.trang_thai = "loi";
+      job.loi = error instanceof Error ? error.message : String(error);
+    }
+    job.ket_thuc = new Date().toISOString();
+    job.step.clear();
+    // Dừng cả lệnh còn dở, ví dụ python_run đang chạy khi việc quá giờ.
+    job.abort.abort();
+    try { save(dataDir, job); } catch { /* vẫn còn trong bộ nhớ */ }
+    const done = [...live.values()].filter(j => j.trang_thai !== "dang_chay");
+    for (const old of done.slice(0, Math.max(0, done.length - CODE_JOB_LIMITS.listed))) live.delete(old.job_id);
+  })();
+  return { job_id: job.job_id, trang_thai: job.trang_thai, task };
+}
+
+const seconds = (ms: number) => Math.round(ms / 100) / 10;
+
+function view(job: Saved | Live) {
+  const now = Date.now();
+  const end = job.ket_thuc ? Date.parse(job.ket_thuc) : job.trang_thai === "dang_chay" ? now : NaN;
+  const base = { job_id: job.job_id, task: job.task, trang_thai: job.trang_thai, bat_dau: job.bat_dau, ...(job.ket_thuc ? { ket_thuc: job.ket_thuc } : {}),
+    ...(Number.isFinite(end) ? { giay: seconds(end - Date.parse(job.bat_dau)) } : {}),
+    so_lenh: job.so_lenh, lenh_loi: job.lenh_loi, ...(job.loi ? { loi: job.loi } : {}) };
+  if (!("step" in job) || job.trang_thai !== "dang_chay") return base;
+  return { ...base, dang_lam: [...job.step.values()].map(s => `${s.tool} (${seconds(now - s.at)} s)`), im_lang_giay: seconds(now - job.lastAt) };
+}
+
+async function find(dataDir: string, id: string): Promise<Saved | Live> {
+  const found = live.get(id);
+  if (found) return found;
+  if (!ID.test(id)) throw new Error("job_id sai dạng. Xem op list.");
+  let saved: Saved;
+  try { saved = JSON.parse(await readFile(fileOf(dataDir, id), "utf8")); } catch { throw new Error(`Không có việc nền ${id}. Xem op list.`); }
+  // Tiến trình cũ đã tắt giữa chừng: việc không tự chạy tiếp.
+  if (saved.trang_thai === "dang_chay" && saved.boot !== BOOT) return { ...saved, trang_thai: "bi_ngat", loi: "Harness khởi động lại giữa chừng. Đọc lại hiện trạng trước khi chạy lại." };
+  return saved;
+}
+
+export async function codeJobStatus(dataDir: string, id: string) {
+  const job = await find(dataDir, id);
+  return { ...view(job), logs: job.logs };
+}
+
+export async function codeJobResult(dataDir: string, id: string) {
+  const job = await find(dataDir, id);
+  return { ...view(job), ...(job.trang_thai === "dang_chay" ? { logs: job.logs } : { ket_qua: job.ket_qua ?? null }) };
+}
+
+export async function cancelCodeJob(dataDir: string, id: string) {
+  const job = await find(dataDir, id);
+  if (!("abort" in job) || job.trang_thai !== "dang_chay") return { ...view(job), da_huy: false };
+  job.abort.abort();
+  // Chờ script dừng và đóng tab nó mở, tối đa 10 giây.
+  for (let i = 0; i < 100 && (job.trang_thai as CodeJobStatus) === "dang_chay"; i++) await new Promise(done => setTimeout(done, 100));
+  return { ...view(job), da_huy: (job.trang_thai as CodeJobStatus) === "da_huy" };
+}
+
+export async function listCodeJobs(dataDir: string) {
+  const names = (await readdir(folder(dataDir)).catch(() => [] as string[])).filter(n => n.endsWith(".json")).map(n => n.slice(0, -5)).filter(n => ID.test(n));
+  const ids = [...new Set([...names, ...live.keys()])].sort().reverse().slice(0, CODE_JOB_LIMITS.listed);
+  const jobs = await Promise.all(ids.map(id => find(dataDir, id).then(view, () => null)));
+  return { dang_chay: running().length, jobs: jobs.filter(Boolean) };
+}

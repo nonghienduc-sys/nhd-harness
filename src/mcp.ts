@@ -59,7 +59,8 @@ import { registerSelfEvolutionTools } from "./mcp-registries/self-evolution-tool
 import { registerDelegationTools } from "./mcp-registries/delegation-tools.js";
 import { registerBrainKitTools } from "./mcp-registries/brain-kit-tools.js";
 import { isCodeRunInnerExtra, markCodeRunInnerExtra } from "./code-run.js";
-import { registerCodeRunTool } from "./mcp-registries/code-run-tools.js";
+import { registerCodeJobTool, registerCodeRunTool, type CodeRunWiring } from "./mcp-registries/code-run-tools.js";
+import { registerCodeModeTools } from "./mcp-registries/code-mode-tools.js";
 import { codeOnlyActive, codeOnlyDenial, codeOnlyExposed, codeOnlyTools } from "./code-only.js";
 import { registerLessonTools } from "./mcp-registries/lesson-tools.js";
 import { registerPlaybookTools } from "./mcp-registries/playbook-tools.js";
@@ -249,6 +250,7 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
   if (config.knowledgeLocalDir) registerLessonTools(registryContext, selfEvolution);
   if (config.knowledgeLocalDir) registerPlaybookTools(registryContext);
   registerExecutionTerminalTools(registryContext);
+  registerCodeModeTools(registryContext);
   registerContextTools(registryContext);
   registerOfficeTools(registryContext);
   registerBrowserTools(registryContext);
@@ -258,12 +260,13 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
   if (selfEvolution) registerSelfEvolutionTools(registryContext, selfEvolution);
   // v0.24.44: code_run gọi tool khác qua đường gọi bình thường (gắn muộn, sau khi có originalCall).
   let codeRunInnerCall: ((name: string, args: Record<string, unknown>, extra: any) => Promise<any>) | null = null;
-  if (process.env.NHD_CODE_RUN !== "0") registerCodeRunTool(registryContext, {
+  const codeRunWiring: CodeRunWiring = {
     clientName: () => currentClientName(),
     listTools: async () => getFullTools ? getFullTools() : [],
     innerCall: (name, args, extra) => { if (!codeRunInnerCall) throw new Error("code_run chưa sẵn sàng"); return codeRunInnerCall(name, args, extra); },
     audit: (detail) => store.audit?.("code_run", detail.ok ? "ok" : "error", detail),
-  });
+  };
+  if (process.env.NHD_CODE_RUN !== "0") { registerCodeRunTool(registryContext, codeRunWiring); registerCodeJobTool(registryContext, codeRunWiring); }
 
   // The catalogue is fixed for this MCP instance. Descriptions always use the
   // SDK-generated FULL schemas (including facade schemas) as the source of truth.

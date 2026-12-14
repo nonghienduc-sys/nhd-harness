@@ -2,7 +2,7 @@
 
 > GENERATED FILE. This document is derived from current source contracts and is protected by architecture drift checks.
 
-Version: 0.25.3
+Version: 0.25.5
 
 ## Runtime composition
 

@@ -415,10 +415,15 @@ export class TerminalService {
   }
 
   private safeEnvironment(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-    const allowed = ["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"];
-    const base = Object.fromEntries(allowed.map((key) => [key, process.env[key]]).filter((entry) => entry[1])) as NodeJS.ProcessEnv;
-    return { ...base, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8", ...this.validateExecutionEnvironment(extra) };
+    return { ...safeProcessEnvironment(), ...this.validateExecutionEnvironment(extra) };
   }
+}
+
+/** Environment for child programs: no Harness secrets, only what Windows programs need. */
+export function safeProcessEnvironment(): NodeJS.ProcessEnv {
+  const allowed = ["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"];
+  const base = Object.fromEntries(allowed.map((key) => [key, process.env[key]]).filter((entry) => entry[1])) as NodeJS.ProcessEnv;
+  return { ...base, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" };
 }
 
 

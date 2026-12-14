@@ -184,21 +184,28 @@ export function brainStart(input: BrainStartInput, opts: BrainKitOptions) {
     return { p, segments, vocabulary };
   });
   const idf = (token: string) => 1 + Math.log((docs.length + 1) / (1 + docs.filter(d => d.vocabulary.has(token)).length));
+  const reviewWords = ["ra soat", "kiem tra", "doi chieu", "xem lai", "soat lai", "danh gia"];
+  const reviews = (folded: string) => reviewWords.some(phrase => (" " + folded + " ").includes(" " + phrase + " "));
   const scored = docs.map(d => {
     let points = 0;
     const matched = new Set<string>();
+    let strong = 0, phraseHit = false;
     for (const token of requestEvidence) {
       const group = d.segments.find(g => g.values.some(v => v.has(token)));
       if (!group) continue;
       matched.add(token);
+      if (group.weight >= 3) strong++;
       points += idf(token) * group.weight;
     }
     // Match multi-word concepts as a single coherent piece of evidence, not scattered common words.
     const keyPhrases = (Array.isArray(d.p.fields.tu_khoa) ? d.p.fields.tu_khoa : []).map(fold);
     for (const phrase of keyPhrases) {
-      if (phrase.includes(" ") && (" " + query + " ").includes(" " + phrase + " ")) points += 3;
+      if (phrase.includes(" ") && (" " + query + " ").includes(" " + phrase + " ")) { points += 3; phraseHit = true; }
     }
-    return { item: d.p, diem: points, matched: matched.size };
+    // Words scattered in the body, or a review request sent to a process that only drafts, are hints, not proof.
+    const covered = matched.size / Math.max(1, requestEvidence.size) >= 0.5;
+    const sameAction = !reviews(query) || reviews([d.p.fields.ten, d.p.fields.khi_nao, ...keyPhrases].map(fold).join(" "));
+    return { item: d.p, diem: points, matched: matched.size, sure: strong >= 2 && (phraseHit || covered) && sameAction };
   }).sort((a, b) => b.diem - a.diem || a.item.id.localeCompare(b.item.id));
   const ranked = scored.filter(x => x.diem > 0);
   const top = ranked[0], runner = ranked[1];
@@ -210,7 +217,7 @@ export function brainStart(input: BrainStartInput, opts: BrainKitOptions) {
   });
   const hasSpecificIntent = meaningful.length >= 2 &&
     !(meaningful.length <= 2 && meaningful.every(t => ["tai", "lieu", "bao", "cao", "van", "ban"].includes(t)));
-  const confident = hasSpecificIntent && !!top && top.matched >= 2 && top.diem >= 7 &&
+  const confident = hasSpecificIntent && !!top && top.sure && top.matched >= 2 && top.diem >= 7 &&
     (!runner || top.diem >= runner.diem * 1.08 || top.diem - runner.diem >= 3);
   const best = confident ? top.item : undefined;
   const steps = best && Array.isArray(best.fields.buoc) ? best.fields.buoc : [];
@@ -221,7 +228,7 @@ export function brainStart(input: BrainStartInput, opts: BrainKitOptions) {
     luat_nen: store.law || "Chưa cấu hình luật nền.",
     ung_vien: candidateInfo,
     quy_trinh: best ? { id: best.id, ten: best.fields.ten, buoc: steps, ghi_chu: best.body.slice(0, 300), ung_vien: ranked.slice(1, 3).map(x => ({ id: x.item.id, ten: x.item.fields.ten, diem: x.diem })) }
-      : { thong_bao: "chưa có quy trình, làm theo luật nền và hỏi người dùng", ung_vien: [] },
+      : null,
     ...(!best ? { can_hoi_lai: { cau_hoi: "Bạn muốn thực hiện quy trình nào, với đầu vào cụ thể nào?", goi_y: candidateInfo.map(x => ({ id: x.id, ten: x.ten })) } } : {}),
     bai_hoc: [...store.all.get("bai_hoc")!.values()]
       .filter(x => x.fields.trang_thai === "da_duyet" && best && x.fields.quy_trinh === best.id)
@@ -236,7 +243,7 @@ export function brainStart(input: BrainStartInput, opts: BrainKitOptions) {
       const { mo_ta, cmd, expect_exit, expect_regex } = gate;
       return [id, Object.fromEntries(Object.entries({ mo_ta, cmd, expect_exit, expect_regex }).filter(([, v]) => v !== undefined))];
     })),
-    buoc_tiep_theo: best ? "Thực hiện bước 1 của quy trình, tuân thủ cổng và xác nhận bắt buộc." : "Hỏi người dùng quy trình phù hợp trước khi thao tác.",
+    buoc_tiep_theo: best ? "Thực hiện bước 1 của quy trình, tuân thủ cổng và xác nhận bắt buộc." : "Chưa chắc quy trình nào: đọc ung_vien và khi_nao rồi tự chọn, không khớp thì làm theo luật nền; chỉ hỏi khi yêu cầu chưa rõ.",
     canh_bao: [...store.warnings.slice(0, 8), ...missingGates.map(id => "Thiếu định nghĩa cổng: " + id)],
   };
   const userMem = [...store.all.get("memory")!.values()].filter(x => x.fields.loai === "user");
@@ -282,7 +289,8 @@ export function brainStart(input: BrainStartInput, opts: BrainKitOptions) {
       m.noi_dung = m.noi_dung.slice(0, Math.max(0, m.noi_dung.length - 40));
     } else break;
   }
-  if (size(result) > max) throw new Error("max_chars quá nhỏ để chứa nguyên vẹn luật nền và quy trình");
+  // The base law and the selected process are never cut: go over the limit and say so.
+  if (size(result) > max) result.ghi_chu_do_dai = `max_chars ${max} không đủ cho luật nền và quy trình nên đã tự nâng; phần phụ đã cắt gọn. Cần đủ thì bỏ max_chars.`;
   return result;
 }
 export function listKnowledge(store: ReturnType<typeof loadKnowledge>, kind?: KnowledgeKind) {
