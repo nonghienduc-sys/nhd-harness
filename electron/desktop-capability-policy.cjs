@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const { isPaymentAction } = require('../dist/payment-policy.js');
-const { OPEN_PROOF_VERSION, openControlDenial, openProofText } = require('../dist/access-mode.js');
+const { OPEN_PROOF_VERSION, openControlDenial, openProofText, paymentControlMessage } = require('../dist/access-mode.js');
 
 const hardDeniedControl = /\b(password|passcode|otp|cvv|cvc|card\s*number|credit\s*card|bank\s*account|routing\s*number|payment|pay\b|checkout|billing|transfer|wire|withdraw|purchase|buy\s*now|place\s*order|call|video\s*call|voice\s*call|credential|secret|api[_ -]?key|token)\b/i;
 const messageComposeControl = /\b(message input|type a message|compose message|ask anything|chat input|prompt input|message box|soan tin|nhap tin nhan|noi dung tin nhan)\b/i;
@@ -34,7 +34,7 @@ function createDesktopCapabilityPolicy(secret) {
 
   function classifyControl(control, action) {
     const label = labelOf(control);
-    if (isPaymentAction(label)) return { blocked: true, category: 'hard_deny', reason: 'PAYMENT_BLOCKED: platform-hard-denied' };
+    if (isPaymentAction(label)) return { blocked: true, category: 'hard_deny', reason: paymentControlMessage(label) };
     if (control?.password || hardDeniedControl.test(label)) return { blocked: true, category: 'hard_deny', reason: 'platform-hard-denied' };
     if (action === 'set_text' && messageComposeControl.test(label)) return { blocked: false, category: 'send', mode: 'presence' };
     if (action === 'invoke') {
@@ -88,7 +88,7 @@ function createDesktopCapabilityPolicy(secret) {
     for (const [useId, expiry] of usedCapabilityUseIds) if (expiry <= now) usedCapabilityUseIds.delete(useId);
     if (!proof.useId || usedCapabilityUseIds.has(proof.useId)) throw new Error('Desktop open proof was already used.');
     const denial = openControlDenial(labelOf(control), Boolean(control?.password), proof.credentialGuard);
-    if (denial) throw new Error(denial === 'payment' ? 'PAYMENT_BLOCKED: platform-hard-denied' : 'CREDENTIAL_BLOCKED: password/OTP controls stay blocked.');
+    if (denial) throw new Error(denial === 'payment' ? paymentControlMessage(labelOf(control)) : 'CREDENTIAL_BLOCKED: password/OTP controls stay blocked.');
     usedCapabilityUseIds.set(proof.useId, issuedAt + 70_000);
     return true;
   }

@@ -1,5 +1,5 @@
 import { isPaymentAction } from "./payment-policy.js";
-import { OPEN_PROOF_VERSION, isOpenAccess, credentialGuardActive, openControlDenial, openProofText, type DesktopOpenProof } from "./access-mode.js";
+import { OPEN_PROOF_VERSION, isOpenAccess, credentialGuardActive, openControlDenial, openProofText, paymentControlMessage, type DesktopOpenProof } from "./access-mode.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { NativeWinAppExecutor } from "./winapp-uia.js";
 import { AppConfig } from "./config.js";
@@ -256,10 +256,10 @@ export class DesktopService {
 
   private assessControl(control: DesktopControl, action: "invoke" | "set_text"): DesktopRisk {
     const label = `${control.name ?? ""} ${control.automationId ?? ""} ${control.className ?? ""} ${control.controlType ?? ""}`.normalize("NFKC");
-    if (isPaymentAction(label)) return { level: "blocked", category: "credentials", reason: "PAYMENT_BLOCKED: payment action is platform-hard-denied.", capabilityRequired: false };
+    if (isPaymentAction(label)) return { level: "blocked", category: "credentials", reason: paymentControlMessage(label), capabilityRequired: false };
     if (isOpenAccess(this.config)) {
       const denial = openControlDenial(label, control.password, credentialGuardActive(this.config));
-      if (denial) return { level: "blocked", category: "credentials", reason: denial === "payment" ? "PAYMENT_BLOCKED: payment action is platform-hard-denied." : "CREDENTIAL_BLOCKED: password/OTP controls stay blocked in open mode.", capabilityRequired: false };
+      if (denial) return { level: "blocked", category: "credentials", reason: denial === "payment" ? paymentControlMessage(label) : "CREDENTIAL_BLOCKED: password/OTP controls stay blocked in open mode.", capabilityRequired: false };
       return { level: "low", category: "safe_navigation", reason: "Open access mode.", capabilityRequired: false };
     }
     if (control.password || HARD_DENY.test(label)) return { level: "blocked", category: "credentials", reason: "Credential/payment/transfer/purchase/call controls remain hard-denied.", capabilityRequired: false };

@@ -7,19 +7,42 @@ export function normalizePaymentText(value: string): string {
     .normalize("NFD").replace(/\p{M}/gu, "").replace(/[đĐ]/g, "d")
     .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
-const terms = [
+// Words that name a payment, and payment gateways. They are matched everywhere.
+const actionTerms = [
   "payment", "payments", "pay now", "pay", "checkout", "purchase", "buy now", "place order",
   "order now", "transfer money", "transfer funds", "wire transfer", "top up", "topup",
   "withdraw money", "withdrawal", "billing", "thanh toan", "chuyen khoan", "chuyen tien",
-  "nap tien", "mua hang", "dat hang", "giao dich tai chinh", "ngan hang",
+  "nap tien", "mua hang", "dat hang", "giao dich tai chinh"
+];
+const gatewayTerms = [
   "stripe", "vnpay", "vn pay", "momo", "mo mo", "zalopay", "zalo pay", "paypal", "pay pal",
-  "internet banking", "mobile banking", "online banking", "vietcombank", "vietcom bank",
-  "vietinbank", "vietin bank", "techcombank", "techcom bank", "agribank", "agri bank",
-  "bidv", "mbbank", "mb bank", "vpbank", "vp bank", "tpbank", "tp bank", "sacombank",
-  "hdbank", "seabank", "eximbank", "lpbank",
   "revolut", "venmo", "cash app", "alipay", "wechat pay"
 ];
-const pattern = new RegExp("(?:^| )(?:" + terms.join("|") + ")(?: |$)", "u");
+// A bank is an organisation, not an action. Its name in a path, in code, in the text of a
+// file or on a page blocks nothing. It blocks when the command calls the bank over the
+// network, runs the bank's app, or opens its online banking.
+const bankTerms = [
+  "vietcombank", "vietcom bank", "vietinbank", "vietin bank", "techcombank", "techcom bank",
+  "agribank", "agri bank", "bidv", "mbbank", "mb bank", "vpbank", "vp bank", "tpbank", "tp bank",
+  "sacombank", "hdbank", "seabank", "eximbank", "lpbank"
+];
+const onlineBankingTerms = ["internet banking", "mobile banking", "online banking"];
+// Only on a control: the last button of a transfer and the fields that say who gets how much.
+const confirmTerms = ["xac nhan giao dich", "xac nhan chuyen", "confirm transaction", "confirm transfer"];
+const transferFieldTerms = [
+  "so tien(?: \\w+){0,2} chuyen", "so tien giao dich", "so tai khoan(?: \\w+){0,2} nhan", "tai khoan(?: \\w+)? thu huong",
+  "transfer amount", "beneficiary account", "recipient account"
+];
+const words = (list: string[]) => new RegExp("(?:^| )(" + list.join("|") + ")(?= |$)", "u");
+const actionPattern = words(actionTerms), gatewayPattern = words(gatewayTerms);
+const bankPattern = words([...bankTerms, ...onlineBankingTerms]);
+const confirmPattern = words(confirmTerms), transferFieldPattern = words(transferFieldTerms);
+
+export type PaymentMatch = { rule_id: string; matched: string };
+/** The same first words as always: callers and scripts look for them. */
+export function paymentBlockedMessage(match: PaymentMatch): string {
+  return `${PAYMENT_BLOCKED}: payment action is platform-hard-denied. rule_id=${match.rule_id} matched="${match.matched}"`;
+}
 // Only literal data arguments may be omitted from command matching.
 // Keep command heads, shell separators, flags, executables, scripts and URLs.
 const dataExtension = /\.(?:doc|docx|xls|xlsx|ppt|pptx|pdf|md|txt|csv|json|log|ts|mjs|html|xml|png|jpg)$/i;
@@ -27,16 +50,38 @@ const executableExtension = /\.(?:exe|cmd|bat|ps1|py|js|lnk|msi)$/i;
 // A file or folder path is data: a bank or payment word in a path names a
 // document or folder, not an action. Paths of executables and scripts still match.
 const pathLike = /^(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/])|\\/;
-const shortBankDomains = ["wise.com","vib.com.vn","ocb.com.vn","acb.com.vn","msb.com.vn","shb.com.vn"];
+// wise.com only moves money, so it is treated as a gateway.
+const gatewayDomains = ["wise.com"];
+const bankDomains = ["vib.com.vn","ocb.com.vn","acb.com.vn","msb.com.vn","shb.com.vn"];
+const under = (host: string, domains: string[]) => domains.some(domain => host === domain || host.endsWith("." + domain));
+const isBankHost = (host: string) => under(host, bankDomains) || bankPattern.test(normalizePaymentText(host));
+// The host on which a customer signs in to move money, unlike the bank's public pages.
+const onlineBankingHost = /(?:^|\.)(?:online|neo|efast|ipay|omni|e-?bank[a-z0-9-]*|i-?bank[a-z0-9-]*|[a-z0-9-]*(?:digibank|netbank|banking)[a-z0-9-]*)\./;
 
-function hasBankDomain(text: string): boolean {
-  for (const match of text.matchAll(/https?:\/\/[^\s"'<>;|]+/gi)) {
-    try {
-      const host = new URL(match[0]).hostname.toLowerCase().replace(/\.$/, "");
-      if (shortBankDomains.some(domain => host === domain || host.endsWith("." + domain))) return true;
-    } catch { /* Invalid URL is not an exempt data argument. */ }
+function urlMatch(text: string): PaymentMatch | null {
+  for (const match of text.matchAll(/([a-z][a-z0-9+.-]*):\/\/[^\s"'<>;|]*/gi)) {
+    let host = "";
+    try { host = new URL(match[0]).hostname.toLowerCase().replace(/\.$/, ""); } catch { /* Not a URL: the words are still matched. */ }
+    if (under(host, gatewayDomains)) return { rule_id: "fin.gateway", matched: host };
+    if (isBankHost(host) && onlineBankingHost.test(host)) return { rule_id: "fin.online-banking", matched: host };
+    // vietcombank:// starts the bank's own app.
+    if (!/^https?$/i.test(match[1]) && bankPattern.test(normalizePaymentText(match[1]))) return { rule_id: "fin.bank-app", matched: match[1] };
   }
-  return false;
+  return null;
+}
+
+// A request or a driven browser can move money; opening a page for the user to read cannot.
+const networkCall = /(?:^|[^\w-])(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|fetch|axios|requests|httpx|aiohttp|urllib\d?|urlopen|http\.client|WebClient|HttpClient|XMLHTTP|playwright|puppeteer|selenium)(?:\.exe)?(?![\w-])/i;
+function bankCommandMatch(text: string): PaymentMatch | null {
+  if (networkCall.test(text)) {
+    for (const match of text.matchAll(/(?:[a-z0-9-]+\.)+[a-z]{2,}/gi)) {
+      if (isBankHost(match[0].toLowerCase())) return { rule_id: "fin.bank-request", matched: match[0] };
+    }
+  }
+  for (const match of text.matchAll(/[^\\/"'\r\n]+\.(?:exe|com|lnk|msi)(?![\w.-])/gi)) {
+    if (!/\.com$/i.test(match[0]) && bankPattern.test(normalizePaymentText(match[0]))) return { rule_id: "fin.bank-app", matched: match[0].trim() };
+  }
+  return null;
 }
 
 function commandMatchText(text: string): string {
@@ -101,7 +146,7 @@ function commandMatchText(text: string): string {
 // in the same command is still matched.
 const policyIdentifiers = new RegExp([
   "PAYMENT_BLOCKED",
-  "\\b(?:isPaymentAction|assertPaymentAction|assertPaymentTool|normalizePaymentText)\\b",
+  "\\b(?:isPaymentAction|paymentActionMatch|paymentControlMatch|paymentBlockedMessage|assertPaymentAction|assertPaymentTool|normalizePaymentText)\\b",
   "\\bpayment-policy(?:\\.(?:js|ts|test\\.mjs))?\\b",
   "payment action is platform-hard-denied"
 ].join("|"), "g");
@@ -109,18 +154,36 @@ function stripPolicyIdentifiers(text: string): string {
   return text.replace(policyIdentifiers, " ");
 }
 
-export function isPaymentAction(value: unknown, context: "action" | "command" = "action"): boolean {
-  if (typeof value !== "string") return false;
+/** What blocks this text and which rule says so, or null. */
+export function paymentActionMatch(value: unknown, context: "action" | "command" = "action"): PaymentMatch | null {
+  if (typeof value !== "string") return null;
   let text = value.normalize("NFKC");
   try { text = decodeURIComponent(text); } catch { /* malformed escapes remain literal */ }
   // Exempt only the two non-payment uses of checkout; other matched terms remain blocked.
   text = text.replace(/(^|[^\w])actions\/checkout(?=$|[^\w])/gi, "$1");
-  if (hasBankDomain(text)) return true;
-  if (context === "command") text = commandMatchText(stripPolicyIdentifiers(text));
-  return pattern.test(normalizePaymentText(text));
+  const url = urlMatch(text);
+  if (url) return url;
+  if (context === "command") {
+    text = stripPolicyIdentifiers(text);
+    const bank = bankCommandMatch(text);
+    if (bank) return bank;
+    text = commandMatchText(text);
+  }
+  const normalized = normalizePaymentText(text);
+  const rules: Array<[string, RegExp]> = [["fin.action", actionPattern], ["fin.gateway", gatewayPattern]];
+  if (context === "action") rules.push(["fin.confirm", confirmPattern], ["fin.transfer-field", transferFieldPattern]);
+  for (const [rule_id, rule] of rules) {
+    const found = normalized.match(rule);
+    if (found) return { rule_id, matched: found[1] };
+  }
+  return null;
+}
+export function isPaymentAction(value: unknown, context: "action" | "command" = "action"): boolean {
+  return paymentActionMatch(value, context) !== null;
 }
 export function assertPaymentAction(value: unknown, context: "action" | "command" = "action"): void {
-  if (isPaymentAction(value, context)) throw new Error(PAYMENT_BLOCKED + ": payment action is platform-hard-denied.");
+  const match = paymentActionMatch(value, context);
+  if (match) throw new Error(paymentBlockedMessage(match));
 }
 const actionKeys = new Set(["action","op","kind","tool","tool_name","toolName","method","selector","selector_id","selectorId","button","button_label","buttonLabel","label","href","target"]);
 const nestedKeys = new Set(["steps","ops","operations","nodes","calls","args","arguments","input","params"]);

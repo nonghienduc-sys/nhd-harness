@@ -1,3 +1,11 @@
+## 0.28.1
+
+- The payment block looks at the action, not at the name of a bank. A bank's name in a path, in code, in the text of a file or on a page no longer blocks, and a bank's public page opens. Payment words, payment gateways, card and account fields, a request to a bank, a bank's app and its online banking stay blocked.
+
+- The amount and the receiving account of a transfer, the button that confirms a transaction, and any button on a page that asks for the OTP of a transaction are now blocked too.
+
+- Every `PAYMENT_BLOCKED` error carries `rule_id` and the matched text.
+
 ## 0.28.0
 
 - `office_admin_release_prepare({path, doc_kind, layout})` exports the PDF itself and knows five kinds of document (`admin`, `petition`, `contract`, `charter`, `state_form`) and a single-column header. The old spelling of tone marks, attachment and form-number lines, a word broken inside a table cell and ticked boxes no longer block. Every block lists `findings` with page, position in mm, text and the rule. The duty to look at every page, the hashes and the preview step are unchanged.

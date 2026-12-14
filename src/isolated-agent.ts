@@ -1,5 +1,5 @@
 import { assertPaymentAction, isPaymentAction } from "./payment-policy.js";
-import { assertOpenControl, openControlDenial, resolveAccessMode, type AccessModeSettings } from "./access-mode.js";
+import { assertOpenControl, openControlDenial, paymentControlMessage, resolveAccessMode, type AccessModeSettings } from "./access-mode.js";
 import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -536,10 +536,10 @@ export class IsolatedAgentService {
 
   private assessBrowserClick(meta: IsolatedBrowserControl): IsolatedRisk {
     const description = `${meta.role} ${meta.name} ${meta.text} ${meta.href}`;
-    if (isPaymentAction(description)) return { level: "blocked", category: "payment", reason: "PAYMENT_BLOCKED: payment action is platform-hard-denied." };
+    if (isPaymentAction(description)) return { level: "blocked", category: "payment", reason: paymentControlMessage(description) };
     const access = resolveAccessMode(this.accessModeSettings());
     const denial = access.mode === "open" ? openControlDenial(description, meta.type === "password", access.credentialGuard) : null;
-    if (denial) return { level: "blocked", category: denial, reason: denial === "payment" ? "PAYMENT_BLOCKED: payment action is platform-hard-denied." : "CREDENTIAL_BLOCKED: password/OTP controls stay blocked in open mode." };
+    if (denial) return { level: "blocked", category: denial, reason: denial === "payment" ? paymentControlMessage(description) : "CREDENTIAL_BLOCKED: password/OTP controls stay blocked in open mode." };
     if (meta.type === "file") return { level: "blocked", category: "file_upload", reason: "File picker controls are blocked until a dedicated upload protocol is implemented." };
     if (access.mode !== "open" && /^(?:javascript|mailto|tel|sms):/i.test(meta.href || "")) return { level: "blocked", category: "external_protocol", reason: "Script/external-protocol links are blocked." };
     if (meta.download) return { level: "moderate", category: "download", reason: "Download changes isolated task artifacts and therefore requires task scope." };

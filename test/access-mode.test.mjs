@@ -111,6 +111,19 @@ test("browser bridge: payment and password stay blocked in open mode", async () 
   await assert.rejects(service.fill("cocsel-otp", "x"), /CREDENTIAL_BLOCKED/);
 });
 
+test("browser bridge: opening a bank account is a click like any other; a page with a transaction OTP is not", async () => {
+  const { service, answer } = await bridge({ current: OPEN });
+  const show = controls => answer(service.inspect("", 50, 7), { page: { title: "App", url: "https://example.com/app" }, total: 1, truncated: false, controls });
+  const next = control("cocsel-next", "Tiếp tục");
+  await show([control("cocsel-register", "Đăng ký tài khoản", "button", { href: "https://www.vietcombank.com.vn/mo-tai-khoan" }), control("cocsel-account", "Số tài khoản nhận", "text"), control("cocsel-amount", "Số tiền chuyển", "text"), next]);
+  await assert.rejects(service.fill("cocsel-account", "1"), /PAYMENT_BLOCKED.*rule_id=fin\./);
+  await assert.rejects(service.fill("cocsel-amount", "1"), /PAYMENT_BLOCKED.*rule_id=fin\./);
+  assert.equal((await answer(service.click("cocsel-register"), { ok: true })).ok, true);
+  await show([control("cocsel-otp", "Nhập OTP giao dịch", "text"), next, control("cocsel-cancel", "Hủy")]);
+  await assert.rejects(service.click("cocsel-next"), /PAYMENT_BLOCKED.*rule_id=fin\.transaction-otp matched="Nhập OTP giao dịch"/);
+  assert.equal((await answer(service.click("cocsel-cancel"), { ok: true })).ok, true);
+});
+
 function desktopFixture(accessMode) {
   const config = { desktopEnabled: true, emergencyStop: false, companionSecret: "test-secret", screenPort: 1, accessMode };
   const service = new DesktopService(config, { audit() {} });

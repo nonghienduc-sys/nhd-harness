@@ -1,5 +1,5 @@
-import { assertPaymentAction, isPaymentAction } from "./payment-policy.js";
-import { assertOpenControl, openControlDenial, resolveAccessMode, type AccessModeSettings } from "./access-mode.js";
+import { assertPaymentAction, isPaymentAction, normalizePaymentText, paymentBlockedMessage } from "./payment-policy.js";
+import { assertOpenControl, openControlDenial, paymentControlMessage, isCredentialControl, resolveAccessMode, type AccessModeSettings } from "./access-mode.js";
 import { randomBytes, createHash } from "node:crypto";
 import { realpath, stat, open, lstat, mkdir, rename, link, unlink } from "node:fs/promises";
 import path from "node:path";
@@ -755,6 +755,7 @@ export class CocCocBridgeService {
     const cached = this.resolveSelector(selectorId);
     if (cached.meta.disabled) throw new Error("Cốc Cốc control is disabled.");
     const effectiveTaskRunId = resolveTaskRunId(taskRunId);
+    this.assertNoTransactionOtp(cached.tabId, cached.meta);
     const risk = this.assessClickMeta(cached.meta);
     const authorization = this.requireAuthorization(risk, effectiveTaskRunId);
     const tabGuard = this.guardTabMutation(cached.tabId, effectiveTaskRunId, "coc_coc_click");
@@ -1155,6 +1156,7 @@ export class CocCocBridgeService {
     if (selector && selector.tabId !== tab.tabId) throw new Error("Cốc Cốc selector belongs to a different tab.");
     const expectedUrl = tab.url;
     assertPaymentAction(expectedUrl);
+    if (clickOnly || key === "ENTER") this.assertNoTransactionOtp(tab.tabId, clickOnly ? selector?.meta : undefined);
     const task = resolveTaskRunId(input.taskRunId);
     // A search query is not a message draft: agent window and task stay required, the compose lease does not.
     nativeSearch = nativeText && isSearchInputMeta(selector?.meta);
@@ -1564,13 +1566,24 @@ export class CocCocBridgeService {
     return this.issue(transport.tabId, type, payload, timeoutMs);
   }
 
+  /** A page that asks for the OTP of a transaction is one press away from moving money, whatever its button says. */
+  private assertNoTransactionOtp(tabId: number, pressed?: Omit<CocCocControl, "selectorId">) {
+    if (pressed && pressed.tag !== "button" && pressed.role !== "button" && !["submit", "button", "image"].includes(pressed.type)) return;
+    if (pressed && /^\s*(?:hủy|huỷ|đóng|quay lại|cancel|close|back)\s*$/iu.test((pressed.text || pressed.name).normalize("NFC"))) return;
+    this.prune();
+    const fields = [...this.selectors.values()].filter(item => item.tabId === tabId && ["input", "textarea"].includes(item.meta.tag)).map(item => `${item.meta.name} ${item.meta.text}`);
+    const otp = fields.find(label => isCredentialControl(label) && /\botp\b|ma xac (?:thuc|nhan)|one time code/.test(normalizePaymentText(label)));
+    if (!otp) return;
+    if (/giao dich|transaction/.test(normalizePaymentText(otp)) || fields.some(label => isPaymentAction(label))) throw new Error(paymentBlockedMessage({ rule_id: "fin.transaction-otp", matched: otp.trim().slice(0, 80) }));
+  }
+
   private assessClickMeta(meta: Omit<CocCocControl, "selectorId">): CocCocClickRisk {
     const description = `${meta.role} ${meta.name} ${meta.text} ${meta.href}`;
-    if (isPaymentAction(description)) return { level: "high", category: "payment", reason: "PAYMENT_BLOCKED: payment action is platform-hard-denied.", taskAuthorizationRequired: true, hardDenied: true };
+    if (isPaymentAction(description)) return { level: "high", category: "payment", reason: paymentControlMessage(description), taskAuthorizationRequired: true, hardDenied: true };
     const access = resolveAccessMode(this.accessModeSettings());
     if (access.mode === "open") {
       const denial = openControlDenial(description, meta.type === "password", access.credentialGuard);
-      if (denial) return { level: "high", category: denial, reason: denial === "payment" ? "PAYMENT_BLOCKED: payment action is platform-hard-denied." : "Password/OTP controls stay blocked in open mode.", taskAuthorizationRequired: true, hardDenied: true };
+      if (denial) return { level: "high", category: denial, reason: denial === "payment" ? paymentControlMessage(description) : "Password/OTP controls stay blocked in open mode.", taskAuthorizationRequired: true, hardDenied: true };
     }
     if (/^javascript:/i.test(meta.href)) return { level: "critical", category: "script_protocol", reason: "Script-protocol navigation is never allowed.", taskAuthorizationRequired: true, hardDenied: true };
     if (/^tel:/i.test(meta.href)) return { level: "high", category: "call", reason: "Phone/voice call protocol is platform-hard-denied.", taskAuthorizationRequired: true, hardDenied: true };
@@ -1630,13 +1643,13 @@ export class CocCocBridgeService {
     if (risk.level === "low") return null;
     const access = resolveAccessMode(this.accessModeSettings());
     if (access.mode === "open") {
-      if (risk.reason.startsWith("PAYMENT_BLOCKED") || ["payment", "transfer", "purchase"].includes(risk.category)) throw new Error("PAYMENT_BLOCKED: payment action is platform-hard-denied; it remains blocked in open mode.");
+      if (risk.reason.startsWith("PAYMENT_BLOCKED") || ["payment", "transfer", "purchase"].includes(risk.category)) throw new Error(`${risk.reason.startsWith("PAYMENT_BLOCKED") ? risk.reason : `PAYMENT_BLOCKED: payment action is platform-hard-denied. rule_id=fin.${risk.category}`}; it remains blocked in open mode.`);
       if (access.credentialGuard && risk.category === "credentials") throw new Error("CREDENTIAL_BLOCKED: password/OTP controls stay blocked in open mode.");
       return taskRunId && this.taskAuthorizations ? this.taskAuthorizations.active(taskRunId) : null;
     }
     if (risk.level === "critical") throw new Error(`Cốc Cốc action is blocked by workstation safety policy: ${risk.reason}`);
     if (risk.hardDenied || isHardDeniedCapability(risk.category)) {
-      if (risk.reason.startsWith("PAYMENT_BLOCKED")) throw new Error("PAYMENT_BLOCKED: payment action is platform-hard-denied and outside the durable task objective; it remains blocked.");
+      if (risk.reason.startsWith("PAYMENT_BLOCKED")) throw new Error(`${risk.reason}; it is outside the durable task objective and remains blocked.`);
       throw new Error(`Cốc Cốc high-risk '${risk.category}' action is platform-hard-denied and outside the durable task objective; it remains blocked.`);
     }
     if (!taskRunId || !this.taskAuthorizations) {

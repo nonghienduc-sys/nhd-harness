@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isPaymentAction, assertPaymentAction, assertPaymentTool } from '../dist/payment-policy.js';
+import { isPaymentAction, paymentActionMatch, assertPaymentAction, assertPaymentTool } from '../dist/payment-policy.js';
 import { Store } from '../dist/db.js';
 import { FileService } from '../dist/files.js';
 import { TerminalService } from '../dist/terminal.js';
 
 test('Unicode, tokens, camelCase, snake_case, URL and non-payment checkout exceptions', () => {
-  for (const s of ['Thanh toán','THANH TOAN','chuyển khoản','CHUYEN_TIEN','nạp tiền','đặt hàng','giao dịch tài chính','ＰＡＹＭＥＮＴ','payNow','place-order','wireTransfer','internet_banking','Vietcombank','https://momo.vn','https://example.test/%74hanh%20toan','VNPay','ZaloPay','Stripe']) {
+  for (const s of ['Thanh toán','THANH TOAN','chuyển khoản','CHUYEN_TIEN','nạp tiền','đặt hàng','giao dịch tài chính','ＰＡＹＭＥＮＴ','payNow','place-order','wireTransfer','https://momo.vn','https://example.test/%74hanh%20toan','VNPay','ZaloPay','Stripe']) {
     assert.throws(() => assertPaymentAction(s), /PAYMENT_BLOCKED/, s);
   }
   for (const s of ['momentum','striped','checkoutable','git checkout main','actions/checkout@v4','npm test']) {
@@ -97,7 +97,9 @@ test('A2: non-data tokens, actual payment commands and URL domains remain blocke
   for (const [word,domain] of [['wise','wise.com'],['vib','vib.com.vn'],['ocb','ocb.com.vn'],['acb','acb.com.vn'],['msb','msb.com.vn'],['shb','shb.com.vn']]) {
     assert.equal(isPaymentAction(word), false, word);
     assert.equal(isPaymentAction('python '+word+'.py','command'), false, word);
-    assert.throws(()=>assertPaymentAction('https://'+domain+'/'),/PAYMENT_BLOCKED/);
+    // A bank's public page opens; wise.com only moves money.
+    assert.equal(isPaymentAction('https://'+domain+'/'),word==='wise',domain);
+    assert.throws(()=>assertPaymentAction('https://online.'+domain+'/'),/PAYMENT_BLOCKED/);
     assert.throws(()=>assertPaymentAction('curl https://api.'+domain+'/','command'),/PAYMENT_BLOCKED/);
   }
 });
@@ -124,4 +126,39 @@ test('commands quoting the policy\'s own identifiers are not payment actions; re
   for (const s of blocked) assert.equal(isPaymentAction(s, 'command'), true, s);
   // Action context (UI labels, URLs) is unchanged.
   assert.equal(isPaymentAction('PAYMENT_BLOCKED pay now'), true);
+});
+
+test('0.28.1: the name of a bank is not a payment', () => {
+  const commands = [
+    'python -I "D:\\Hồ sơ\\Ngân hàng\\PVcomBank\\sua_word.py"',
+    'python -I "D:\\Hồ sơ\\Agribank\\sua_word.py"',
+    'SKIP = {"AGRIBANK", "PVCOMBANK"}\nfor d in root.iterdir():\n    if d.name in SKIP: continue',
+    'Add-Content -Path "D:\\x\\NHAT_KY.md" -Value "Gặp Agribank, ngân hàng hỏi vốn góp vốn của thành viên" -Encoding utf8',
+    'Start-Process "https://techcombank.com/khach-hang-doanh-nghiep/huong-dan-mo-tai-khoan"',
+    'Start-Process https://www.vietcombank.com.vn/'
+  ];
+  for (const s of commands) assert.equal(paymentActionMatch(s, 'command'), null, s);
+  for (const s of ['Đăng ký tài khoản https://pvconnect-biz.pvcombank.com.vn/register', 'button Đăng ký tài khoản ngân hàng', 'link Agribank', 'https://www.agribank.com.vn/vn/ngan-hang-so/internet-banking'])
+    assert.equal(paymentActionMatch(s), null, s);
+  assert.doesNotThrow(() => assertPaymentTool('coc_coc_tab', { action: 'open', url: 'https://techcombank.com/thong-tin/huong-dan' }));
+});
+test('0.28.1: payment actions stay blocked and name their rule', () => {
+  const expected = [
+    ['button Chuyển tiền', 'action', 'fin.action', 'chuyen tien'],
+    ['button Xác nhận giao dịch', 'action', 'fin.confirm', 'xac nhan giao dich'],
+    ['text Số tiền cần chuyển', 'action', 'fin.transfer-field', 'so tien can chuyen'],
+    ['text Số tài khoản nhận', 'action', 'fin.transfer-field', 'so tai khoan nhan'],
+    ['text Tài khoản thụ hưởng', 'action', 'fin.transfer-field', 'tai khoan thu huong'],
+    ['https://paypal.com', 'action', 'fin.gateway', 'paypal'],
+    ['https://vcbdigibank.vietcombank.com.vn/', 'action', 'fin.online-banking', 'vcbdigibank.vietcombank.com.vn'],
+    ['requests.post("https://api.techcombank.com.vn/v1/x")', 'command', 'fin.bank-request', 'api.techcombank.com.vn'],
+    ['curl vietcombank.com.vn', 'command', 'fin.bank-request', 'vietcombank.com.vn'],
+    ['Start-Process "D:\\Tools\\Vietcombank.exe"', 'command', 'fin.bank-app', 'Vietcombank.exe'],
+    ['Start-Process vietcombank://home', 'command', 'fin.bank-app', 'vietcombank'],
+    ['Add-Content x.txt Agribank; pay now', 'command', 'fin.action', 'pay now']
+  ];
+  for (const [text, context, rule_id, matched] of expected) {
+    assert.deepEqual(paymentActionMatch(text, context), { rule_id, matched }, text);
+    assert.throws(() => assertPaymentAction(text, context), error => error.message.startsWith('PAYMENT_BLOCKED: ') && error.message.includes('rule_id=' + rule_id) && error.message.includes('matched="' + matched + '"'), text);
+  }
 });
