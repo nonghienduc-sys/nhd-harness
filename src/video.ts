@@ -608,6 +608,11 @@ export class VideoService {
     const keyframes = visualSource
       ? await this.extractKeyframes(visualSource, info.duration, jobDir, mode, input.maxKeyframes)
       : [];
+    // v0.28.4: a video on the web can be fetched again at any time (ensureVisual), so the downloaded copy is not kept once its keyframes exist.
+    let keptVisual = visualSource;
+    if (normalized.sourceType === "url" && visualSource && visualSource.startsWith(jobDir + sep) && basename(visualSource).toLowerCase().startsWith("visual.")) {
+      try { unlinkSync(visualSource); keptVisual = null; } catch { /* still open: keep it */ }
+    }
     const chunkSeconds = mode === "fast" ? 75 : mode === "deep" ? 25 : 45;
     const timeline = buildTimeline(transcriptResult.transcript, keyframes, info.duration, chunkSeconds);
     const manifest: VideoManifest = {
@@ -626,7 +631,7 @@ export class VideoService {
       transcript: transcriptResult.transcript,
       keyframes,
       timeline,
-      visualSource,
+      visualSource: keptVisual,
       metadata: normalized.sourceType === "url"
         ? { extractor: (info as any).extractor, live: (info as any).live, subtitleLanguages: (info as any).subtitleLanguages, automaticCaptionLanguages: (info as any).automaticCaptionLanguages }
         : { subtitleStreams: (info as any).subtitleStreams, audioPresent: info.audioPresent, fps: info.fps },

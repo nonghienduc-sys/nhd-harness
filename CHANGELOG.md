@@ -1,3 +1,7 @@
+## 0.28.4
+
+- video_understand no longer keeps the downloaded copy of an online video after it has taken the keyframes, and the downloaded audio was already removed. A later frame or context call fetches the video again.
+
 ## 0.28.3
 
 - Online video (Facebook included) works when yt-dlp is installed at D:\NHD-Runtimes\yt-dlp\yt-dlp.exe or in WinGet Links, even if it is not on the PATH the harness started with.
