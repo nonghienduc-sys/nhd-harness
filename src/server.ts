@@ -60,6 +60,7 @@ import { ResultPayloadGatewayService } from "./result-payload-gateway.js";
 import { SbceProcess, resolveSbceMode } from "./sbce-process.js";
 import { ProjectRagService } from "./project-rag.js";
 import { ProjectRagWatcher, ragWatchStatePath } from "./project-rag-watch.js";
+import { startRecentFiles } from "./recent-files.js";
 import { brainModeFile, isBrainOnlyTransport, readBrainMode, writeBrainMode } from "./brain-only.js";
 
 const config = loadConfig();
@@ -992,6 +993,11 @@ const onListening = () => {
   if (recoveredTaskRuns > 0) store.audit("task_runtime", "restart_recovery", { recovered: recoveredTaskRuns });
   try { files.startWatch(config.projectWorkspaceRoot); }
   catch (watchError) { store.audit("index_watch_start", "degraded", { root: config.projectWorkspaceRoot, error: watchError instanceof Error ? watchError.message : String(watchError) }); }
+  // v0.29.0: chỉ mục tệp vừa lưu chạy nền (NHD_RECENT_FILES=off để tắt; NHD_RECENT_ROOTS="a;b" để đổi nơi theo dõi).
+  if (process.env.NHD_RECENT_FILES !== "off") {
+    try { startRecentFiles(config.dataDir, (process.env.NHD_RECENT_ROOTS ?? "").split(";").map((x) => x.trim()).filter(Boolean)); }
+    catch (error) { store.audit("recent_files", "start_failed", { error: error instanceof Error ? error.message : String(error) }); }
+  }
   store.audit("runtime", "started", runtimeLifecycle.status());
   if (config.tunnelEnabled && !config.emergencyStop) void tunnel.start().catch((error) => store.audit("tunnel_supervisor", "start_failed", { error: error instanceof Error ? error.message : String(error) }));
 };

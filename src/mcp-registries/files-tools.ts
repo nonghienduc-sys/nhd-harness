@@ -5,6 +5,7 @@ import type { SkillCategory } from "../skills.js";
 import { DECISION_STATUSES } from "../project.js";
 import { receiptWrite } from "../receipt-write.js";
 import { deleteMany } from "../housekeeping.js";
+import { recentFilesInstance } from "../recent-files.js";
 import { resolveTaskRunId } from "../resource-guard.js";
 import type { ContentBlock } from "../document.js";
 import { readOnly, preview, destructive, navigation, result, failure, type ToolRegistryContext } from "./shared.js";
@@ -64,6 +65,17 @@ export function registerFilesTools(ctx: ToolRegistryContext) {
       if (action === "stop") return result(files.stopWatch(root));
       if (!path) throw new Error("path is required for refresh.");
       return result(await files.refreshIndexPath(path));
+    } catch (e) { return failure(e); }
+  });
+
+  // v0.29.0: tệp vừa lưu / tìm theo tên tức thì, từ chỉ mục nền (Desktop, Documents, Downloads, ổ D...).
+  server.registerTool("fs_recent", { description: "Find files the user saved: newest first, or by name words (accents optional). Instant, from a background index; use before any drive scan.", inputSchema: { query: z.string().max(200).optional(), hours: z.number().min(0).max(87600).optional(), ext: z.string().max(100).optional(), type: z.enum(["file", "directory", "any"]).optional(), root: z.string().optional(), limit: z.number().int().min(1).max(200).optional(), op: z.enum(["tim", "trang_thai"]).optional() }, annotations: readOnly }, async ({ op, ...input }) => {
+    try {
+      const rf = recentFilesInstance();
+      if (op === "trang_thai") return result(rf ? rf.status() : { running: false, note: "Chỉ mục tệp vừa lưu chưa chạy." });
+      if (!rf) return result({ hits: [], note: "Chỉ mục tệp vừa lưu chưa chạy: dùng fs_list name+recursive trên thư mục hẹp." });
+      const found = rf.find(input);
+      return result({ ...found, hits: found.hits.filter((hit) => { try { files.resolvePath(hit.path); return true; } catch { return false; } }) });
     } catch (e) { return failure(e); }
   });
 

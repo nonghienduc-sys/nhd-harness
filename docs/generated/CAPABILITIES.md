@@ -2,8 +2,8 @@
 
 > GENERATED FILE. Do not maintain tool counts or capability policy by hand. Regenerate with `npm run docs:architecture` and verify with `npm run docs:architecture:check`.
 
-- Version: 0.28.7
-- Registered tools: 173
+- Version: 0.29.0
+- Registered tools: 174
 - Registration source: `src/mcp-registries/*.ts`
 - Capability policy source: `src/capability-registry.ts`
 - Runtime truth: `/api/tools` and `tool_governor action=capabilities`
@@ -17,7 +17,7 @@
 | Desktop | 4 |
 | Document | 7 |
 | Execution | 5 |
-| Filesystem | 14 |
+| Filesystem | 15 |
 | Intake | 1 |
 | Isolated Agent | 15 |
 | Local AI | 4 |
@@ -103,6 +103,7 @@
 | `fs_preview_move` | Files | Filesystem | write | background | mutation | yes | no | write | Preview a local file move. This never changes the file. |
 | `fs_preview_write` | Files | Filesystem | write | background | mutation | yes | no | write | Preview a local file write. This never changes the file. |
 | `fs_read` | Files | Filesystem | read | background | read-only | no | no | none | Read a bounded UTF-8 line range from a local text or code file. Secrets are redacted. |
+| `fs_recent` | Files | Filesystem | read | background | read-only | no | no | none | Find files the user saved: newest first, or by name words (accents optional). Instant, from a background index; use before any drive scan. |
 | `fs_search` | Files | Filesystem | read | background | read-only | no | no | none | Search the local SQLite file index. Run fs_index when results are empty or stale. |
 | `fs_stat` | Files | Filesystem | read | background | read-only | no | no | none | Read metadata and SHA-256 for a local path. |
 | `intake_files` | Media | Intake | intake | background | read-only | no | no | intake | Inspect approved read-only document inboxes, list recent completed files, or wait for a new stable file. This never exposes the whole user profile. |

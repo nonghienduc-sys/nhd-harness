@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "version": "0.28.7",
+  "version": "0.29.0",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
     "executionPlan": "src/execution-planner.ts"
   },
-  "toolCount": 173,
+  "toolCount": 174,
   "registryDomains": {
     "Browser": 29,
     "Context": 17,
     "Delegation": 4,
     "Execution": 42,
-    "Files": 34,
+    "Files": 35,
     "Media": 19,
     "Office": 23,
     "Self-Evolution": 5
@@ -23,7 +23,7 @@
     "Desktop": 4,
     "Document": 7,
     "Execution": 5,
-    "Filesystem": 14,
+    "Filesystem": 15,
     "Intake": 1,
     "Isolated Agent": 15,
     "Local AI": 4,
@@ -43,7 +43,7 @@
     "desktop": 4,
     "intake": 2,
     "mixed": 38,
-    "read": 49,
+    "read": 50,
     "screen": 4,
     "skills": 6,
     "terminal": 6,
@@ -51,7 +51,7 @@
     "write": 26
   },
   "lanes": {
-    "background": 100,
+    "background": 101,
     "either": 58,
     "isolated": 15
   },
@@ -59,7 +59,7 @@
     "destructive": 13,
     "dynamic": 3,
     "mutation": 37,
-    "read-only": 116,
+    "read-only": 117,
     "reversible": 4
   },
   "backgroundLane": {
@@ -1150,6 +1150,20 @@
       "runtimeRequirements": [],
       "annotation": "readOnly",
       "description": "Read a bounded UTF-8 line range from a local text or code file. Secrets are redacted."
+    },
+    {
+      "name": "fs_recent",
+      "registryDomain": "Files",
+      "group": "Filesystem",
+      "permission": "read",
+      "lane": "background",
+      "risk": "read-only",
+      "mutation": false,
+      "destructive": false,
+      "openWorld": false,
+      "runtimeRequirements": [],
+      "annotation": "readOnly",
+      "description": "Find files the user saved: newest first, or by name words (accents optional). Instant, from a background index; use before any drive scan."
     },
     {
       "name": "fs_search",
