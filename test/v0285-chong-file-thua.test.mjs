@@ -28,7 +28,7 @@ test('v0.28.5 terminal chặn xóa hàng loạt và ghi đè nhật ký', () => 
   assert.ok(terminalFileRuleViolation(inScratch));
 });
 
-test('v0.28.5 Housekeeping dọn đúng chỗ, không đụng thứ khác', () => {
+test('v0.28.5 Housekeeping dọn đúng chỗ, không đụng thứ khác', async () => {
   const base = mkdtempSync(join(tmpdir(), 'nhd-hk-test-'));
   try {
     const old = new Date(Date.now() - 20 * 86400000);
@@ -44,7 +44,7 @@ test('v0.28.5 Housekeeping dọn đúng chỗ, không đụng thứ khác', () =
     mk(join(scratch, 'viec-moi'), 'a.txt', false);
     const recycled = [];
     const hk = new Housekeeping({ backupDir: backups, dataDir: join(base, 'data'), tempDir: temp, scratchRoot: scratch, recycle: (p) => { recycled.push(...p); return { ok: p, failed: [] }; } });
-    const r = hk.run();
+    const r = await hk.run();
     assert.equal(r.temp_xoa, 1);
     assert.equal(existsSync(join(temp, 'nhd-old-run-AbC123')), false);
     assert.equal(existsSync(join(temp, 'nhd-new-run-XyZ789')), true);

@@ -1,3 +1,7 @@
+## 0.28.6
+
+- The clean-up no longer holds the harness while it sends files to the Recycle Bin. In 0.28.5 its first run blocked other calls for about 68 seconds while 1,878 old backups went to the Recycle Bin, and a long fs_delete_many op=xoa did the same.
+
 ## 0.28.5
 
 - Rules against stray files left by AI work, in the harness instructions for every client. Scratch work goes in a folder per task under the scratch root (config `scratchRoot`, default D:\_nhd_tmp\viec), which the instructions name, and a task folder left alone for 3 days goes to the Recycle Bin.

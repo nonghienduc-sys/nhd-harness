@@ -7,7 +7,9 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, sep } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+const execFileAsync = promisify(execFile);
 import { randomBytes } from "node:crypto";
 
 /** Thư mục tạm theo việc: config scratchRoot, trống thì D:\\_nhd_tmp\\viec. */
@@ -55,7 +57,8 @@ export function terminalFileRuleViolation(command: string, scratchRoots: string[
 
 type RecycleResult = { ok: string[]; failed: { path: string; error: string }[] };
 /** Cho tệp/thư mục vào Thùng rác Windows (lấy lại được). */
-export function moveToRecycleBin(paths: string[]): RecycleResult {
+// v0.28.6: chạy PowerShell không chặn: bản 0.28.5 dùng spawnSync làm harness đứng 68 s khi cho 1.878 tệp vào Thùng rác.
+export async function moveToRecycleBin(paths: string[]): Promise<RecycleResult> {
   if (!paths.length) return { ok: [], failed: [] };
   if (process.platform !== "win32") throw new Error("Thùng rác chỉ có trên Windows.");
   const work = join(tmpdir(), "nhd-recycle-" + randomBytes(3).toString("hex"));
@@ -71,7 +74,7 @@ export function moveToRecycleBin(paths: string[]): RecycleResult {
       "ConvertTo-Json @($res) -Compress | Set-Content -LiteralPath '" + out + "' -Encoding UTF8",
     ].join("\r\n");
     writeFileSync(script, "\uFEFF" + ps, "utf8");
-    spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], { windowsHide: true, timeout: 15 * 60_000 });
+    try { await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], { windowsHide: true, timeout: 15 * 60_000 }); } catch { /* đọc kết quả bên dưới */ }
     if (!existsSync(out)) return { ok: [], failed: paths.map(path => ({ path, error: "PowerShell không trả kết quả" })) };
     const parsed = JSON.parse(readFileSync(out, "utf8").replace(/^\uFEFF/, ""));
     const rows: { path: string; ok: boolean; error: string }[] = Array.isArray(parsed) ? parsed : [parsed];
@@ -93,7 +96,7 @@ const mb = (b: number) => Math.round(b / 1048576 * 10) / 10;
 export interface HousekeepingOptions {
   backupDir: string; dataDir: string; tempDir?: string; scratchRoot?: string;
   tempMaxAgeHours?: number; backupMaxAgeDays?: number; scratchIdleDays?: number;
-  recycle?: (paths: string[]) => RecycleResult; now?: () => number;
+  recycle?: (paths: string[]) => RecycleResult | Promise<RecycleResult>; now?: () => number;
 }
 export interface HousekeepingReport { at: string; temp_xoa: number; temp_mb: number; sao_luu_thung_rac: number; sao_luu_mb: number; viec_thung_rac: string[]; loi: string[]; ms: number }
 
@@ -103,14 +106,17 @@ export class Housekeeping {
   last: HousekeepingReport | null = null;
   constructor(private readonly o: HousekeepingOptions) {}
 
-  run(): HousekeepingReport {
+  private running = false;
+  async run(): Promise<HousekeepingReport> {
     const started = Date.now(), now = (this.o.now ?? Date.now)();
     const recycle = this.o.recycle ?? moveToRecycleBin;
     const r: HousekeepingReport = { at: new Date(now).toISOString(), temp_xoa: 0, temp_mb: 0, sao_luu_thung_rac: 0, sao_luu_mb: 0, viec_thung_rac: [], loi: [], ms: 0 };
     const tempDir = this.o.tempDir ?? tmpdir();
     const tempCut = now - (this.o.tempMaxAgeHours ?? 24) * 3_600_000;
     let tempBytes = 0;
+    let seen = 0;
     for (const name of list(tempDir)) {
+      if (++seen % 50 === 0) await new Promise(r => setImmediate(r)); // nhường cho yêu cầu khác
       if (Date.now() - started > 180_000) { r.loi.push("temp: hết giờ, lần sau dọn tiếp"); break; }
       if (!isHarnessTempName(name)) continue;
       const p = join(tempDir, name);
@@ -130,7 +136,7 @@ export class Housekeeping {
       try { const st = lstatSync(p); if (st.isFile() && st.mtimeMs < backupCut) { oldBackups.push(p); backupBytes += st.size; } } catch { /* bỏ qua */ }
     }
     if (oldBackups.length) {
-      const res = recycle(oldBackups.slice(0, 5_000));
+      const res = await recycle(oldBackups.slice(0, 5_000));
       r.sao_luu_thung_rac = res.ok.length; r.sao_luu_mb = res.failed.length ? 0 : mb(backupBytes);
       for (const f of res.failed.slice(0, 5)) r.loi.push("sao lưu " + basename(f.path) + ": " + f.error);
     }
@@ -138,7 +144,7 @@ export class Housekeeping {
     const scratchCut = now - (this.o.scratchIdleDays ?? 3) * 86_400_000;
     const idle = list(root).map(n => join(root, n)).filter(p => { try { return lstatSync(p).isDirectory() && treeStats(p).newest < scratchCut; } catch { return false; } });
     if (idle.length) {
-      const res = recycle(idle);
+      const res = await recycle(idle);
       r.viec_thung_rac = res.ok.map(p => basename(p));
       for (const f of res.failed.slice(0, 5)) r.loi.push("việc " + basename(f.path) + ": " + f.error);
     }
@@ -154,7 +160,7 @@ export class Housekeeping {
   }
 
   start(firstDelayMs = 180_000, everyMs = 6 * 3_600_000) {
-    const tick = () => { try { this.run(); } catch (e) { console.error("Housekeeping failed:", e); } };
+    const tick = () => { if (this.running) return; this.running = true; this.run().catch(e => console.error("Housekeeping failed:", e)).finally(() => { this.running = false; }); };
     const first = setTimeout(tick, firstDelayMs); first.unref();
     const every = setInterval(tick, everyMs); every.unref();
     this.timers.push(first, every);
@@ -169,13 +175,13 @@ const plans = new Map<string, Plan>();
 type FindLike = { resolvePath(p: string): string; find(root: string, name: string, o: { limit?: number; maxMs?: number; type?: "file" | "directory" | "any"; recursive?: boolean }): Promise<{ entries: { path: string }[]; timed_out?: boolean }> };
 export interface DeleteManyInput { op: "xem" | "xoa"; ma?: string; paths?: string[]; root?: string; name?: string; recursive?: boolean; type?: "file" | "directory" | "any"; older_than_days?: number; limit?: number }
 
-export async function deleteMany(files: FindLike, input: DeleteManyInput, recycle: (p: string[]) => RecycleResult = moveToRecycleBin) {
+export async function deleteMany(files: FindLike, input: DeleteManyInput, recycle: (p: string[]) => RecycleResult | Promise<RecycleResult> = moveToRecycleBin) {
   for (const [k, v] of plans) if (v.expires < Date.now()) plans.delete(k);
   if (input.op === "xoa") {
     const plan = input.ma ? plans.get(input.ma) : undefined;
     if (!plan) throw new Error("Không có danh sách với mã này (hết hạn 15 phút hoặc đã dùng). Gọi lại op:'xem'.");
     plans.delete(input.ma!);
-    const res = recycle(plan.paths);
+    const res = await recycle(plan.paths);
     return { da_cho_vao_thung_rac: res.ok.length, loi: res.failed.slice(0, 20), ghi_chu: "Tệp nằm trong Thùng rác, lấy lại được." };
   }
   let found: string[] = []; let timedOut = false;
