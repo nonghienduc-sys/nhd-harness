@@ -1,3 +1,7 @@
+## 0.28.3
+
+- Online video (Facebook included) works when yt-dlp is installed at D:\NHD-Runtimes\yt-dlp\yt-dlp.exe or in WinGet Links, even if it is not on the PATH the harness started with.
+
 ## 0.28.2
 
 - Four faults from the error log of 15/12. `fs_list({path, name, recursive:true})` finds files and folders by name in a whole drive, skips libraries and caches, and stops before the code_run time runs out with what it found (`timed_out`, `remaining_dirs`). All of D: takes about 18 s, where a recursive Get-ChildItem ran past the limit. A code_run that runs out of time while scanning says so.

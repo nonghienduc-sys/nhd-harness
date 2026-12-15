@@ -233,7 +233,9 @@ export class VideoService {
     mkdirSync(this.cacheRoot, { recursive: true });
     this.ffmpeg = commandPath("ffmpeg.exe", "NHD_FFMPEG_PATH") ?? commandPath("ffmpeg", "NHD_FFMPEG_PATH");
     this.ffprobe = commandPath("ffprobe.exe", "NHD_FFPROBE_PATH") ?? commandPath("ffprobe", "NHD_FFPROBE_PATH");
-    this.ytdlp = commandPath("yt-dlp.exe", "NHD_YTDLP_PATH") ?? commandPath("yt-dlp", "NHD_YTDLP_PATH");
+    // v0.28.3: yt-dlp không cần nằm trong PATH của tiến trình harness; bản cài sẵn ở D:\NHD-Runtimes hoặc WinGet Links cũng được.
+    this.ytdlp = commandPath("yt-dlp.exe", "NHD_YTDLP_PATH") ?? commandPath("yt-dlp", "NHD_YTDLP_PATH")
+      ?? [resolve("D:\\NHD-Runtimes\\yt-dlp\\yt-dlp.exe"), resolve(String(process.env.LOCALAPPDATA ?? ""), "Microsoft\\WinGet\\Links\\yt-dlp.exe")].find((path) => existsSync(path)) ?? null;
     this.python = resolveNhdPython();
     this.transcriberScript = resolve(process.cwd(), "skills", "video-understanding", "scripts", "transcribe_local.py");
     let localAsr = false;
