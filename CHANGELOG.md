@@ -1,3 +1,13 @@
+## 0.28.2
+
+- Four faults from the error log of 15/12. `fs_list({path, name, recursive:true})` finds files and folders by name in a whole drive, skips libraries and caches, and stops before the code_run time runs out with what it found (`timed_out`, `remaining_dirs`). All of D: takes about 18 s, where a recursive Get-ChildItem ran past the limit. A code_run that runs out of time while scanning says so.
+
+- A command written as powershell -Command "..." lost $_ and every $name, because the PowerShell that runs terminal commands expanded them first. That wrapper is now removed and the inner command runs as written.
+
+- A search results page (Google, Bing, DuckDuckGo, Cốc Cốc) is no longer blocked by the words searched for, so web_search for "vay vốn ... thanh toán" works. Every other address in the same text is still checked.
+
+- withTab: t.read() still gives the first 20 000 characters but logs when the page is longer; t.read(n, {from}) reads on and t.readAll() reads the whole page. coc_coc_snapshot takes from and returns totalChars (extension 0.5.28).
+
 ## 0.28.1
 
 - The payment block looks at the action, not at the name of a bank. A bank's name in a path, in code, in the text of a file or on a page no longer blocks, and a bank's public page opens. Payment words, payment gateways, card and account fields, a request to a bank, a bank's app and its online banking stay blocked.

@@ -261,7 +261,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
     const expire = () => {
       const where = whereStuck();
       emit({ type: "log", text: "Kẹt ở: " + where });
-      return finish({ ok: false, error: `Quá thời gian ${timeoutMs} ms, đã dừng tiến trình mã. Kẹt ở: ${where}.` }, undefined, true);
+      return finish({ ok: false, error: `Quá thời gian ${timeoutMs} ms, đã dừng tiến trình mã. Kẹt ở: ${where}.` + scanHint(where) }, undefined, true);
     };
     let wall = setTimeout(expire, timeoutMs);
     const cancel = () => void finish({ ok: false, error: `Đã hủy. Lúc hủy: ${whereStuck()}.` });
@@ -406,6 +406,13 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
   });
 }
 
+/** v0.28.2: quét cả ổ bằng lệnh terminal hay vượt giờ; chỉ cách làm xong đúng hạn. */
+export function scanHint(where: string): string {
+  return /terminal_execute|fs_list|fs_search|python_run/.test(String(where))
+    ? " Nếu đang quét cả ổ hay thư mục lớn: dùng fs_list({path:'D:\\\\', name:'*từ khóa*', recursive:true}), tự dừng trước khi hết giờ và trả phần đã thấy; việc nhiều phút thì chạy trong job()."
+    : "";
+}
+
 /** NHD_CODE_RUN_ANSWER_MS is for tests. */
 export const answerWithinMs = () => Number(process.env.NHD_CODE_RUN_ANSWER_MS) || CODE_RUN_LIMITS.answerWithinMs;
 
@@ -415,6 +422,11 @@ export function withTimeLeft(name: string, args: Record<string, unknown>, leftMs
     // Chờ lâu hơn phần còn lại của lượt gọi thì lượt chờ lại tự thành một việc nền nữa.
     const left = Math.max(0, Math.floor((answerLeftMs - 2_000) / 1000));
     return { ...args, max_s: Math.min(typeof args.max_s === "number" ? args.max_s : 45, left) };
+  }
+  if (name === "fs_list" && (args.recursive === true || typeof args.name === "string")) {
+    // Quét cả cây dừng trước khi lượt code_run hết giờ, để còn trả phần đã thấy.
+    const left = Math.max(1, Math.floor((leftMs - 3_000) / 1000));
+    return { ...args, max_s: Math.min(typeof args.max_s === "number" ? args.max_s : 40, left) };
   }
   if (name !== "pdf_document" || args.action !== "ocr") return args;
   const left = Math.min(1_800, Math.max(1, Math.floor((leftMs - 5_000) / 1000)));

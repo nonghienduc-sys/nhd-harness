@@ -48,9 +48,33 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
   const tabOf = (tabId, browser) => {
     const inspect = (args) => retry("coc_coc_inspect", { tab_id: tabId, browser, ...args });
     const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.floor(Number(v) || lo)));
+    let warned = false;
     return {
       tabId, browser, inspect,
-      read: async (maxChars = 20000) => String((await inspect({ op: "snapshot", max_chars: clamp(maxChars, 1000, 100000) })).text ?? "").slice(0, Math.max(0, maxChars)),
+      // v0.28.2: read() is the first 20 000 chars and says so in the logs when the page is longer.
+      read: async (maxChars = 20000, { from = 0 } = {}) => {
+        const at = Math.max(0, Math.floor(Number(from) || 0));
+        const r = await inspect({ op: "snapshot", max_chars: clamp(maxChars, 1000, 100000), ...(at ? { from: at } : {}) });
+        if (at && r.from === undefined) throw new Error("Tiện ích Chrome chưa đọc tiếp từ giữa trang được (cần bản 0.5.28). Dùng t.read(100000) để lấy 100.000 ký tự đầu.");
+        const text = String(r.text ?? "").slice(0, Math.max(0, maxChars));
+        const total = Number(r.totalChars) || 0;
+        if (!at && !warned && (total > text.length || (!total && text.length >= maxChars))) {
+          warned = true;
+          console.log("Trang " + (total ? "dài " + total + " ký tự" : "có thể dài hơn") + ", t.read() mới lấy " + text.length + ". Đọc hết: t.readAll(); đọc tiếp: t.read(n, {from: " + text.length + "}).");
+        }
+        return text;
+      },
+      readAll: async ({ max = 1000000 } = {}) => {
+        let out = "";
+        for (let i = 0; i < 100 && out.length < max; i++) {
+          const r = await inspect({ op: "snapshot", max_chars: 100000, ...(out.length ? { from: out.length } : {}) });
+          if (out.length && r.from === undefined) { console.log("Tiện ích Chrome cũ: chỉ đọc được " + out.length + " ký tự đầu."); break; }
+          const part = String(r.text ?? "");
+          out += part;
+          if (!part || !(Number(r.totalChars) > out.length)) break;
+        }
+        return out.slice(0, max);
+      },
       controls: async (query, limit = 200) => (await inspect({ op: "inspect", limit: clamp(limit, 1, 500), ...(query ? { query: String(query) } : {}) })).controls || [],
       // dy > 0 goes down. selectorId: any item inside the list or chat to move. Two stops in a row is the real end, because feeds load late.
       scroll: async (dy = 800, { selectorId, dx, times = 1, delay = 800 } = {}) => {
@@ -129,7 +153,7 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
 const NOTES: Record<string, string> = {
   coc_coc_browsers: "Returns {browsers:[{browserId,browser,label,userAgent}]}. chromeId() picks the installed Google Chrome.",
   coc_coc_tab: "list returns {tabs:[{tabId,browserId,url,title}]}; open returns {tab_id,da_noi}. da_noi:false = wait and reuse tab_id, never open again. Use active:false, agent_window:true. close keeps a tab with unsent text (unsaved_changes) unless accept_dialog:true, which drops that text. A tab belongs to the task that opened it (list shows chu, cua_minh); other tasks get tab_cua_viec_khac on click/type/navigate/close. Closing a tab outside the agent window that the harness did not open needs allow_user_tab:true. Prefer withTab().",
-  coc_coc_inspect: "inspect returns {controls:[{selectorId,tag,role,name,text,value,href}]}, cut silently at limit; snapshot returns {text}; needs tab_id and browser. selectorId expires on redraw: inspect again. Background tabs cannot take screenshots.",
+  coc_coc_inspect: "inspect returns {controls:[{selectorId,tag,role,name,text,value,href}]}, cut silently at limit; snapshot returns {text,totalChars,from}; from reads on past max_chars (100000). In withTab, t.read() is the first 20000 chars: t.read(n,{from}) or t.readAll() for long pages. Needs tab_id and browser. selectorId expires on redraw: inspect again. Background tabs cannot take screenshots.",
   coc_coc_click: "Do not click again when clicked is true or unknown; inspect first.",
   coc_coc_action: "press needs key; type is ASCII only; x_ratio needs selector_id, plus key when action is press. Do not repeat when the result is unknown.",
   coc_coc_fill: "Facebook/Draft.js editors: mode:paste, clear_first:true, then read the text back.",
@@ -137,7 +161,7 @@ const NOTES: Record<string, string> = {
   coc_coc_upload_file: "Business Suite: method:debugger without selector.",
   web_search: "Returns {source,results:[{title,url,snippet}],note?}. Takes 1-10 s. Use it instead of opening Google in a tab, then web_read the pages you need. Snippets can be old or wrong: read the page before quoting a number.",
   web_read: "Returns {title,url,text,chars,truncated,note?}. Public pages only: for sign-in or JavaScript pages use withTab. Read several at once with Promise.allSettled, and return only the lines you need.",
-  fs_list: "Returns {entries:[{name,path,type,size,modifiedAt}]}.",
+  fs_list: "Returns {entries:[{name,path,type,size,modifiedAt}]}. name:'*GDPX*' with recursive:true searches the whole tree by name and returns {entries,timed_out,remaining_dirs,note}; it stops before code_run time runs out and keeps what it found.",
   fs_read: "Returns {text,redacted}. Default is lines 1-400 only: pass end_line for more. Never write back text with [REDACTED].",
   fs_search: "Returns {hits:[{path,excerpt}]} from an index that can be stale.",
   pdf_document: "Local PDFs. inspect returns {pages,scannedPages}. read takes start_page,end_page and returns {pages:[{page,text}],nextCursor:{startPage}|null,scannedPages?}. ocr is for scans: pages, or start_page/end_page, or neither = every scanned page; a PNG/JPG path needs no pages. It reads page by page, stops before the script's time runs out and returns {pages:[{page,text,confidence}],complete,unfinishedPages?,failedPages?}. A page takes 5-120 s. complete:false = call again with pages: r.unfinishedPages. Over 3 scanned pages use job: await job(async ({path}) => { const all = []; let pages; do { const r = await tools.pdf_document({action:'ocr', path, pages}); all.push(...r.pages); pages = r.unfinishedPages; } while (pages); return all; }, {task:'Đọc PDF scan', args:{path}}). Check names and numbers against the image.",
@@ -155,7 +179,7 @@ const NOTES: Record<string, string> = {
   print_duplex_plan: "Returns {plan_id,paper_sheets,passes:[{pass,side,pages,sheets}],instructions}. Tell the user instructions.truoc_luot_1, then print_pass({plan_id, pass:1}), one pass per code_run: pass 2 only after the user says the paper is back in the tray. BLANK_PAGES names pages to remove first.",
   print_pass: "Returns tell_user: say it to the user as is. PRINTER_OFFLINE or PRINTER_BUSY = nothing was sent. PRINT_NOT_QUEUED or PASS_ALREADY_SENT = ask what came out before again:true.",
   fs_stat: "Returns {type,size,hash}.",
-  terminal_execute: "PowerShell 5.1: no && or ||.",
+  terminal_execute: "PowerShell 5.1: no && or ||. It is already PowerShell: write the command itself, not powershell -Command \"...\". Whole-drive name search: fs_list({path, name, recursive:true}).",
   python_run: "Returns {code,stdout,stderr,json?}; json when stdout is JSON. args is a global in the code. Non-zero code does not throw. Isolated: sys.path.insert(0, dir) to import local modules.",
   fs_grep: "For files too long for fs_read. Returns {hitCount,returned,passages:[{from,to,hits,text}]}; each line of text starts with its number.",
   video_queue: "xem returns {videos:[{phim,trang_thai,percent,eta,loi}]}; them/bo need ten = film folder; han_dang gio_dang:[{ten,luc:'2026-12-14T19:30'}] returns {canh_bao}. Films take hours: never wait for one.",

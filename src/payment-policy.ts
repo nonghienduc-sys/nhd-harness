@@ -154,10 +154,15 @@ function stripPolicyIdentifiers(text: string): string {
   return text.replace(policyIdentifiers, " ");
 }
 
+// v0.28.2: a search results page only reads. What was searched for is not an action, so only
+// the address before "?" is matched. Any other address in the same text is still matched.
+const SEARCH_PAGE = /https?:\/\/(?:www\.)?(?:google\.[a-z.]+\/search|bing\.com\/search|duckduckgo\.com\/(?:html\/)?|coccoc\.com\/search|search\.yahoo\.com\/search)\?[^\s"'<>]*/gi;
+
 /** What blocks this text and which rule says so, or null. */
 export function paymentActionMatch(value: unknown, context: "action" | "command" = "action"): PaymentMatch | null {
   if (typeof value !== "string") return null;
   let text = value.normalize("NFKC");
+  text = text.replace(SEARCH_PAGE, (url) => url.split("?")[0]);
   try { text = decodeURIComponent(text); } catch { /* malformed escapes remain literal */ }
   // Exempt only the two non-payment uses of checkout; other matched terms remain blocked.
   text = text.replace(/(^|[^\w])actions\/checkout(?=$|[^\w])/gi, "$1");

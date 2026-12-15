@@ -27,6 +27,19 @@ export type TerminalServiceOptions = {
 // v0.24.47: lệnh chỉ đọc/đếm tệp → gợi ý code_run (không cần preview/token, 1 lượt).
 /** Without it Windows PowerShell 5.1 answers in the OEM code page and Vietnamese file names arrive broken, even when the command itself is ASCII. */
 const UTF8_PREAMBLE = "$utf8 = New-Object System.Text.UTF8Encoding($false); [Console]::InputEncoding = $utf8; [Console]::OutputEncoding = $utf8; $OutputEncoding = $utf8; ";
+/**
+ * v0.28.2: terminal_execute already runs PowerShell. In powershell -Command "..." the outer
+ * PowerShell expands $_ and every $name inside the double quotes before the inner one runs, so
+ * the inner command gets ".FullName" instead of "$_.FullName". Run the inner command directly.
+ */
+export function unwrapNestedPowerShell(command: string): string | null {
+  const m = /^\s*(?:&\s*)?(?:powershell|pwsh)(?:\.exe)?((?:\s+-(?:NoProfile|NoLogo|NonInteractive|Sta|Mta|ExecutionPolicy\s+\w+|WindowStyle\s+\w+|InputFormat\s+\w+|OutputFormat\s+\w+))*)\s+-(?:Command|c)\s+"([\s\S]*)"\s*$/i.exec(command);
+  if (!m || !m[2].includes("$")) return null;
+  const inner = m[2];
+  // A bare quote left inside means the outer string closed early: keep such a command as written.
+  if (inner.replace(/\x60[\s\S]|""/g, "").includes('"')) return null;
+  return inner.replace(/""|\x60(["$\x60])/g, (_all: string, ch?: string) => ch ?? '"');
+}
 const CODE_RUN_ADVICE = "Read-only file inspection: prefer one code_run (tools.fs_list/fs_read/fs_search), no preview/token needed.";
 const READ_ONLY_CMDLETS = new Set(["get-childitem","gci","ls","dir","get-content","gc","cat","type","select-string","sls","measure-object","measure","sort-object","sort","select-object","select","where-object","where","?","foreach-object","foreach","%","format-table","ft","format-list","fl","group-object","group","test-path","get-item","gi","resolve-path","split-path","join-path","out-string","get-filehash","convertto-json","write-output","echo"]);
 export function isReadOnlyFileInspection(command: string): boolean {
@@ -113,6 +126,7 @@ export class TerminalService {
   }
 
   preview(command: string, cwd = "D:\\", timeoutSeconds = 120, environment: Record<string, string> = {}, taskRunId?: string, wordCleanup = true) {
+    command = unwrapNestedPowerShell(command) ?? command;
     if (this.config.emergencyStop || !this.config.terminalEnabled) throw new Error("Terminal is disabled.");
     if (!command.trim() || command.length > 20_000) throw new Error("Command is empty or too long.");
     const workdir = this.files.resolvePath(cwd);

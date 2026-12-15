@@ -1121,10 +1121,10 @@ export class CocCocBridgeService {
     return this.agentPageInfo(response.result, tab);
   }
 
-  async snapshot(tabId?: number, maxChars = 50_000, browser?: string) {
+  async snapshot(tabId?: number, maxChars = 50_000, browser?: string, from = 0) {
     const tab = this.chooseSpecificTab(tabId, browser);
     const boundedMax = Math.max(1_000, Math.min(maxChars, 100_000));
-    const response = await this.issue(tab.tabId, "snapshot", { maxChars: boundedMax }, 10_000);
+    const response = await this.issue(tab.tabId, "snapshot", { maxChars: boundedMax, ...(from > 0 ? { from: Math.floor(from) } : {}) }, 10_000);
     if (!response.ok) throw new Error(response.error || "Cốc Cốc page snapshot failed.");
     this.store.audit("coc_coc_snapshot", "success", { tabId: tab.tabId, url: tab.url, maxChars: boundedMax });
     const raw = response.result as Record<string, unknown> | undefined;

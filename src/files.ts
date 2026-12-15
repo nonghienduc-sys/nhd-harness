@@ -1,5 +1,6 @@
 import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, copyFileSync, watch, type FSWatcher } from "node:fs";
 import { createHash } from "node:crypto";
+import { opendir } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import JSZip from "jszip";
 import ExcelJS from "exceljs";
@@ -16,6 +17,15 @@ import {
 } from "./resource-guard.js";
 import { assertNoIntroducedRedaction, nowIso, redact, redactWithFlag, sha256 } from "./security.js";
 
+/** v0.28.2: tên cần tìm. Có * hoặc ? thì so cả tên, không thì tìm chuỗi con; không phân biệt hoa thường. */
+export function findNamePattern(name: string): RegExp {
+  const text = String(name ?? "").normalize("NFC").trim() || "*";
+  const escaped = text.replace(/[.+^$()|[\]{}\\]/g, "\\$&");
+  if (!/[*?]/.test(text)) return new RegExp(escaped, "iu");
+  return new RegExp("^" + escaped.replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "iu");
+}
+// Thư mục chỉ chứa thư viện hay bộ nhớ đệm: bỏ qua khi quét cả cây cho nhanh.
+const FIND_SKIP_DIR = /^(?:site-packages|__pycache__|\.venv|venv|\.tox|\.mypy_cache|\.pytest_cache|\.gradle|\.m2|\.nuget)$/i;
 const SECRET_NAME = /(^|[._-])(env|ssh|credential|credentials|secret|secrets|password|passwd|token|apikey|api-key|cookie|cookies)([._-]|$)/i;
 const EXCLUDED_DIR = /(^|\\|\/)(\$RECYCLE\.BIN|System Volume Information|node_modules|\.git|AppData-Moved|WebView2|browser|cache)(\\|\/|$)/i;
 const TEXT_EXT = new Set([".txt", ".md", ".json", ".toml", ".yaml", ".yml", ".xml", ".html", ".css", ".js", ".jsx", ".ts", ".tsx", ".py", ".ps1", ".psm1", ".cs", ".java", ".go", ".rs", ".sql", ".csv"]);
@@ -116,6 +126,45 @@ export class FileService {
       const stat = statSync(full);
       return { name: entry.name, path: full, type: entry.isDirectory() ? "directory" : "file", size: stat.size, modifiedAt: stat.mtime.toISOString() };
     });
+  }
+
+  /** v0.28.2: tìm tệp/thư mục theo tên trong cả cây, có hạn giờ. Hết giờ thì trả phần đã thấy (timed_out) thay vì để code_run quá thời gian. */
+  async find(root: string, name: string, options: { limit?: number; maxMs?: number; type?: "file" | "directory" | "any"; recursive?: boolean } = {}) {
+    const start = this.resolvePath(root);
+    if (!statSync(start).isDirectory()) throw new Error("path phải là một thư mục.");
+    const limit = Math.min(Math.max(Math.trunc(options.limit ?? 200), 1), 2000);
+    const began = Date.now();
+    const until = began + Math.min(Math.max(Math.trunc(options.maxMs ?? 40_000), 1_000), 600_000);
+    const want = findNamePattern(name);
+    const type = options.type ?? "any";
+    const entries: Array<{ name: string; path: string; type: "file" | "directory" }> = [];
+    const queue: string[] = [start];
+    let next = 0, scanned = 0, skipped = 0, unreadable = 0, seen = 0, timedOut = false;
+    outer: while (next < queue.length) {
+      if (Date.now() >= until) { timedOut = true; break; }
+      const dir = queue[next++];
+      try {
+        const handle = await opendir(dir, { bufferSize: 128 });
+        scanned++;
+        for await (const entry of handle) {
+          if ((++seen & 511) === 0 && Date.now() >= until) { timedOut = true; break outer; }
+          if (entry.isSymbolicLink() || SECRET_NAME.test(entry.name)) continue;
+          const path = join(dir, entry.name);
+          const isDir = entry.isDirectory();
+          if (isDir && (FIND_SKIP_DIR.test(entry.name) || EXCLUDED_DIR.test(path))) { skipped++; continue; }
+          if (want.test(entry.name.normalize("NFC")) && (type === "any" || (type === "directory") === isDir)) {
+            entries.push({ name: entry.name, path, type: isDir ? "directory" : "file" });
+            if (entries.length >= limit) break outer;
+          }
+          if (isDir && options.recursive !== false) queue.push(path);
+        }
+      } catch { unreadable++; }
+    }
+    const remaining = queue.length - next;
+    const note = timedOut
+      ? "Hết giờ: mới quét " + scanned + " thư mục, còn " + remaining + ". Thu hẹp path, hoặc chạy trong job() với max_s lớn hơn."
+      : entries.length >= limit ? "Đủ " + limit + " kết quả thì dừng: tăng limit hoặc thu hẹp name." : undefined;
+    return { entries, scanned_dirs: scanned, skipped_dirs: skipped, unreadable_dirs: unreadable, timed_out: timedOut, remaining_dirs: remaining, elapsed_ms: Date.now() - began, ...(note ? { note } : {}) };
   }
 
   stat(path: string) {
