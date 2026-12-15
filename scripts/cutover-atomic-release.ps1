@@ -81,7 +81,8 @@ try{
 
   # Samples run first on the current release, so a sample that was already broken cannot cause a false rollback.
   if(-not $Emergency){$sample=Guard @('thu');if(-not $sample.ok){throw "Sample checks fail before cutover: $($sample.text)"}}
-  $gateArgs=@('khoi_dong')
+  # Wait for running code_run calls to finish, even in an emergency: a restart under them leaves tabs open and answers Bad Gateway.
+  $gateArgs=@('khoi_dong','--cho','180')
   if($LockOwner){$gateArgs+=@('--ai',$LockOwner)}
   if($Emergency){$gateArgs+=@('--khan',$Emergency)}
   $gate=Guard $gateArgs

@@ -186,6 +186,15 @@ export function restartBlockers(root = ROOT, { now = new Date(), emergency = '',
   return blockers;
 }
 
+/** Lượt code_run đang chạy trên harness hiện tại. Không hỏi được (harness đang tắt) thì coi như không có. */
+export async function runningCodeRuns(port = 39100) {
+  try {
+    const response = await fetch('http://127.0.0.1:' + port + '/api/code-run/runs', { signal: AbortSignal.timeout(3000) });
+    const body = await response.json();
+    return (Array.isArray(body.runs) ? body.runs : []).filter(run => run.status === 'running').map(run => oneLine(run.task || run.id));
+  } catch { return []; }
+}
+
 // ---- Thử sau khởi động ----
 async function tool(name, args) {
   const response = await fetch('http://127.0.0.1:39104/mcp', { method: 'POST', signal: AbortSignal.timeout(60_000),
@@ -295,7 +304,7 @@ const HELP = `node scripts/harness-guard.mjs <lệnh>
   giu --ai "Claude" --viec "sửa gì"     giữ khóa trước khi sửa harness (mã thoát 3: AI khác đang sửa)
   nha --ai "Claude"                     nhả khóa khi xong
   luu --ai "Claude" [--tieu_de ".."] [--ky "dòng cuối"]  quét rồi commit tại chỗ, không push
-  khoi_dong [--ai ".."] [--khan "lý do"] kiểm điều kiện khởi động lại (mã thoát 1: chưa được)
+  khoi_dong [--ai ".."] [--khan "lý do"] [--cho 180] kiểm điều kiện khởi động lại, gồm lượt code_run đang chạy (mã thoát 1: chưa được)
   thu                                   thử 3 việc mẫu sau khởi động
   trang                                 ghi lại trang tình hình`;
 
@@ -315,7 +324,15 @@ async function cli() {
   else if (command === 'luu') { console.log(JSON.stringify(autoCommit(root, { title: text('tieu_de'), trailer: text('ky'), force: !!text('tieu_de'), ai: text('ai') }))); page(); }
   else if (command === 'khoi_dong') {
     if (args.khan === true) throw new Error('--khan cần lý do.');
-    const blockers = restartBlockers(root, { emergency: text('khan'), ai: text('ai') });
+    // 15/12: khởi động lại giữa một lượt code_run làm lượt đó báo Bad Gateway và bỏ lại tab đã mở. --cho N: chờ tối đa N giây cho các lượt đang chạy xong.
+    const waitS = Math.min(Math.max(Number(text('cho')) || 0, 0), 600);
+    let blockers;
+    for (const end = Date.now() + waitS * 1000; ;) {
+      const busy = await runningCodeRuns();
+      blockers = [...restartBlockers(root, { emergency: text('khan'), ai: text('ai') }), ...(busy.length ? ['Còn ' + busy.length + ' lượt code_run đang chạy: ' + busy.slice(0, 3).join(', ') + '.'] : [])];
+      if (!blockers.length || Date.now() >= end) break;
+      await wait(5000);
+    }
     if (text('khan')) log(root, 'khoi_dong_khan', { ly_do: oneLine(args.khan), blockers });
     if (blockers.length) { console.error(blockers.join('\n')); process.exitCode = 1; } else console.log('Khởi động lại được.');
   } else if (command === 'thu') { const r = await smoke(root); console.log(JSON.stringify(r, null, 2)); if (!r.ok) process.exitCode = 1; }
