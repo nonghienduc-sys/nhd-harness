@@ -155,11 +155,13 @@ export class DocTools {
   }
 
   async fixRunts(input: any) {
+    if (input.check_only) return this.checkRunts(input.path, input);
+    if (!input.out) throw new DocToolError("OUT_REQUIRED", "Cần out (tệp ghi ra), hoặc check_only:true để chỉ kiểm.");
     this.assertWrite();
     const from = this.source(input.path, [".docx"]), asked = this.target(input.out, from, ".docx");
     return this.settle(this.jobs.start("office_fix_runts", input.timeout_s ?? 180, async ctl => {
       const src = ctl.take(from), made = join(ctl.dir, "out.docx"), pdf = join(ctl.dir, "out.pdf"), show = input.render_pages !== false;
-      const step = { do: "fix_runts", min_words: input.min_words ?? 2, min_ratio: input.min_ratio ?? 0.25, max_condense_pt: input.max_condense_pt ?? 0.3,
+      const step = { do: "fix_runts", min_words: input.min_words ?? 3, min_ratio: input.min_ratio ?? 0.25, max_condense_pt: input.max_condense_pt ?? 0.3,
         all: input.scope === "all", widow_orphan: input.widow_orphan !== false, sign: Buffer.from(SIGNATURE, "utf8").toString("base64") };
       const { runts } = await ctl.word([step, { do: "save_docx", to: made }, ...(show ? [{ do: "export_pdf", to: pdf }] : [])], src);
       const [before, after] = (await ctl.python("docx_info", { paths: [src, made] })).files;
@@ -168,6 +170,27 @@ export class DocTools {
       const seen = show && changed.length ? await ctl.python("pdf_pages_view", { path: pdf, pages: changed, dpi: 100, max_width: 900 }) : null;
       return { ...runts, shapes_before: before.shapes, shapes_after: after.shapes, ...this.named(asked, ctl.give(made, asked)), ...(seen ? { images: seen.images } : {}) };
     }));
+  }
+
+  /** Paragraphs whose last line holds fewer than min_words words (chữ mồ côi), measured by Word; changes nothing. */
+  async checkRunts(path: string, input: any = {}) {
+    this.assertPrograms();
+    const from = this.source(path, [".docx"]), min = input.min_words ?? 3;
+    return this.settle(this.jobs.start("office_check_runts", input.timeout_s ?? 180, async ctl => {
+      const step = { do: "fix_runts", check_only: true, min_words: min, min_ratio: input.min_ratio ?? 0.25, max_condense_pt: 0,
+        all: input.scope === "all", widow_orphan: false, sign: Buffer.from(SIGNATURE, "utf8").toString("base64") };
+      const { runts } = await ctl.word([step], ctl.take(from));
+      const found: any[] = runts.needs_review ?? [];
+      return { checked: runts.checked, pages: runts.pages_before, runts: found.filter(r => r.last_line_words < min), short_lines: found.filter(r => r.last_line_words >= min) };
+    }));
+  }
+
+  /** checkRunts for the release gate: waits for Word and fails closed. */
+  async adminRunts(path: string): Promise<{ runts: any[]; short_lines: any[] }> {
+    const view: any = await this.checkRunts(path);
+    if (view.status === "done") return view;
+    if (view.status === "failed" || view.status === "killed") throw new DocToolError(String(view.error_code), String(view.error_message), { job_id: view.job_id });
+    throw new DocToolError("RUNT_CHECK_RUNNING", "Word còn đang kiểm chữ mồ côi. Chờ job xong rồi gọi lại đúng lệnh này.", { job_id: view.job_id, next: view.next });
   }
 
   async viewPages(action: "pdf_pages_view" | "pdf_contact_sheet", input: any, signal?: AbortSignal) {

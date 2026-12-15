@@ -1,3 +1,9 @@
+## 0.28.7
+
+- Rule against orphan words (chữ mồ côi) in Word files: a paragraph must not end in a line of only 1-2 words, as in a contract where "đốc" of "Giám đốc" fell onto a line of its own. `office_admin_release_prepare` now asks Word for such lines first and blocks with RUNT_LINES, listing page and text; `accept_runts:true` keeps them only when the user wants that.
+
+- `office_fix_runts` gains `check_only:true`, which lists the lines and writes nothing, and now treats a last line of 2 words as too short (min_words default 3). The harness instructions tell every client to run it after writing a .docx.
+
 ## 0.28.6
 
 - The clean-up no longer holds the harness while it sends files to the Recycle Bin. In 0.28.5 its first run blocked other calls for about 68 seconds while 1,878 old backups went to the Recycle Bin, and a long fs_delete_many op=xoa did the same.

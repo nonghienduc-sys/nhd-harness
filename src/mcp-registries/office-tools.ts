@@ -36,17 +36,21 @@ export function registerOfficeTools(ctx: ToolRegistryContext) {
   // Canonical managed release: every formal-document publishing path must use these
   // tools. Generic DOCX editors may only produce drafts; no tool here signs or issues.
   stepTools(server)("office_admin_release_prepare",
-    "Check an administrative DOCX and open its release review (draft only, fail closed). Runs the ND30 audit, exports the PDF with Word unless pdf_path is given, measures the header rules on the PDF, compares the text and renders every page into a hash-bound receipt. Never signs or approves. doc_kind: admin (issued by an organisation, default) | petition (personal request) | contract | charter | state_form (form set by the State). layout: two_column_table | single_column. exempt_paragraphs: phrases whose paragraphs skip the justify and size checks. A block lists findings with page, mm, text and rule.",
+    "Check an administrative DOCX and open its release review (draft only, fail closed). Runs the ND30 audit, exports the PDF with Word unless pdf_path is given, measures the header rules on the PDF, compares the text and renders every page into a hash-bound receipt. Never signs or approves. doc_kind: admin (issued by an organisation, default) | petition (personal request) | contract | charter | state_form (form set by the State). layout: two_column_table | single_column. exempt_paragraphs: phrases whose paragraphs skip the justify and size checks. A block lists findings with page, mm, text and rule. Blocks with RUNT_LINES while a paragraph ends in a line of 1-2 words: fix with office_fix_runts or reword; accept_runts:true only if the user wants them kept.",
     {
       path: z.string().min(1).optional(), candidate_path: z.string().min(1).optional().describe("Old name of path"), pdf_path: z.string().min(1).optional(),
-      classification: z.enum(["government_admin", "cooperative_admin_style"]).optional(), ...adminRules, explain: z.boolean().optional(),
+      classification: z.enum(["government_admin", "cooperative_admin_style"]).optional(), ...adminRules, explain: z.boolean().optional(), accept_runts: z.boolean().optional(),
     },
     reversibleMutation,
-    async ({ path, candidate_path, pdf_path, classification = "cooperative_admin_style", explain = true, ...rules }) => {
+    async ({ path, candidate_path, pdf_path, classification = "cooperative_admin_style", explain = true, accept_runts = false, ...rules }) => {
       const asked = path ?? candidate_path;
       if (!asked) throw new DocToolError("PATH_REQUIRED", "Cần path của tệp DOCX.");
       const docx = files.resolvePath(asked);
       await office.read(docx);
+      if (!accept_runts) {
+        const check = await docs.adminRunts(docx);
+        if (check.runts.length) throw new DocToolError("RUNT_LINES", `Còn ${check.runts.length} đoạn có dòng cuối chỉ 1-2 chữ (chữ mồ côi). Chạy office_fix_runts, đoạn nào còn thì viết gọn câu, rồi gọi lại.`, { runts: check.runts.slice(0, 20), next: "office_fix_runts" });
+      }
       const pdf = pdf_path ? files.resolvePath(pdf_path) : await docs.adminPdf(docx, join(adminReleaseGate.reviewDir, "pdf"));
       try {
         const { findings, ...review } = await adminReleaseGate.prepare(docx, pdf, classification, { ...ruleOptions(rules), python: config.documentTemplateTools?.python });

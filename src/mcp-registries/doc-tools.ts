@@ -36,8 +36,8 @@ export function registerDocTools(ctx: ToolRegistryContext) {
   add("office_word_job_status", "Status and result of a Word job; wait_s waits for it.", { job_id: z.string(), wait_s: z.number().int().min(0).max(DOC_WAIT_S).optional() }, readOnly, input => docs.jobStatus(input.job_id, input.wait_s));
   add("office_word_kill_mine", "Stop one Word job and only the Word it started.", { job_id: z.string() }, destructive, input => docs.killJob(input.job_id));
   add("office_open_for_user", "Open a document on the user's screen; a downloaded file opens as an unblocked copy.", { path, app: z.enum(["word", "excel", "powerpoint", "foxit"]).optional() }, reversibleMutation, input => docs.openForUser(input));
-  add("office_fix_runts", "Fix last lines of one short word in a .docx, measured by Word; undone if pages grow or the signature moves.", {
-    path, out: z.string(), min_words: z.number().int().min(1).max(5).optional(), min_ratio: z.number().min(0).max(0.5).optional(), max_condense_pt: z.number().min(0).max(0.3).optional(),
+  add("office_fix_runts", "Find and fix paragraphs whose last line has only 1-2 words (chữ mồ côi) in a .docx, measured by Word; a fix is undone if pages grow or the signature moves. check_only:true lists them and writes nothing (no out).", {
+    path, out: z.string().optional(), check_only: z.boolean().optional(), min_words: z.number().int().min(1).max(5).optional(), min_ratio: z.number().min(0).max(0.5).optional(), max_condense_pt: z.number().min(0).max(0.3).optional(),
     scope: z.enum(["body", "all"]).optional(), widow_orphan: z.boolean().optional(), render_pages: z.boolean().optional(), timeout_s,
   }, reversibleMutation, input => docs.fixRunts(input));
 

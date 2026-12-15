@@ -54,10 +54,10 @@ function Get-LastLine($d, $range, [string]$text, [double]$full, [double]$left, [
 function Repair-Runts($d, $s) {
   $u = New-Object System.Text.UTF8Encoding $false
   $sign = [regex]::new($u.GetString([Convert]::FromBase64String([string]$s.sign)), 'IgnoreCase')
-  $min = [int]$s.min_words; $share = [double]$s.min_ratio; $max = [double]$s.max_condense_pt; $all = [bool]$s.all
+  $min = [int]$s.min_words; $share = [double]$s.min_ratio; $max = [double]$s.max_condense_pt; $all = [bool]$s.all; $check = [bool]$s.check_only
   $inv = [Globalization.CultureInfo]::InvariantCulture
   $pagesBefore = [int]$d.ComputeStatistics(2)
-  if ($s.widow_orphan) { $d.Content.ParagraphFormat.WidowControl = -1 }
+  if ($s.widow_orphan -and -not $check) { $d.Content.ParagraphFormat.WidowControl = -1 }
   $d.Repaginate()
   $paras = @($d.Paragraphs | ForEach-Object { $_ })
   $texts = @($paras | ForEach-Object { ([string]$_.Range.Text) -replace "[\r\a]+$", '' })
@@ -90,6 +90,8 @@ function Repair-Runts($d, $s) {
     $bad = { param($l) (-not $l.single) -and ($l.words -lt $min -or $l.ratio -lt $share) }
     if (-not (& $bad $line)) { continue }
     $note = [ordered]@{ page = [int]$d.Range($range.End - 1, $range.End - 1).Information(3); text = $text.Trim().Substring(0, [Math]::Min(30, $text.Trim().Length)); last_line_words = $line.words; last_line_ratio = [Math]::Round($line.ratio, 2) }
+    # check_only: list it, change nothing.
+    if ($check) { $review += $note; continue }
     $how = ''; $why = ''
     $good = { (-not (& $bad (Get-LastLine $d $range ((([string]$range.Text) -replace "[\r\a]+$", '')) $full $left $min $share))) }
     $safe = { $now = & $layout; ($now -eq $base) -or (([int]($now -split ':')[0]) -lt $basePages) }
