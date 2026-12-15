@@ -111,7 +111,7 @@ try{
     fastFailureCountZero=([int]$ready.fast.failureCount -eq 0)
   }
   $ok=$true;foreach($v in $assertions.Values){if(-not [bool]$v){$ok=$false}}
-  if(-not $ok){throw 'Post-cutover atomic release assertions failed.'}
+  if(-not $ok){$failedNames=@($assertions.GetEnumerator()|Where-Object{-not [bool]$_.Value}|ForEach-Object{$_.Key}) -join ',';throw "Post-cutover atomic release assertions failed: $failedNames"}
   $sample=Guard @('thu')
   if(-not $sample.ok -and -not $Emergency){throw "Sample checks failed after cutover: $($sample.text)"}
   $receipt=[ordered]@{ok=$true;releaseId=$ReleaseId;version=$targetVersion;at=(Get-Date).ToUniversalTime().ToString('o');recoveryMs=[math]::Round($sw.Elapsed.TotalMilliseconds,1);before=[ordered]@{releaseId=$beforeState.current.id;version=$beforeState.current.version;backendPid=$backendPid;mainPid=$mainPid;supervisorPid=$supervisorPid;tunnelPid=$tunnelPid;connectedAt=$connectedAt};after=[ordered]@{releaseId=$identity.release.active.id;version=$after.version;backendPid=$after.runtime.pid;mainPid=$after.runtime.parentPid;supervisorPid=$after.tunnel.supervisor.pid;tunnelPid=$after.tunnel.pid;connectedAt=$after.tunnel.connectedAt;generation=$identity.release.generation};assertions=$assertions;rollback=[ordered]@{version=$identity.rollbackVersion;path=$identity.rollbackPath;releaseId=$identity.release.previous.id};fastState=$ready.fast.state;failureCount=$ready.fast.failureCount;log=$LogPath}
