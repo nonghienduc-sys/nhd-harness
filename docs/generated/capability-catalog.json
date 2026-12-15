@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "version": "0.28.4",
+  "version": "0.28.5",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
     "executionPlan": "src/execution-planner.ts"
   },
-  "toolCount": 171,
+  "toolCount": 173,
   "registryDomains": {
     "Browser": 29,
     "Context": 17,
     "Delegation": 4,
     "Execution": 42,
-    "Files": 32,
+    "Files": 34,
     "Media": 19,
     "Office": 23,
     "Self-Evolution": 5
@@ -23,7 +23,7 @@
     "Desktop": 4,
     "Document": 7,
     "Execution": 5,
-    "Filesystem": 12,
+    "Filesystem": 14,
     "Intake": 1,
     "Isolated Agent": 15,
     "Local AI": 4,
@@ -48,15 +48,15 @@
     "skills": 6,
     "terminal": 6,
     "video": 9,
-    "write": 24
+    "write": 26
   },
   "lanes": {
-    "background": 98,
+    "background": 100,
     "either": 58,
     "isolated": 15
   },
   "risks": {
-    "destructive": 11,
+    "destructive": 13,
     "dynamic": 3,
     "mutation": 37,
     "read-only": 116,
@@ -968,6 +968,22 @@
       "description": "Reserve/release Background or Isolated execution capacity for parallel task steps. Background concurrency is dynamic (bounded by hardware/policy) and Isolated has one slot by default. Reservations have TTL, renew idempotently, require an active durable task, require owner task_run_id on release, and never authorize workstation actions."
     },
     {
+      "name": "fs_append",
+      "registryDomain": "Files",
+      "group": "Filesystem",
+      "permission": "write",
+      "lane": "background",
+      "risk": "destructive",
+      "mutation": false,
+      "destructive": true,
+      "openWorld": false,
+      "runtimeRequirements": [
+        "write"
+      ],
+      "annotation": "destructive",
+      "description": "Append text to a file. Shared logs are append-only."
+    },
+    {
       "name": "fs_apply_delete",
       "registryDomain": "Files",
       "group": "Filesystem",
@@ -1014,6 +1030,22 @@
       ],
       "annotation": "destructive",
       "description": "Apply a previously previewed file write using its unexpired one-time confirmation token."
+    },
+    {
+      "name": "fs_delete_many",
+      "registryDomain": "Files",
+      "group": "Filesystem",
+      "permission": "write",
+      "lane": "background",
+      "risk": "destructive",
+      "mutation": true,
+      "destructive": true,
+      "openWorld": false,
+      "runtimeRequirements": [
+        "write"
+      ],
+      "annotation": "destructive",
+      "description": "Delete many paths to the Recycle Bin: op=xem lists and returns ma, then op=xoa with ma."
     },
     {
       "name": "fs_index",

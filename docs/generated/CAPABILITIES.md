@@ -2,8 +2,8 @@
 
 > GENERATED FILE. Do not maintain tool counts or capability policy by hand. Regenerate with `npm run docs:architecture` and verify with `npm run docs:architecture:check`.
 
-- Version: 0.28.4
-- Registered tools: 171
+- Version: 0.28.5
+- Registered tools: 173
 - Registration source: `src/mcp-registries/*.ts`
 - Capability policy source: `src/capability-registry.ts`
 - Runtime truth: `/api/tools` and `tool_governor action=capabilities`
@@ -17,7 +17,7 @@
 | Desktop | 4 |
 | Document | 7 |
 | Execution | 5 |
-| Filesystem | 12 |
+| Filesystem | 14 |
 | Intake | 1 |
 | Isolated Agent | 15 |
 | Local AI | 4 |
@@ -91,9 +91,11 @@
 | `execution_lock` | Execution | Execution | mixed | background | read-only | no | no | none | List/acquire/release task-scoped canonical resource locks across Background and Isolated lanes. Read locks may coexist; same-holder locks renew/upgrade idempotently; write/exclusive locks prevent cross-lane and cross-tool collisions. Release requires the owning task_run_id. Locks are metadata, not authorization. |
 | `execution_route` | Execution | Execution | mixed | background | read-only | no | no | none | Choose Background or Isolated for one task step. Background is selected for structured/non-GUI work; GUI/foreground/visual/canvas/drag-drop/native-dialog work is routed to Isolated. Planning never executes work or grants authorization. |
 | `execution_scheduler` | Execution | Execution | mixed | background | read-only | no | no | none | Reserve/release Background or Isolated execution capacity for parallel task steps. Background concurrency is dynamic (bounded by hardware/policy) and Isolated has one slot by default. Reservations have TTL, renew idempotently, require an active durable task, require owner task_run_id on release, and never authorize workstation actions. |
+| `fs_append` | Files | Filesystem | write | background | destructive | no | no | write | Append text to a file. Shared logs are append-only. |
 | `fs_apply_delete` | Files | Filesystem | write | background | destructive | yes | no | write | Apply a previously previewed file delete using its unexpired one-time confirmation token. |
 | `fs_apply_move` | Files | Filesystem | write | background | destructive | yes | no | write | Apply a previously previewed file move using its unexpired one-time confirmation token. |
 | `fs_apply_write` | Files | Filesystem | write | background | destructive | yes | no | write | Apply a previously previewed file write using its unexpired one-time confirmation token. |
+| `fs_delete_many` | Files | Filesystem | write | background | destructive | yes | no | write | Delete many paths to the Recycle Bin: op=xem lists and returns ma, then op=xoa with ma. |
 | `fs_index` | Files | Filesystem | read | background | read-only | no | no | none | Index supported code, text, DOCX, XLSX, PPTX, and PDF files under D drive. Reads files but does not modify them. |
 | `fs_index_watch` | Files | Filesystem | read | background | read-only | no | no | none | Manage the incremental local file-index watcher. status is read-only; start/stop change only in-memory watcher state; refresh re-indexes one supported local file or removes its stale index entry when deleted. |
 | `fs_list` | Files | Filesystem | read | background | read-only | no | no | none | List files and directories under the configured local roots. Find by name in a whole drive or tree: name ('*GDPX*' or a plain word) with recursive:true; stops at max_s (default 40) and returns what it found, with timed_out. |

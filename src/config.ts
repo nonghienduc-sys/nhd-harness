@@ -28,6 +28,8 @@ export type AppConfig = {
   codeScriptsDir: string;
   /** Thư mục tạm của việc Word/PDF, đường dẫn toàn ASCII; trống thì D:\_nhd_tmp. */
   tempDir: string;
+  /** v0.28.5: thư mục tạm theo việc của AI; trống thì D:\\_nhd_tmp\\viec. */
+  scratchRoot: string;
   tokenStages: { name: string; pattern: string }[];
   writeEnabled: boolean;
   terminalEnabled: boolean;
@@ -110,6 +112,7 @@ function defaults(): AppConfig {
     backupBeatPath: "",
     codeScriptsDir: "",
     tempDir: "",
+    scratchRoot: "",
     tokenStages: [],
     knowledgeLocalDir: resolve(DATA_DIR, "knowledge-local"),
     backupDir: resolve(DATA_DIR, "backups"),
@@ -159,6 +162,7 @@ export function loadConfig(): AppConfig {
   if (typeof config.backupBeatPath !== "string") config.backupBeatPath = "";
   if (typeof config.codeScriptsDir !== "string") config.codeScriptsDir = "";
   if (typeof config.tempDir !== "string") config.tempDir = "";
+  if (typeof config.scratchRoot !== "string") config.scratchRoot = "";
   if (!Array.isArray(config.tokenStages)) config.tokenStages = [];
   const projectCloudflared = resolve(process.cwd(), "runtime", "cloudflared.exe");
   const configuredCloudflared = String(config.cloudflaredPath ?? "");

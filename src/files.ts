@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, copyFileSync, watch, type FSWatcher } from "node:fs";
+import { appendFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, copyFileSync, watch, type FSWatcher } from "node:fs";
 import { createHash } from "node:crypto";
 import { opendir } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -16,6 +16,7 @@ import {
   setConfiguredRoots,
 } from "./resource-guard.js";
 import { assertNoIntroducedRedaction, nowIso, redact, redactWithFlag, sha256 } from "./security.js";
+import { appendOnlyViolation, isAppendOnlyLog } from "./housekeeping.js";
 
 /** v0.28.2: tên cần tìm. Có * hoặc ? thì so cả tên, không thì tìm chuỗi con; không phân biệt hoa thường. */
 export function findNamePattern(name: string): RegExp {
@@ -214,6 +215,9 @@ export class FileService {
     assertNotReleaseProtected(path);
     if (kind === "write") assertNoIntroducedRedaction(String(payload.content ?? ""), this.originalTextForRedactionCheck(path), "fs_preview_write");
     if (kind === "write" && payload.noOverwrite === true && existsSync(path)) throw new Error("SBCE_HANDOFF_WOULD_OVERWRITE");
+    // v0.28.5: tệp nhật ký dùng chung chỉ được nối thêm, không xóa, không dời.
+    if (kind === "write" && existsSync(path) && statSync(path).isFile()) { const bad = appendOnlyViolation(path, readFileSync(path, "utf8"), String(payload.content ?? "")); if (bad) throw new Error(bad); }
+    if (kind !== "write" && isAppendOnlyLog(path)) throw new Error("NHAT_KY_CHI_NOI_THEM: " + basename(path) + " là tệp nhật ký dùng chung, không xóa hay dời bằng tool.");
     const expectedHash = existsSync(path) && statSync(path).isFile() ? this.hashFile(path) : null;
     const effectiveTaskRunId = resolveTaskRunId(taskRunId, payload);
     const actionId = this.store.allocatePendingId();
@@ -312,6 +316,28 @@ export class FileService {
         this.store.releaseEphemeralOwnerResources(recordedEphemeralOwnerId, `fs_apply_${previewKind}_completed`);
       }
     }
+  }
+
+  /** v0.28.5: nối thêm vào cuối tệp (tạo mới nếu chưa có). Dùng cho nhật ký dùng chung thay cho đọc rồi ghi đè. */
+  append(pathInput: string, text: string) {
+    if (this.config.emergencyStop || !this.config.writeEnabled) throw new Error("File writes are disabled.");
+    if (!text) throw new Error("text is empty.");
+    if (text.length > 1_000_000) throw new Error("text quá 1.000.000 ký tự.");
+    const path = this.resolvePath(pathInput);
+    assertNotReleaseProtected(path);
+    mkdirSync(dirname(path), { recursive: true });
+    const before = existsSync(path) ? statSync(path).size : 0;
+    let prefix = "";
+    if (before > 0) {
+      const tail = readFileSync(path).subarray(-4096).toString("utf8");
+      const eol = tail.includes("\r\n") ? "\r\n" : "\n";
+      if (!tail.endsWith("\n")) prefix = eol;
+      if (eol === "\r\n") text = text.replace(/\r?\n/g, "\r\n");
+    }
+    appendFileSync(path, prefix + text, "utf8");
+    const after = statSync(path).size;
+    this.store.audit("fs_append", "success", { path, added: after - before });
+    return { appended: true, path, size_before: before, size_after: after };
   }
 
   private backup(path: string): string {

@@ -161,6 +161,8 @@ const NOTES: Record<string, string> = {
   coc_coc_upload_file: "Business Suite: method:debugger without selector.",
   web_search: "Returns {source,results:[{title,url,snippet}],note?}. Takes 1-10 s. Use it instead of opening Google in a tab, then web_read the pages you need. Snippets can be old or wrong: read the page before quoting a number.",
   web_read: "Returns {title,url,text,chars,truncated,note?}. Public pages only: for sign-in or JavaScript pages use withTab. Read several at once with Promise.allSettled, and return only the lines you need.",
+  fs_append: "fs_append({path, text}) adds text at the end of a file. Shared logs NHAT_KY*/SO_LOI* are append-only: fs_apply_write that drops old lines is refused.",
+  fs_delete_many: "Two steps: fs_delete_many({op:'xem', root, name:'*.tmp', recursive, older_than_days}) or ({op:'xem', paths:[...]}) returns {ma, so_luong, danh_sach}; check it, then fs_delete_many({op:'xoa', ma}). Everything goes to the Recycle Bin.",
   fs_list: "Returns {entries:[{name,path,type,size,modifiedAt}]}. name:'*GDPX*' with recursive:true searches the whole tree by name and returns {entries,timed_out,remaining_dirs,note}; it stops before code_run time runs out and keeps what it found.",
   fs_read: "Returns {text,redacted}. Default is lines 1-400 only: pass end_line for more. Never write back text with [REDACTED].",
   fs_search: "Returns {hits:[{path,excerpt}]} from an index that can be stale.",

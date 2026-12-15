@@ -41,6 +41,7 @@ import { WorkspaceContextService } from "./workspace-memory.js";
 import { ChatHealthService } from "./chat-health.js";
 import { ResponseSpeedStore } from "./response-speed-benchmark.js";
 import { VideoService } from "./video.js";
+import { Housekeeping, scratchRootFor } from "./housekeeping.js";
 import { CocCocBridgeService } from "./coc-coc-bridge.js";
 import { LocalIntelligenceService } from "./local-intelligence.js";
 import { ToolGovernorService } from "./tool-governor.js";
@@ -140,6 +141,9 @@ const browser = new BrowserService(config, store);
 const intake = new IntakeService(config, store);
 const pdf = new PdfService(config, store, files, intake);
 const video = new VideoService(config, store);
+// v0.28.5: tự dọn tệp thừa (tạm của harness, sao lưu cũ, thư mục tạm theo việc).
+const housekeeping = new Housekeeping({ backupDir: config.backupDir, dataDir: config.dataDir, scratchRoot: scratchRootFor(config) });
+if (process.env.NHD_HOUSEKEEPING !== "off") housekeeping.start();
 // 0.24.33: owner-enabled auto-sync of project RAG stores (one shared watcher for all MCP sessions).
 const projectRagWatch = new ProjectRagWatcher(new ProjectRagService(config, files, pdf), { statePath: ragWatchStatePath(config.dataDir), store, gate: () => ({ emergencyStop: config.emergencyStop, writeEnabled: config.writeEnabled }) });
 try { projectRagWatch.restore(); } catch (error) { console.error("RAG auto-sync restore failed:", error); }

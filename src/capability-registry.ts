@@ -70,7 +70,7 @@ const EVOLUTION_MUTATIONS = new Set(["self_evolution_record_feedback", "self_evo
 const FACADE_MUTATIONS = new Set(["isolated_browser_act", "isolated_agent_control", "screen_capture", "project_open", "execution_control"]);
 const PROJECT_PARTIAL_TOOLS = new Set(["project_open", "project_memory", "project_decision", "project_sources", "project_snapshot"]);
 const WRITE_TOOLS = new Set([
-  "fs_preview_write", "fs_preview_move", "fs_preview_delete",
+  "fs_preview_write", "fs_preview_move", "fs_preview_delete", "fs_append", "fs_delete_many",
   "office_preview_edit", "office_apply_edit", "office_preview_export_pdf", "office_apply_export_pdf",
   "office_live_preview_edit", "office_live_apply_edit", "office_live_close", "office_live_insert_at_cursor", "office_live_append",
   "document_edit_preview", "document_edit_apply",

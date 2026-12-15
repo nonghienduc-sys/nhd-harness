@@ -1,3 +1,13 @@
+## 0.28.5
+
+- Rules against stray files left by AI work, in the harness instructions for every client. Scratch work goes in a folder per task under the scratch root (config `scratchRoot`, default D:\_nhd_tmp\viec), which the instructions name, and a task folder left alone for 3 days goes to the Recycle Bin.
+
+- The harness cleans up after itself 3 minutes after start and every 6 hours: its own temp folders in %TEMP% older than 24 hours (mostly from test runs) are removed, and backups taken before an overwrite go to the Recycle Bin after 14 days. Each run is written to housekeeping/last.json.
+
+- New `fs_delete_many`: op=xem lists what would be deleted and gives a code, op=xoa with that code sends them to the Recycle Bin. Terminal deletes with wildcards, -Recurse or a loop are refused outside temp folders, because a mistaken filter once deleted Godot scene files.
+
+- Shared logs (NHAT_KY*, SO_LOI*) are append-only. New `fs_append` adds to the end; a write that drops old lines, a move or a delete of such a file is refused, as is Set-Content or > onto it in the terminal.
+
 ## 0.28.4
 
 - video_understand no longer keeps the downloaded copy of an online video after it has taken the keyframes, and the downloaded audio was already removed. A later frame or context call fetches the video again.

@@ -381,7 +381,7 @@ test("SDK and code_run accept wait aliases without publishing aliases or leaking
 
 for (const accessMode of [undefined, OPEN]) test(`${accessMode?.mode ?? "guarded"} instructions fit four complete rules in the first 2048 characters`, () => {
   const text = SERVER_INSTRUCTIONS_FOR({ accessMode });
-  assert.ok(text.length < 5500);
+  assert.ok(text.length < 5900); // v0.28.5: +~390 cho luật FILES, sau bốn luật đầu
   assert.match(text.slice(0, 2048), /CODE MODE:.*same Vietnamese task name in task for each code_run/);
   if (accessMode) assert.match(text, /CODE MODE:.*code_run.*read, click and type.*Google Chrome.*coc_coc_browsers.*coc_coc_inspect.*re-read before and after/);
   const visible = text.slice(0, 2048).split("\n");

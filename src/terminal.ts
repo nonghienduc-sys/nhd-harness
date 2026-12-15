@@ -13,6 +13,7 @@ import { BackgroundTurboService, isTurboSafePowerShell } from "./background-turb
 import { cleanWordProcesses, nativeWordProcessProvider, wordCleanupEnabled, type WordProcessProvider, type WordProcessInfo } from "./word-cleanup.js";
 import { receiptStaleWarnings } from "./receipt-write.js";
 import { assertPaymentAction } from "./payment-policy.js";
+import { scratchRootFor, terminalFileRuleViolation } from "./housekeeping.js";
 
 export type Risk = "normal" | "elevated" | "critical";
 
@@ -133,6 +134,9 @@ export class TerminalService {
     if (!existsSync(workdir) || !statSync(workdir).isDirectory()) throw new Error("Terminal working directory must be an existing directory.");
     const inspection = this.inspectCommand(command, workdir);
     assertPaymentAction(inspection.text, "command");
+    // v0.28.5: xóa hàng loạt phải liệt kê trước (fs_delete_many); nhật ký chỉ nối thêm.
+    const fileRule = terminalFileRuleViolation(command, [scratchRootFor(this.config)]);
+    if (fileRule) throw new Error(fileRule);
     this.assertPowerShellPolicy(inspection.text);
     if (inspection.referencedScriptPath && !inspection.standaloneScriptPath) {
       throw new Error("POWERSHELL_SCRIPT_RUNNER_REQUIRED: .ps1 fallback must be invoked as one standalone argument-free script (for example: & 'script.ps1'). For a script with arguments, or one that runs long, call ps_script_run({path, args:['-Name','value'], background}): it handles quotes and UTF-8.");
