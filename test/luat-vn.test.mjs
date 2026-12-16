@@ -139,11 +139,13 @@ test("luat_doc by number tries the next source when one blocks, and reads blocke
   const { base } = await site(t, {
     "/cam": (_q, res) => { res.statusCode = 403; res.end(); },
     "/ok": html(page(ND)),
+    "/tin": html(page("Tin: Chính phủ ban hành Nghị định 358/2025/NĐ-CP về chương trình mục tiêu quốc gia. ".repeat(40))),
   });
-  const search = async () => ({ source: "google_chrome", results: [hit("Nghị định 358/2025/NĐ-CP", `${base}/cam`), hit("Nghị định 358/2025/NĐ-CP bản khác", `${base}/ok`)] });
+  const search = async () => ({ source: "google_chrome", results: [hit("Nghị định 358/2025/NĐ-CP", `${base}/cam`), hit("Nghị định 358/2025/NĐ-CP tin tóm tắt", `${base}/tin`), hit("Nghị định 358/2025/NĐ-CP bản khác", `${base}/ok`)] });
   const r = await luatDoc({ so_hieu: "358/2025/NĐ-CP", dieu: 1 }, { search, callTool: async () => ({}), cacheDir: tmp(), web: local });
   assert.equal(r.url, `${base}/ok`);
   assert.match(r.da_thu_nguon_khac[0].loi, /403/);
+  assert.match(r.da_thu_nguon_khac[1].loi, /không phải toàn văn/);
   const viaChrome = await luatDoc({ url: `${base}/cam`, dieu: 22 }, { search, callTool: async () => ({}), cacheDir: tmp(), web: local, readInChrome: async url => ({ url, text: ND }) });
   assert.equal(viaChrome.dang, "chrome");
   assert.match(viaChrome.trich.nguyen_van, /Hợp tác xã/);

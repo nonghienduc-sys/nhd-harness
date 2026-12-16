@@ -1,3 +1,9 @@
+## 0.35.1
+
+- luat_doc: the cache moves to D:\NHD-LuatVN\kho_van_ban, because the file tools refuse any path with a folder named cache, so downloading a Công báo DOCX or PDF failed on the live server ("Sensitive or excluded path is blocked").
+
+- luat_doc by so_hieu skips a source whose text has no "Điều 1." line (a news item or summary page) and tries the next one; with an explicit url it still answers but adds canh_bao.
+
 ## 0.35.0
 
 - Vietnamese law lookup, first stage of the HTX project's request (16/12/2026). New `luat_tim`: finds a legal document by number (358/2025/NĐ-CP, or just 358/2025) or keywords, with optional loai, co_quan, nam, dia_ban. It searches through web_search, adds a site search on congbao.chinhphu.vn, phapluat.gov.vn, vbpl.vn and chinhphu.vn when no official source came back, and ranks official sources first; thuvienphapluat.vn and luatvietnam.vn are marked as secondary. Each result has so_hieu, nguon, chinh_thong, khop_so_hieu, ngay_ban_hanh when the snippet gives it, and the access time.

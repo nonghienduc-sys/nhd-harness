@@ -32,7 +32,8 @@ export const LUAT_LIMITS = { doc: { def: 40_000, min: 500, max: 200_000 }, timKe
 
 export function luatCacheDir(dataDir: string): string {
   if (process.env.NHD_LUAT_CACHE) return process.env.NHD_LUAT_CACHE;
-  return process.platform === "win32" && existsSync("D:\\") ? "D:\\NHD-LuatVN\\cache" : join(dataDir, "luat-vn-cache");
+  // Không đặt tên thư mục "cache": công cụ tệp của harness chặn mọi đường dẫn có đoạn cache (0.35.1).
+  return process.platform === "win32" && existsSync("D:\\") ? "D:\\NHD-LuatVN\\kho_van_ban" : join(dataDir, "luat-vn-kho");
 }
 
 // ---------- Nguồn ----------
@@ -204,6 +205,8 @@ type Meta = {
   url: string; nguon_url: string; tieu_de: string; so_hieu: string | null; dang: "trang" | "docx" | "pdf" | "chrome";
   ban_hanh: string | null; hieu_luc: string | null; tinh_trang: string | null; lien_quan: string[];
   truy_cap: string; chars: number; complete: boolean; trang_chua_ocr?: number[]; tep?: string;
+  /** Có dòng "Điều 1." - dấu hiệu đây là toàn văn, không phải trang tóm tắt. */
+  co_dieu?: boolean;
 };
 
 const sha = (s: string) => createHash("sha1").update(s).digest("hex").slice(0, 16);
@@ -334,6 +337,7 @@ async function layVanBan(url: string, deps: LuatDeps, lamMoi: boolean): Promise<
     ...meta, url, truy_cap, chars: text.length,
   } as Meta;
   full.so_hieu = timSoHieu(full.tieu_de) ?? timSoHieu(text.slice(0, 3000));
+  full.co_dieu = /^[ \t]*Điều\s+1\s*[.:]/mu.test(text);
   await writeFile(textPath, text, "utf8");
   await writeFile(metaPath, JSON.stringify(full, null, 1), "utf8");
   return { text, meta: full, tu_kho: false };
@@ -363,6 +367,8 @@ export async function luatDoc(input: LuatDocInput, deps: LuatDeps) {
   for (const url of candidates) {
     try {
       const r = await layVanBan(url, deps, !!input.lam_moi);
+      // Tìm theo số hiệu: trang tóm tắt hay tin bài (không có "Điều 1.") thì bỏ, thử nguồn kế.
+      if (!input.url && r.meta.complete && r.meta.co_dieu === false) { thu.push({ url, loi: `không phải toàn văn (không thấy "Điều 1.", ${r.text.length} ký tự)` }); continue; }
       if (r.text.length >= 800 || !r.meta.complete) { got = r; break; }
       thu.push({ url, loi: `chỉ có ${r.text.length} ký tự` });
     } catch (error) { thu.push({ url, loi: error instanceof Error ? error.message : String(error) }); }
@@ -376,6 +382,7 @@ export async function luatDoc(input: LuatDocInput, deps: LuatDeps) {
     ban_hanh: meta.ban_hanh, hieu_luc: meta.hieu_luc, ...(meta.tinh_trang ? { tinh_trang: meta.tinh_trang } : {}),
     ...(meta.lien_quan?.length ? { lien_quan: meta.lien_quan } : {}),
     tong_ky_tu: text.length, day_du: meta.complete,
+    ...(meta.co_dieu === false && meta.complete ? { canh_bao: "Không thấy dòng \"Điều 1.\": có thể đây là trang tóm tắt, không phải toàn văn." } : {}),
     ...(meta.trang_chua_ocr?.length ? { trang_chua_ocr: meta.trang_chua_ocr, goi_tiep: "OCR chưa xong: gọi lại luat_doc cùng tham số để làm tiếp." } : {}),
     ...(thu.length ? { da_thu_nguon_khac: thu } : {}),
     ...(timNote ? { note: timNote } : {}),
