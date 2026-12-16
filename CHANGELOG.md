@@ -1,3 +1,7 @@
+## 0.36.5
+
+- luat_hieu_luc on 55/2023/TT-BTC called it wholly repealed because 112/2025/TT-BTC names it in an article title "Thay thế, bãi bỏ một số quy định của Thông tư số 55/2023/TT-BTC": "một số điều/quy định/nội dung của ..." now marks the mention as partial (result: het_mot_phan). dia_danh("Hà Giang", 2026) answered "no record" for a province merged in 2025: a name that was merged now returns ton_tai false and the unit it joined (tỉnh Tuyên Quang), with the basis. The store now lets a re-read correct itself: when luat_hieu_luc re-reads a document, its old findings about the checked text are replaced, not merged (a wrong transitional clause from 81/2024/NQ-HĐND stayed in the store), and an expiry can be withdrawn when the very document it rested on was re-read and no longer says so (other re-reads still keep het_hieu_luc). luat_kiem_dan_chieu reports one finding once per passage instead of once per mention. 2 tests.
+
 ## 0.36.4
 
 - luat_hieu_luc, third real run: 358/2025/NĐ-CP was read from Công báo and its transitional clause (Điều 57 khoản 2) found, but the repeal was missed because the verb sits on the lead-in line ("2. Bãi bỏ các quy định sau đây:") and the document is named on a listed point ("a) Nghị định số 27/2022/NĐ-CP ..."). A point now borrows the lead-in line ending with ":" for its verb; whole or partial is still judged on the point itself. 1 test.

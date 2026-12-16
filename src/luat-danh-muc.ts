@@ -137,6 +137,14 @@ export function diaDanh(input: { ten: string; ngay: string }, khoDir?: string) {
   if (!moc.length) return { ten: raw, ngay, ton_tai: null, ten_dung: null, phan_loai: "CHƯA RÕ", ghi_chu: "Chưa có trong bảng địa danh. Xã/phường: thêm mốc vào dia_danh.json trong thư mục kho luật, hoặc tra nghị quyết sắp xếp của UBTVQH bằng luat_tim." };
   const hit = moc.find(m => trongKhoang(m, ngay));
   if (!hit) {
+    // Đã nhập vào đơn vị khác (vd tỉnh Hà Giang vào tỉnh Tuyên Quang từ 12/6/2025): trả tên đúng tại ngày đó.
+    const vao = bang.filter(m => m.tu && m.tu <= ngay && trongKhoang(m, ngay) && (m.gom ?? []).some(g => tenGon(g) === key) && tenGon(m.ten) !== key)
+      .sort((a, b) => b.tu!.localeCompare(a.tu!))[0];
+    if (vao) return {
+      ten: raw, ngay, ton_tai: false, ten_dung: `${vao.loai} ${vao.ten}`, loai: vao.loai, tu: vao.tu, can_cu: vao.can_cu, da_kiem: vao.da_kiem,
+      phan_loai: phanLoai(vao.da_kiem), gom: vao.gom,
+      ghi_chu: `Từ ${vao.tu} "${raw}" không còn là đơn vị hành chính riêng, đã nhập vào ${vao.loai} ${vao.ten}: văn bản ghi ngày ${ngay} ghi ${vao.loai} ${vao.ten}.`,
+    };
     const truoc = moc.filter(m => m.tu && m.tu > ngay).sort((a, b) => a.tu!.localeCompare(b.tu!))[0];
     return { ten: raw, ngay, ton_tai: false, ten_dung: null, phan_loai: "CHƯA RÕ", ghi_chu: truoc ? `Trước ${truoc.tu} chưa có mốc cho "${raw}" trong bảng.` : "Không có mốc phủ ngày này." };
   }

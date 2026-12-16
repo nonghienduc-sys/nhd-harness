@@ -265,3 +265,31 @@ test("phanTichNhac: a listed point takes its verb from the lead-in line above", 
   assert.equal(b[0].loai, "bai_bo");
   assert.equal(b[0].toan_bo, false);
 });
+
+test("phanTichNhac: 'bãi bỏ một số quy định của Thông tư số ...' is partial; dia_danh follows a merged province", () => {
+  const moi = { so_hieu: "112/2025/TT-BTC", url: "https://vbpl.vn/x", chinh_thong: true, hieu_luc: "2025-11-28", truy_cap: "2026-12-17" };
+  const vb = [
+    "Điều 2. Thay thế, bãi bỏ một số quy định của Thông tư số 55/2023/TT-BTC như sau:",
+    "1. Bãi bỏ quy định tại khoản 2 Điều 20 Thông tư số 55/2023/TT-BTC.",
+  ].join("\n");
+  const sk = phanTichNhac(vb, "55/2023/TT-BTC", moi);
+  assert.ok(sk.length >= 1);
+  assert.ok(sk.every(k => !k.toan_bo), JSON.stringify(sk.map(k => [k.loai, k.toan_bo])));
+  assert.equal(trangThaiTai({ hieu_luc_tu: "2023-10-01", su_kien: sk }, "2026-10-09").trang_thai, "het_mot_phan");
+  const hg = diaDanh({ ten: "Hà Giang", ngay: "2026-10-09" });
+  assert.equal(hg.ton_tai, false);
+  assert.equal(hg.ten_dung, "tỉnh Tuyên Quang");
+});
+
+test("kho: re-reading the very document that was the basis corrects a wrong expiry; other re-reads do not", async () => {
+  const root = tmp(), now = () => new Date("2026-12-16T00:00:00Z");
+  const sai = { loai: "bai_bo", tu_ngay: "2025-11-28", toan_bo: true, van_ban: "112/2025/TT-BTC", dieu: "2", khoan: null, tieu_de_dieu: "Điều 2.", nguyen_van: "Thay thế, bãi bỏ một số quy định của Thông tư số 55/2023/TT-BTC", url: "https://vbpl.vn/x", chinh_thong: true, truy_cap: "t" };
+  await hopNhatKho(root, { so_hieu: "55/2023/TT-BTC", su_kien: [sai] }, { now });
+  assert.equal((await docKho(root)).van_ban["55/2023/TT-BTC"].trang_thai, "het_hieu_luc");
+  const khac = await hopNhatKho(root, { so_hieu: "55/2023/TT-BTC", su_kien: [], doc_lai: ["97/2026/TT-BTC"] }, { now });
+  assert.equal(khac.muc.trang_thai, "het_hieu_luc");
+  const dung = { ...sai, toan_bo: false, khoan: "1" };
+  const sua = await hopNhatKho(root, { so_hieu: "55/2023/TT-BTC", su_kien: [dung], doc_lai: ["112/2025/TT-BTC"] }, { now });
+  assert.equal(sua.muc.trang_thai, "het_mot_phan");
+  assert.equal(sua.muc.su_kien.length, 1);
+});

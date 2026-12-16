@@ -144,7 +144,7 @@ export function phanTichNhac(text: string, soHieuCu: string, moi: { so_hieu: str
     else if (suaGan) loai = "sua_doi";
     else loai = dieuChuyenTiep && tiepMem ? "chuyen_tiep" : "dan_chieu";
     // Chỉ một phần: "Điều 5 của Nghị định số ...", "khoản 2 Điều 3 Thông tư ...".
-    const motPhan = /(?:dieu|khoan|diem|chuong|muc|phu luc)\s+[\da-z]+[^;.]{0,110}(?:cua|tai)?\s*(?:bo luat|luat|nghi dinh|thong tu(?: lien tich)?|quyet dinh|nghi quyet|chi thi)?\s*(?:so\s*)?$/.test(truocMotPhan);
+    const motPhan = /mot so (?:dieu|quy dinh|noi dung|khoan|diem)[^;.]{0,60}(?:cua|tai)\s*(?:bo luat|luat|nghi dinh|thong tu(?: lien tich)?|quyet dinh|nghi quyet|chi thi)?\s*(?:so\s*)?$/.test(truocMotPhan) || /(?:dieu|khoan|diem|chuong|muc|phu luc)\s+[\da-z]+[^;.]{0,110}(?:cua|tai)?\s*(?:bo luat|luat|nghi dinh|thong tu(?: lien tich)?|quyet dinh|nghi quyet|chi thi)?\s*(?:so\s*)?$/.test(truocMotPhan);
     let tu = moi.hieu_luc;
     const sau = text.slice(at, lineEnd);
     const tuNgay = /(?:hết hiệu lực|bãi bỏ|thay thế)[^.;]{0,80}?(?:kể\s+)?từ\s+ngày\s+(\d{1,2}\s*(?:tháng|\/)\s*\d{1,2}\s*(?:năm|\/)\s*\d{4})/iu.exec(sau)
@@ -200,7 +200,7 @@ const veBang = (s: string) => String(s ?? "").replace(/\|/g, "/").replace(/\s+/g
  * Đưa kết quả kiểm vào kho. Chỉ đổi trạng thái khi có nguyên văn điều khoản làm thay đổi; không bao giờ tự
  * đưa văn bản đã hết hiệu lực về còn hiệu lực; trang nguồn chính thống nói khác thì ghi chua_ro, không đổi.
  */
-export async function hopNhatKho(root: string, vao: { so_hieu: string; ten?: string; ban_hanh?: string | null; hieu_luc_tu?: string | null; url?: string; su_kien: SuKien[]; tinh_trang_nguon?: string | null; chu_de?: string[] }, deps: Pick<LuatDeps, "now">, kho?: Kho) {
+export async function hopNhatKho(root: string, vao: { so_hieu: string; ten?: string; ban_hanh?: string | null; hieu_luc_tu?: string | null; url?: string; su_kien: SuKien[]; tinh_trang_nguon?: string | null; chu_de?: string[]; doc_lai?: string[] }, deps: Pick<LuatDeps, "now">, kho?: Kho) {
   const own = !kho;
   kho ??= await docKho(root);
   const key = khoKey(vao.so_hieu);
@@ -212,6 +212,10 @@ export async function hopNhatKho(root: string, vao: { so_hieu: string; ten?: str
   if (vao.hieu_luc_tu) muc.hieu_luc_tu = vao.hieu_luc_tu;
   if (vao.url && !muc.url) muc.url = vao.url;
   if (vao.chu_de?.length) muc.chu_de = [...new Set([...(muc.chu_de ?? []), ...vao.chu_de])];
+  // Văn bản vừa đọc lại thì nhận định mới về nó thay hẳn nhận định cũ (sửa cả nhận định sai của lần trước).
+  const docLai = [...(vao.doc_lai ?? []), ...vao.su_kien.map(k => k.van_ban)];
+  const canCuCu = cu && cu.trang_thai === "het_hieu_luc" ? trangThaiTai(cu, today).can_cu.map(k => k.van_ban) : [];
+  if (vao.doc_lai?.length) muc.su_kien = muc.su_kien.filter(x => !vao.doc_lai!.some(v => khopSoHieu(x.van_ban, v) || khopSoHieu(v, x.van_ban)));
   for (const k of vao.su_kien) {
     if (k.loai === "dan_chieu") continue;
     const i = muc.su_kien.findIndex(x => khopSoHieu(x.van_ban, k.van_ban) && x.dieu === k.dieu && x.khoan === k.khoan && x.loai === k.loai);
@@ -223,7 +227,9 @@ export async function hopNhatKho(root: string, vao: { so_hieu: string; ten?: str
   let doi: null | { tu: TrangThai | null; thanh: TrangThai; can_cu: SuKien[] } = null;
   const nguonNoi = String(vao.tinh_trang_nguon ?? "");
   const nguonConHL = /còn hiệu lực/iu.test(nguonNoi) && !/hết|một phần/iu.test(nguonNoi);
-  if (truoc === "het_hieu_luc" && tinh.trang_thai !== "het_hieu_luc") {
+  const suaNhanDinh = truoc === "het_hieu_luc" && tinh.trang_thai !== "het_hieu_luc" && canCuCu.length > 0
+    && canCuCu.every(v => docLai.some(d => khopSoHieu(d, v) || khopSoHieu(v, d)));
+  if (truoc === "het_hieu_luc" && tinh.trang_thai !== "het_hieu_luc" && !suaNhanDinh) {
     muc.chua_ro = `Lần kiểm ${today} không thấy lại căn cứ hết hiệu lực; giữ het_hieu_luc.`;
   } else if (tinh.trang_thai === "het_hieu_luc" && nguonConHL) {
     muc.chua_ro = `Nguồn chính thống ghi "${nguonNoi}" nhưng có điều khoản ${tinh.can_cu.map(k => `Đ${k.dieu} ${k.van_ban}`).join(", ")} nói hết hiệu lực: CHƯA RÕ, chưa đổi trạng thái.`;
@@ -350,9 +356,10 @@ export async function luatHieuLuc(input: HieuLucInput, deps: LuatDeps, root = lu
     } catch (e) { daDoc.push({ so_hieu: c.so_hieu, loi: e instanceof Error ? e.message : String(e) }); }
   }
   // 3. Kết luận tại ngày áp dụng, rồi cập nhật kho.
-  const muc = { hieu_luc_tu: hieuLucTu, su_kien: [...(cu?.su_kien ?? []).filter(k => !suKien.some(x => khopSoHieu(x.van_ban, k.van_ban) && x.dieu === k.dieu && x.khoan === k.khoan)), ...suKien] };
+  const daDocLai = daDoc.filter(d => !d.loi && d.so_cho_nhac !== undefined).map(d => d.so_hieu);
+  const muc = { hieu_luc_tu: hieuLucTu, su_kien: [...(cu?.su_kien ?? []).filter(k => !daDocLai.some(v => khopSoHieu(v, k.van_ban) || khopSoHieu(k.van_ban, v)) && !suKien.some(x => khopSoHieu(x.van_ban, k.van_ban) && x.dieu === k.dieu && x.khoan === k.khoan)), ...suKien] };
   const tai = trangThaiTai(muc, ngay);
-  const { muc: luu, doi } = await hopNhatKho(root, { so_hieu: goc?.meta.so_hieu ?? so, ten: goc?.meta.tieu_de, ban_hanh: banHanh, hieu_luc_tu: hieuLucTu, url: goc?.meta.url, su_kien: suKien, tinh_trang_nguon: goc?.meta.tinh_trang }, deps);
+  const { muc: luu, doi } = await hopNhatKho(root, { so_hieu: goc?.meta.so_hieu ?? so, ten: goc?.meta.tieu_de, ban_hanh: banHanh, hieu_luc_tu: hieuLucTu, url: goc?.meta.url, su_kien: suKien, tinh_trang_nguon: goc?.meta.tinh_trang, doc_lai: daDoc.filter(d => !d.loi && d.so_cho_nhac !== undefined).map(d => d.so_hieu) }, deps);
   const pl = phanLoai3();
   const theoLoai = (l: LoaiSuKien[]) => muc.su_kien.filter(k => l.includes(k.loai));
   const thayThe = theoLoai(LOAI_HET), suaDoi = theoLoai(["sua_doi"]), chuyenTiep = theoLoai(["chuyen_tiep"]);
@@ -551,6 +558,12 @@ export async function luatKiemDanChieu(input: KiemDanChieuInput, deps: LuatDeps,
         }
       } catch (e) { loi.push({ loai: "khong_doc_duoc", muc: "CHƯA RÕ", so_hieu: so, noi_dung: `Không đọc được ${so}: ${e instanceof Error ? e.message : e}` }); }
     }
+  }
+  // Cùng một đoạn dẫn một văn bản hai lần (vd "NĐ 27 ...; NĐ 38 sửa đổi NĐ 27"): chỉ báo một lần.
+  const daBao = new Set<string>();
+  for (let i = loi.length - 1; i >= 0; i--) {
+    const k = `${loi[i].loai}|${khoKey(loi[i].so_hieu ?? "")}|${loi[i].doan ?? ""}|${loi[i].noi_dung}`;
+    if (daBao.has(k)) loi.splice(i, 1); else daBao.add(k);
   }
   const pl = phanLoai3();
   for (const l of loi) pl[l.muc].push(`[${l.loai}] ${l.noi_dung}`);
