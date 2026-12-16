@@ -113,14 +113,24 @@ export function phanTichNhac(text: string, soHieuCu: string, moi: { so_hieu: str
     const truoc = hay.slice(Math.max(lineStart, at - 160), at);
     let loai: LoaiSuKien;
     const het = /het hieu luc/.test(cau), bai = /bai bo/.test(cau), thay = /thay the/.test(cau);
-    const tiep = /tiep tuc (?:thuc hien|ap dung|duoc ap dung|su dung)|chuyen tiep|duoc ap dung theo|thuc hien theo quy dinh (?:tai|cua)/.test(cau);
-    if (tiep && !het && !bai && !thay) loai = "chuyen_tiep";
+    // Chuyển tiếp chỉ khi câu nói rõ "tiếp tục thực hiện/áp dụng", "chuyển tiếp", hoặc nằm trong Điều chuyển tiếp;
+    // "thực hiện theo quy định tại ..." ở điều thường chỉ là dẫn chiếu.
+    const tiepRo = /tiep tuc (?:thuc hien|ap dung|duoc ap dung|su dung|duoc thuc hien)|chuyen tiep/.test(cau);
+    const tiepMem = /duoc ap dung theo|thuc hien theo quy dinh (?:tai|cua)|ap dung theo quy dinh (?:tai|cua)/.test(cau);
+    const dieuChuyenTiep = /chuyen tiep/.test(tieuDe);
+    const tiep = tiepRo || (dieuChuyenTiep && tiepMem);
+    // Từ khóa tác động phải đứng gần chỗ nhắc (cùng câu, trước tối đa ~140 ký tự hoặc sau ~120 ký tự).
+    const gan = (re: RegExp) => new RegExp(`${re.source}[^.;]{0,140}$`).test(truoc) || new RegExp(`^[^.;]{0,120}${re.source}`).test(hay.slice(at + needle.length, lineEnd));
+    const suaGan = /sua doi(?:,? bo sung)?|bo sung/.test(truoc) && /(?:sua doi|bo sung)[^.;]{0,140}$/.test(truoc);
+    if (tiep && !(het && gan(/het hieu luc/)) && !(bai && gan(/bai bo/)) && !(thay && gan(/thay the/))) loai = "chuyen_tiep";
+    else if (het && gan(/het hieu luc/)) loai = "het_hieu_luc";
+    else if (bai && gan(/bai bo/)) loai = "bai_bo";
+    else if (thay && gan(/thay the/)) loai = "thay_the";
     else if (het) loai = "het_hieu_luc";
     else if (bai) loai = "bai_bo";
     else if (thay) loai = "thay_the";
-    else if (/chuyen tiep/.test(tieuDe) && tiep) loai = "chuyen_tiep";
-    else if (/sua doi|bo sung/.test(cau) || /sua doi|bo sung/.test(foldSameLength(text.slice(0, 1500)))) loai = /sua doi|bo sung/.test(cau) ? "sua_doi" : "dan_chieu";
-    else loai = /chuyen tiep/.test(tieuDe) ? "chuyen_tiep" : "dan_chieu";
+    else if (suaGan) loai = "sua_doi";
+    else loai = dieuChuyenTiep && tiepMem ? "chuyen_tiep" : "dan_chieu";
     // Chỉ một phần: "Điều 5 của Nghị định số ...", "khoản 2 Điều 3 Thông tư ...".
     const motPhan = /(?:dieu|khoan|diem|chuong|muc|phu luc)\s+[\da-z]+[^;.]{0,110}(?:cua|tai)?\s*(?:bo luat|luat|nghi dinh|thong tu(?: lien tich)?|quyet dinh|nghi quyet|chi thi)?\s*(?:so\s*)?$/.test(truoc);
     let tu = moi.hieu_luc;
@@ -225,7 +235,28 @@ export async function hopNhatKho(root: string, vao: { so_hieu: string; ten?: str
 export type HieuLucInput = { so_hieu: string; ngay_ap_dung?: string; dia_ban?: string; van_ban_moi?: string[]; lam_moi?: boolean; toi_da_doc?: number };
 
 function phanLoai3() { return { "ĐÃ CHỐT": [] as string[], "CHƯA CHỐT": [] as string[], "CHƯA RÕ": [] as string[] }; }
-const moTa = (k: SuKien) => `Điều ${k.dieu ?? "?"}${k.khoan ? ` khoản ${k.khoan}` : ""} ${k.van_ban}`;
+const moTa = (k: SuKien) => `${k.dieu ? `Điều ${k.dieu}` : "phần mở đầu"}${k.khoan ? ` khoản ${k.khoan}` : ""} ${k.van_ban}`;
+
+const LOAI_VB = "(?:BỘ LUẬT|LUẬT|NGHỊ ĐỊNH|THÔNG TƯ LIÊN TỊCH|THÔNG TƯ|QUYẾT ĐỊNH|NGHỊ QUYẾT|CHỈ THỊ|PHÁP LỆNH)";
+/** Tên (trích yếu) của văn bản, vd "Nghị định quy định cơ chế quản lý, tổ chức thực hiện các chương trình mục tiêu quốc gia". */
+export function tenVanBan(text: string, tieuDe: string | null | undefined, soHieu: string): string | null {
+  const dau = text.slice(0, 4000);
+  const m = new RegExp(`^[ \\t]*(${LOAI_VB})[ \\t]*\\n+([\\s\\S]{10,400}?)\\n[ \\t]*(?:Căn cứ|_{3,}|-{3,}|\\*)`, "mu").exec(dau);
+  const loaiChu = (s: string) => s.charAt(0) + s.slice(1).toLowerCase();
+  let ten: string | null = null;
+  if (m) {
+    const than = m[2].replace(/\s+/g, " ").trim();
+    if (than.length >= 10 && !/^(?:số|so)\b/iu.test(than)) ten = `${loaiChu(m[1])} ${than.charAt(0).toLowerCase()}${than.slice(1).toLowerCase()}`;
+  }
+  if (!ten && tieuDe) {
+    let t = tieuDe.replace(/\s+/g, " ").trim();
+    const so = soHieu.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    t = t.replace(new RegExp(`\\s*(?:số\\s*)?${so}`, "iu"), "").replace(/\s+ngày\s+\d{1,2}\s*(?:tháng|\/)\s*\d{1,2}\s*(?:năm|\/)\s*\d{4}/iu, "")
+      .replace(/\s+của\s+(?:Chính phủ|Thủ tướng[^,]*|Bộ [^,]+|Quốc hội|Ủy ban[^,]*|UBND[^,]*)\s*/iu, " ").replace(/\s*[|–-]\s*[^|–-]*$/u, "").trim();
+    if (t.length >= 15) ten = t;
+  }
+  return ten ? ten.slice(0, 160) : null;
+}
 
 export async function luatHieuLuc(input: HieuLucInput, deps: LuatDeps, root = luatKhoRoot(deps.cacheDir)) {
   const so = String(input.so_hieu ?? "").trim();
@@ -253,6 +284,16 @@ export async function luatHieuLuc(input: HieuLucInput, deps: LuatDeps, root = lu
   const soNgan = so.split("/").slice(0, 2).join("/");
   const queries = [`thay thế ${so}`, `${so} hết hiệu lực`, `bãi bỏ ${so}`];
   if (input.dia_ban) queries.push(`bãi bỏ ${so} ${input.dia_ban}`);
+  // Văn bản thay thế thường không nhắc số cũ trong tiêu đề mà mang lại đúng tên: tìm theo tên, năm sau năm gốc.
+  const ten = goc ? tenVanBan(goc.text, goc.meta.tieu_de, so) : null;
+  const kieu = so.split("/").slice(2).join("/");
+  const namNay = Number(ngay.slice(0, 4));
+  const truyVanTen = new Set<string>();
+  if (ten) {
+    truyVanTen.add(ten);
+    for (const n of [namNay - 1, namNay]) if (n > namGoc) truyVanTen.add(`${ten} ${n}`);
+    queries.push(...truyVanTen);
+  }
   for (const q of queries) {
     try {
       const r = await luatTim({ query: q, max_results: 10 }, deps);
@@ -261,7 +302,14 @@ export async function luatHieuLuc(input: HieuLucInput, deps: LuatDeps, root = lu
         const nam = Number(/\/(\d{4})\//.exec(h.so_hieu)?.[1] ?? 0);
         if (nam && namGoc && nam < namGoc) continue;
         const nhac = foldSameLength(`${h.tieu_de} ${h.trich_doan}`).includes(canSo(soNgan));
-        them(h.so_hieu, h.url, (nhac ? 20 : 0) + (h.chinh_thong ? 5 : 0) + (/thay thế|bãi bỏ|hết hiệu lực|sửa đổi/iu.test(`${h.tieu_de} ${h.trich_doan}`) ? 5 : 0));
+        let diem = (nhac ? 20 : 0) + (h.chinh_thong ? 5 : 0) + (/thay thế|bãi bỏ|hết hiệu lực|sửa đổi/iu.test(`${h.tieu_de} ${h.trich_doan}`) ? 5 : 0);
+        if (truyVanTen.has(q) && ten) {
+          // Cùng loại văn bản (vd NĐ-CP), mới hơn, tên gần giống: rất có thể là văn bản thay thế.
+          const cungKieu = kieu && canSo(h.so_hieu.split("/").slice(2).join("/")) === canSo(kieu);
+          const giong = doKhop(ten, h.tieu_de).ty_le;
+          diem += (cungKieu ? 10 : 0) + (nam > namGoc ? 5 : 0) + Math.round(giong * 20);
+        }
+        them(h.so_hieu, h.url, diem);
       }
     } catch (e) { ghiChu.push(`Tìm "${q}" lỗi: ${e instanceof Error ? e.message : e}`); }
   }
