@@ -50,6 +50,8 @@ export type CodeRunDeps = {
   readScript?: (name: string) => Promise<string>;
   listScripts?: (query: string) => Promise<unknown>;
   saveScript?: (name: string, source: string, evidence: unknown) => Promise<unknown>;
+  /** 0.31.0: tên tool gọi được, để Object.keys(tools) liệt kê. */
+  toolNames?: () => Promise<string[]>;
 };
 
 export type CodeRunCall = { name: string; status: "not_started" | "unfinished" | "ok" | "err"; ok: boolean; ms: number; error?: string };
@@ -100,7 +102,11 @@ export const CONTEXT_BOOTSTRAP = String.raw`(() => {
   const call = (name, args, extra) => ask({ ...extra, type: "call", name: String(name), args: JSON.parse(JSON.stringify(args === undefined ? {} : args)) });
   const callTool = (name, args) => call(name, args);
   const show = (x) => typeof x === "string" ? x : (() => { try { return JSON.stringify(x); } catch { return String(x); } })();
-  globalThis.tools = new Proxy({}, { get: (_t, name) => typeof name === "string" ? (args) => callTool(name, args) : undefined });
+  const toolNames = __TOOL_NAMES__;
+  const toolFn = (name) => (args) => callTool(name, args);
+  globalThis.tools = new Proxy({}, { get: (_t, name) => typeof name === "string" ? toolFn(name) : undefined,
+    ownKeys: () => toolNames.slice(), has: (_t, name) => toolNames.includes(name),
+    getOwnPropertyDescriptor: (_t, name) => toolNames.includes(name) ? { value: toolFn(name), enumerable: true, configurable: true, writable: false } : undefined });
   globalThis.callTool = callTool;
   globalThis.console = { log: (...a) => send({ type: "log", text: a.map(show).join(" ") }) };
   globalThis.console.error = globalThis.console.log; globalThis.console.warn = globalThis.console.log;
@@ -195,6 +201,9 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
   if (!code.trim()) return failed("code rỗng");
   if (code.length > CODE_RUN_LIMITS.maxCodeChars) return failed(`code dài quá ${CODE_RUN_LIMITS.maxCodeChars} ký tự`);
 
+  let toolNames: string[] = [];
+  try { toolNames = deps.toolNames ? (await deps.toolNames()).filter(n => typeof n === "string" && /^[\w.-]{1,128}$/.test(n)) : []; }
+  catch { /* Không có danh mục thì Object.keys(tools) rỗng như cũ. */ }
   // Backend chạy dưới electron.exe: phải dùng node.exe thật (NHD_NODE_PATH / PATH), nếu không thì ELECTRON_RUN_AS_NODE.
   let child;
   try {
@@ -399,7 +408,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
     child.on("exit", (code) => void (delivered || finish({ ok: false, error: `Tiến trình mã thoát (${code}) trước khi trả kết quả. ${stderr}`.trim() })));
     options.signal?.addEventListener("abort", cancel, { once: true });
     if (options.signal?.aborted) return cancel();
-    child.send({ type: "start", bootstrap: CONTEXT_BOOTSTRAP, code, syncTimeoutMs: Math.min(timeoutMs, 30_000) });
+    child.send({ type: "start", bootstrap: CONTEXT_BOOTSTRAP.replace("__TOOL_NAMES__", JSON.stringify(toolNames)), code, syncTimeoutMs: Math.min(timeoutMs, 30_000) });
   }).catch(error => {
     failed(String(error));
     throw error;

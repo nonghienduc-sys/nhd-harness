@@ -64,6 +64,7 @@ import { registerCodeModeTools } from "./mcp-registries/code-mode-tools.js";
 import { registerDocTools } from "./mcp-registries/doc-tools.js";
 import { registerDeviceTools } from "./mcp-registries/device-tools.js";
 import { registerWebTools } from "./mcp-registries/web-tools.js";
+import { registerKeToanTools } from "./mcp-registries/ke-toan-tools.js";
 import { codeOnlyActive, codeOnlyDenial, codeOnlyExposed, codeOnlyTools } from "./code-only.js";
 import { registerLessonTools } from "./mcp-registries/lesson-tools.js";
 import { registerPlaybookTools } from "./mcp-registries/playbook-tools.js";
@@ -273,6 +274,7 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
   };
   if (process.env.NHD_CODE_RUN !== "0") { registerCodeRunTool(registryContext, codeRunWiring); registerCodeJobTool(registryContext, codeRunWiring); }
   registerWebTools(registryContext, codeRunWiring);
+  registerKeToanTools(registryContext);
 
   // The catalogue is fixed for this MCP instance. Descriptions always use the
   // SDK-generated FULL schemas (including facade schemas) as the source of truth.

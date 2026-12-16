@@ -95,6 +95,8 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
         return saveScript(scriptsDir, name, source, evidence);
       },
       describe: async (names) => describeTools(await wiring.listTools(), names),
+      // 0.31.0: Object.keys(tools) liệt kê danh mục công cụ đang bật (kể cả công cụ ẩn sau mặt tiền).
+      toolNames: async () => Object.entries((ctx.server as any)._registeredTools ?? {}).filter(([, t]: any) => t?.enabled !== false).map(([name]) => name),
       saveResult: async (value, sha) => {
         const file = await saveLongResult(longResultDir(config), value, sha);
         // Chỉ báo đường dẫn khi fs_read đọc được nó với cấu hình roots hiện tại.

@@ -1,0 +1,113 @@
+// 0.31.0: tool_search tìm công cụ theo câu tiếng Việt (có hoặc không dấu) hay tiếng Anh.
+// Nguồn: tên + mô tả các công cụ đã đăng ký (kể cả công cụ ẩn sau mặt tiền), gợi ý tiếng Việt viết tay
+// cho các việc hay gặp, và kho script đã lưu. Chấm điểm bằng khớp từ sau khi bỏ dấu, không cần mạng.
+import { foldVi } from "./recent-files.js";
+
+export type ToolEntry = { name: string; description?: string };
+export type ScriptEntry = { name: string; notes: string };
+export type ToolHit = { loai: "tool" | "script"; ten: string; mo_ta: string; goi: string; diem: number };
+
+/** Câu tiếng Việt người dùng hay nói cho từng công cụ. Viết có dấu; so khớp sau khi bỏ dấu. */
+export const VI_HINTS: Record<string, string> = {
+  ke_toan_doc_chung_tu: "đọc hóa đơn, hóa đơn điện tử xml, chứng từ kế toán, sao kê ngân hàng, phiếu thu, phiếu chi, ủy nhiệm chi, đọc chứng từ, invoice, receipt, bank statement",
+  ke_toan_so: "ghi sổ, sổ kế toán, sổ cái, nhật ký chung, sổ quỹ, sổ tiền gửi, cân đối phát sinh, khóa sổ, công nợ, tồn kho, bút toán, kết chuyển, kiểm tra sổ, báo cáo tài chính HTX, ledger, bookkeeping, journal entry",
+  fs_recent: "tìm tệp vừa lưu, tệp mới tải, file mới tải về, tệp mới sửa gần đây, recent files, downloaded file",
+  fs_read: "đọc tệp, đọc file, xem nội dung tệp",
+  fs_list: "liệt kê thư mục, xem thư mục có gì",
+  fs_search: "tìm chữ trong tệp, tìm nội dung file",
+  fs_apply_write: "ghi tệp, lưu file, tạo tệp",
+  pdf_read: "đọc pdf, lấy chữ pdf",
+  pdf_ocr: "nhận dạng chữ ảnh, ocr ảnh chụp, pdf scan",
+  office_read: "đọc word, đọc excel, đọc tài liệu văn phòng",
+  web_search: "tìm trên mạng, tra google, tìm web",
+  web_read: "đọc trang web, mở link đọc nội dung",
+  terminal_execute: "chạy lệnh, chạy powershell, chạy script máy",
+  brain_start: "bắt đầu việc, chọn quy trình, quy trình làm việc",
+  coc_coc_browsers: "trình duyệt đã đăng nhập, chrome của người dùng",
+  tool_search: "tìm công cụ, công cụ nào làm được",
+};
+
+/** Từ điển Việt → Anh nhỏ để câu tiếng Việt khớp mô tả tiếng Anh của công cụ. Khóa đã bỏ dấu. */
+const VI_EN: Record<string, string> = {
+  doc: "read", ghi: "write", tim: "search find", tep: "file", file: "file", thu_muc: "folder directory",
+  anh: "image screenshot", trang: "page", web: "web", lenh: "command terminal", chay: "run execute",
+  gui: "send", xoa: "delete", sua: "edit", tao: "create", lich: "calendar schedule", video: "video",
+  hoa_don: "invoice", so: "ledger book", ke_toan: "accounting", word: "word docx", excel: "excel xlsx spreadsheet",
+  pdf: "pdf", tin_nhan: "message", bai: "post", trinh_duyet: "browser", tab: "tab", chup: "screenshot capture",
+  vua: "recent", moi: "recent new", luu: "save saved", tai: "download",
+};
+const STOP = new Set(["va", "cua", "cho", "the", "a", "an", "of", "to", "toi", "minh", "giup", "hay", "nao", "la", "co", "khong", "mot", "cac", "nhung", "voi", "in", "on", "for", "and"]);
+
+function tokens(text: string): string[] {
+  return foldVi(text).replace(/[^a-z0-9_ ]+/g, " ").split(/\s+/).filter(t => t.length > 1 && !STOP.has(t));
+}
+
+/** Mở rộng truy vấn: thêm cặp từ ghép (ke toan → ke_toan) để tra từ điển, rồi thêm nghĩa tiếng Anh. */
+function expand(query: string): { words: string[]; phrase: string } {
+  const words = tokens(query);
+  const extra: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const one = VI_EN[words[i]]; if (one) extra.push(...one.split(" "));
+    if (i + 1 < words.length) { const two = VI_EN[`${words[i]}_${words[i + 1]}`]; if (two) extra.push(...two.split(" ")); }
+  }
+  return { words: [...new Set([...words, ...extra])], phrase: words.join(" ") };
+}
+
+function score(q: { words: string[]; phrase: string }, name: string, hint: string, desc: string): number {
+  const fName = foldVi(name).replace(/_/g, " "), fHint = foldVi(hint), fDesc = foldVi(desc);
+  let s = 0;
+  if (q.phrase.length > 3 && fHint.includes(q.phrase)) s += 12;
+  if (q.phrase.length > 3 && fDesc.includes(q.phrase)) s += 4;
+  for (const w of q.words) {
+    // Từ ngắn (so, tin, doc) phải khớp nguyên từ, nếu không "so" sẽ khớp "source", "tin" khớp "tinh".
+    const re = new RegExp(`(^|[^a-z0-9])${w}${w.length <= 3 ? "(?![a-z0-9])" : ""}`);
+    if (re.test(fName)) s += 3;
+    if (re.test(fHint)) s += 2.5;
+    if (re.test(fDesc)) s += 1;
+  }
+  // Truy vấn gần như trùng tên công cụ.
+  if (foldVi(name) === q.words.join("_")) s += 20;
+  return s;
+}
+
+function oneLine(desc: string): string {
+  const first = (desc ?? "").replace(/\s+/g, " ").trim().split(/(?<=[.!?])\s/)[0] ?? "";
+  return first.length > 160 ? first.slice(0, 157) + "…" : first;
+}
+
+/** Ví dụ gọi ngắn từ schema: các tham số bắt buộc với giá trị mẫu. */
+export function callExample(name: string, inputSchema: any, sample?: string): string {
+  if (sample) return sample;
+  const props = inputSchema?.properties ?? {};
+  const req: string[] = Array.isArray(inputSchema?.required) ? inputSchema.required : [];
+  const keys = (req.length ? req : Object.keys(props).slice(0, 1)).slice(0, 3);
+  const parts = keys.map(k => {
+    const p = props[k] ?? {};
+    const v = Array.isArray(p.enum) ? JSON.stringify(p.enum[0]) : p.type === "number" || p.type === "integer" ? "1" : p.type === "boolean" ? "true" : p.type === "array" ? "[]" : p.type === "object" ? "{}" : JSON.stringify("…");
+    return `${k}: ${v}`;
+  });
+  return `await tools.${name}({${parts.join(", ")}})`;
+}
+
+const SAMPLE_CALL: Record<string, string> = {
+  ke_toan_doc_chung_tu: "await tools.ke_toan_doc_chung_tu({path: 'D:/HTX/2026-11/hd_001.xml'})",
+  ke_toan_so: "await tools.ke_toan_so({op: 'ghi', db: 'D:/HTX/so_htx.sqlite', but_toan: {ngay, dien_giai, chung_tu, dong}})",
+  fs_recent: "await tools.fs_recent({query: 'hoa don', days: 3})",
+  tool_search: "await tools.tool_search({query: 'đọc hóa đơn'})",
+};
+
+export function searchTools(query: string, tools: Array<ToolEntry & { inputSchema?: any }>, scripts: ScriptEntry[] = [], limit = 5): ToolHit[] {
+  const q = expand(query);
+  if (!q.words.length) return [];
+  const hits: ToolHit[] = [];
+  for (const t of tools) {
+    const s = score(q, t.name, VI_HINTS[t.name] ?? "", t.description ?? "");
+    if (s > 0) hits.push({ loai: "tool", ten: t.name, mo_ta: oneLine(t.description ?? VI_HINTS[t.name] ?? ""), goi: callExample(t.name, t.inputSchema, SAMPLE_CALL[t.name]), diem: s });
+  }
+  for (const sc of scripts) {
+    const s = score(q, sc.name, "", sc.notes) * 0.9;
+    if (s > 0) hits.push({ loai: "script", ten: sc.name, mo_ta: oneLine(sc.notes), goi: `await scripts.${sc.name}({...})`, diem: s });
+  }
+  return hits.sort((a, b) => b.diem - a.diem || a.ten.localeCompare(b.ten)).slice(0, Math.max(1, Math.min(limit, 20)))
+    .map(h => ({ ...h, diem: Math.round(h.diem * 10) / 10 }));
+}

@@ -1,3 +1,11 @@
+## 0.31.0
+
+- New `ke_toan_doc_chung_tu`: reads an accounting source document into one standard JSON table. Covers e-invoice XML (TT78), invoice PDF (embedded XML first, then text), bank statements in xlsx/csv/pdf with flexible column names, receipts and payment slips, and images through OCR. Every result has `trang_thai` (ok, nghi_ngo, can_nhap_tay, loi), `nghi_ngo` with reasons, and a sha256 of the file. It never posts anything.
+
+- New `ke_toan_so`: an SQLite ledger for HTX bookkeeping on the chart of accounts of Thông tư 71/2024/TT-BTC. It is append-only: triggers refuse updates and deletes, so a wrong entry is fixed by a reversing or adjusting entry that names the original and a reason. It refuses unbalanced entries, accounts outside the chart, a second copy of the same invoice (seller tax code + symbol + number), posting into a locked period, and entries without a source document. It produces the general journal, ledgers, cash and bank books, trial balance, receivables/payables per party, stock and closing entries, and exports them to Excel. The `kiem_tra` check gate compares cash with a cash count, the bank account with the statement, party detail with control accounts, and debit with credit; a period cannot be locked, and an export is labelled draft, until it passes. The default ledger lives in the data folder, outside git.
+
+- New `tool_search`: finds the right tool or saved script in Vietnamese (accents optional) or English and returns the top 5 with a one-line description and a call example. Inside code_run, `Object.keys(tools)` now lists every tool name. The START rule tells clients to call it when brain_start finds no workflow.
+
 ## 0.30.0
 
 - `coc_coc_browsers` now tells browser profiles apart. Each NHD extension install keeps its browserId in the profile's extension storage on disk; the harness finds it there and reports the real browser (Cốc Cốc whose Client Hints said "Chrome" now shows as `coccoc`), the profile folder, the profile name and the signed-in account, under `profile`, plus `brandFromExtension` and `preferred`. The label becomes "<Browser> – <profile name>" unless the extension options page set a real label. Lookup is read-only, takes about 0.3 s for three browsers, runs in the background and is cached; `refresh:true` re-reads.
