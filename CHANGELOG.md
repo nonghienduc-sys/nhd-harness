@@ -1,3 +1,7 @@
+## 0.36.3
+
+- luat_hieu_luc opens every candidate by its number first and uses the search link only as a fallback: a provincial .gov.vn page counts as official but often holds only a scanned PDF (358/2025/NĐ-CP came from thanhtra.laichau.gov.vn as a scan, while Công báo has the DOCX).
+
 ## 0.36.2
 
 - luat_hieu_luc, second real run on NĐ 27/2022/NĐ-CP: the replacing decree 358/2025/NĐ-CP was now found, but through a provincial page whose PDF is a scan, so it was not read in time. A candidate whose link is not an official source is now opened by its number first (Công báo, phapluat.gov.vn), the link only as a fallback. A resolution or decision of an HĐND or UBND can only refer to a decree, never amend, repeal or keep it: its mentions of a higher document count as references (new export capDiaPhuong). A hit with the same number and year but another type (27/2022/TT-BTC for 27/2022/NĐ-CP) is no longer read. 1 test.

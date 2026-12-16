@@ -324,13 +324,10 @@ export async function luatHieuLuc(input: HieuLucInput, deps: LuatDeps, root = lu
   for (const c of chon) {
     try {
       const dk = { ...deps, ocrBudgetMs: deps.ocrBudgetMs ?? 60_000 };
-      // Link từ trang không chính thống (cổng tỉnh, trang luật tư nhân) thường là PDF scan: thử lấy theo số hiệu từ nguồn nhà nước trước.
-      let r: Awaited<ReturnType<typeof moVanBan>>;
-      if (c.url && nguonCua(c.url).chinh_thong) r = await moVanBan({ url: c.url }, dk);
-      else {
-        try { r = await moVanBan({ so_hieu: c.so_hieu }, dk); }
-        catch (e) { if (!c.url) throw e; r = await moVanBan({ url: c.url }, dk); }
-      }
+            let r: Awaited<ReturnType<typeof moVanBan>>;
+      // Cả cổng tỉnh (.gov.vn) cũng hay chỉ có PDF scan, nên luôn lấy theo số hiệu trước (Công báo DOCX, phapluat.gov.vn).
+      try { r = await moVanBan({ so_hieu: c.so_hieu }, dk); }
+      catch (e) { if (!c.url) throw e; r = await moVanBan({ url: c.url }, dk); }
       const n = nguonCua(r.meta.url);
       const soMoi = r.meta.so_hieu && khopSoHieu(c.so_hieu, r.meta.so_hieu) ? r.meta.so_hieu : c.so_hieu;
       let sk = phanTichNhac(r.text, so, { so_hieu: soMoi, url: r.meta.url, chinh_thong: n.chinh_thong, hieu_luc: r.meta.hieu_luc ?? ngayHieuLucTrongVanBan(r.text), truy_cap: r.meta.truy_cap });
