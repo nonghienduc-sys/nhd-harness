@@ -36,7 +36,7 @@ test('finds browser and profile for a browserId on disk, with alias and macDinh'
   assert.equal(coc.vendor, 'coccoc'); assert.equal(coc.name, 'Công việc'); assert.equal(coc.preferred, false);
   assert.equal(await findBrowserProfile('b-zzzzzzzzzzzz', { roots }), null);
   assert.equal(await findBrowserProfile('../bad', { roots }), null);
-  assert.deepEqual(readProfileSettings(path.join(base, 'none.json')), { aliases: {}, defaultKey: '' });
+  assert.deepEqual(readProfileSettings(path.join(base, 'none.json')), { aliases: {}, defaultKey: '', duAn: [] });
 });
 
 test('bridge labels profiles, fixes Cốc Cốc claiming Chrome, picks by profile and preferred', async () => {
@@ -67,4 +67,46 @@ test('bridge labels profiles, fixes Cốc Cốc claiming Chrome, picks by profil
   // An explicit extension label that is a real name still wins.
   bridge.syncTabs({ browserId: 'b-aaaaaaaaaaaa', browser: 'chrome', browserLabel: 'Máy riêng', userAgent: 'Chrome/158', tabs: [] });
   assert.equal(bridge.listBrowsers().find(b => b.browserId === 'b-aaaaaaaaaaaa').label, 'Máy riêng');
+});
+
+test('v0.32.0: a project rule locks a task to its profile', async () => {
+  const { runWithTabOwner } = await import('../dist/tab-ownership.js');
+  const { ruleForTask, readProfileSettings } = await import('../dist/browser-profiles.js');
+  const base = mkdtempSync(path.join(tmpdir(), 'nhd-rule-'));
+  const file = path.join(base, 'p.json');
+  writeFileSync(file, JSON.stringify({ duAn: [{ ten: 'Proj A', hoSo: 'chrome:Default', tuKhoa: ['Proj A', 'Hợp tác xã'] }, { ten: 'Shop', hoSo: 'chrome:Profile 6', tuKhoa: ['Fanpage'] }] }));
+  const rules = readProfileSettings(file).duAn;
+  assert.equal(rules[0].hoSo, 'chrome:default');
+  assert.equal(ruleForTask('Ghi sổ hợp tác xã tháng 11', rules).ten, 'Proj A');
+  assert.equal(ruleForTask('Kiểm Fanpage', rules).ten, 'Shop');
+  assert.equal(ruleForTask('Việc khác', rules), null);
+
+  const bridge = new CocCocBridgeService({ audit() {} });
+  const profiles = {
+    'b-aaaaaaaaaaaa': { vendor: 'chrome', userDataDir: 'x', profileDir: 'Default', name: 'Ca nhan', account: '', gaiaName: '', alias: '', preferred: false },
+    'b-bbbbbbbbbbbb': { vendor: 'chrome', userDataDir: 'x', profileDir: 'Profile 6', name: 'xuong', account: '', gaiaName: '', alias: 'Chrome – Shop', preferred: true },
+    'b-cccccccccccc': { vendor: 'coccoc', userDataDir: 'y', profileDir: 'Default', name: 'Work', account: '', gaiaName: '', alias: '', preferred: false },
+  };
+  bridge.setProfileResolver(async id => profiles[id] ?? null);
+  bridge.projectRules = () => rules;
+  for (const id of Object.keys(profiles)) bridge.syncTabs({ browserId: id, browser: 'chrome', browserLabel: '', userAgent: 'Chrome/158', tabs: [{ tabId: 7, title: 't', url: 'https://example.test/' }] });
+  await bridge.listBrowsersResolved();
+  const shopTab = bridge.listTabs('b-bbbbbbbbbbbb')[0].tabId;
+  runWithTabOwner('viec:Ghi sổ Proj A tháng 11', () => {
+    assert.equal(bridge.findBrowser('chrome').browserId, 'b-aaaaaaaaaaaa');
+    assert.throws(() => bridge.findBrowser('shop'), /browser_sai_du_an/);
+    assert.throws(() => bridge.findBrowser('coccoc'), /browser_sai_du_an/);
+    const list = bridge.listBrowsers();
+    assert.equal(list.find(b => b.browserId === 'b-aaaaaaaaaaaa').preferred, true);
+    assert.equal(list.find(b => b.browserId === 'b-bbbbbbbbbbbb').preferred, false);
+    assert.ok(bridge.listTabs().length === 1 && bridge.listTabs()[0].browserId === 'b-aaaaaaaaaaaa');
+    assert.throws(() => bridge.targetTab(shopTab), /browser_sai_du_an/);
+  });
+  runWithTabOwner('viec:Kiểm Fanpage', () => {
+    assert.throws(() => bridge.findBrowser('coccoc'), /browser_sai_du_an/);
+    assert.equal(bridge.findBrowser('chrome').browserId, 'b-bbbbbbbbbbbb');
+  });
+  // A task of no project keeps the old behaviour.
+  runWithTabOwner('viec:Việc khác', () => assert.equal(bridge.findBrowser('coccoc').browserId, 'b-cccccccccccc'));
+  assert.equal(bridge.findBrowser('coccoc').browserId, 'b-cccccccccccc');
 });

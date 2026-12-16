@@ -93,8 +93,16 @@ export function normalizeKey(value: unknown) {
  * macDinh names the profile used when a command gives no browser. A flat
  * {"key": "label"} object is read as aliases only.
  */
-export function readProfileSettings(file?: string): { aliases: Record<string, string>; defaultKey: string } {
-  const empty = { aliases: {}, defaultKey: "" };
+/**
+ * v0.32.0: a project rule locks every code_run task whose name contains one of
+ * its keywords to one browser profile:
+ *   "duAn": [{"ten": "Project A", "hoSo": "chrome:Default", "tuKhoa": ["proj a", "pa"]}]
+ * Rules are tried in order; the first whose keyword is in the task name wins.
+ */
+export type ProjectRule = { ten: string; hoSo: string; tuKhoa: string[] };
+
+export function readProfileSettings(file?: string): { aliases: Record<string, string>; defaultKey: string; duAn: ProjectRule[] } {
+  const empty = { aliases: {}, defaultKey: "", duAn: [] as ProjectRule[] };
   if (!file || !existsSync(file)) return empty;
   try {
     const raw = JSON.parse(readFileSync(file, "utf8"));
@@ -102,8 +110,35 @@ export function readProfileSettings(file?: string): { aliases: Record<string, st
     const source = raw.aliases && typeof raw.aliases === "object" ? raw.aliases : raw;
     const aliases: Record<string, string> = {};
     for (const [key, value] of Object.entries(source)) if (key !== "macDinh" && typeof value === "string" && value.trim()) aliases[normalizeKey(key)] = value.trim().slice(0, 60);
-    return { aliases, defaultKey: typeof raw.macDinh === "string" ? normalizeKey(raw.macDinh) : "" };
+    const duAn: ProjectRule[] = [];
+    if (Array.isArray(raw.duAn)) for (const item of raw.duAn.slice(0, 20)) {
+      const hoSo = typeof item?.hoSo === "string" ? normalizeKey(item.hoSo) : "";
+      const tuKhoa = Array.isArray(item?.tuKhoa) ? item.tuKhoa.map(normalizeWords).filter((k: string) => k.length >= 2).slice(0, 40) : [];
+      if (hoSo && tuKhoa.length) duAn.push({ ten: String(item.ten ?? hoSo).slice(0, 60), hoSo, tuKhoa });
+    }
+    return { aliases, defaultKey: typeof raw.macDinh === "string" ? normalizeKey(raw.macDinh) : "", duAn };
   } catch { return empty; }
+}
+
+/** Accent-free, lower case, letters and digits only: "Hợp tác xã" -> "hoptacxa". */
+export function normalizeWords(value: unknown) {
+  return String(value ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/** The rule a task name falls under, or null. */
+export function ruleForTask(task: string | undefined, rules: ProjectRule[]) {
+  const name = normalizeWords(task);
+  if (!name) return null;
+  return rules.find(rule => rule.tuKhoa.some(word => name.includes(word))) ?? null;
+}
+
+let cached: { file: string; at: number; value: ReturnType<typeof readProfileSettings> } | null = null;
+/** readProfileSettings with a 5 s cache, for checks on every browser command. */
+export function cachedProfileSettings(file?: string) {
+  const key = file ?? "";
+  if (cached && cached.file === key && Date.now() - cached.at < 5000) return cached.value;
+  cached = { file: key, at: Date.now(), value: readProfileSettings(file) };
+  return cached.value;
 }
 
 export function readAliases(file?: string) { return readProfileSettings(file).aliases; }

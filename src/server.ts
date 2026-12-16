@@ -1,6 +1,6 @@
 import { DEFAULT_CODE_ONLY, codeOnlyActive, codeOnlyExposed } from "./code-only.js";
 import { readVideoQueue } from "./video-queue.js";
-import { findBrowserProfile } from "./browser-profiles.js";
+import { findBrowserProfile, cachedProfileSettings } from "./browser-profiles.js";
 import { readAutomation } from "./automation-health.js";
 import { codeRunMonitor } from "./code-run-monitor.js";
 import { tokenUsage, usageHandler } from "./token-usage.js";
@@ -104,7 +104,10 @@ const cocCocBridge = new CocCocBridgeService(store, taskRuns.authorizations);
 cocCocBridge.composerDraftGuardSettings = () => config.composerDraftGuard;
 cocCocBridge.accessModeSettings = () => config.accessMode;
 // v0.30.0: name each connected browser by its real browser + profile (aliases in <dataDir>/browser-profile-aliases.json).
-cocCocBridge.setProfileResolver(browserId => findBrowserProfile(browserId, { aliasFile: config.browserProfileAliasesPath || resolve(config.dataDir, "browser-profile-aliases.json") }));
+const browserProfileFile = () => config.browserProfileAliasesPath || resolve(config.dataDir, "browser-profile-aliases.json");
+cocCocBridge.setProfileResolver(browserId => findBrowserProfile(browserId, { aliasFile: browserProfileFile() }));
+// v0.32.0: a code_run task whose name has a project keyword may only use that project's profile.
+cocCocBridge.projectRules = () => cachedProfileSettings(browserProfileFile()).duAn;
 const localIntelligence = new LocalIntelligenceService();
 const executionLanes = new ExecutionLaneService(store);
 const isolatedAgent = new IsolatedAgentService(store, taskRuns.authorizations, executionLanes.exchangeRoot);

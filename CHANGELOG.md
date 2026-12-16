@@ -1,3 +1,7 @@
+## 0.32.0
+
+- Browser profiles per project. The browser profile file (`browserProfileAliasesPath`) takes `"duAn": [{"ten", "hoSo": "chrome:Default", "tuKhoa": [...]}]`. A code_run task whose name contains one of a project's keywords (accents and case ignored, first matching project wins) may only use that project's profile: with no `browser` it gets that profile, `browser:"chrome"` picks it among several Chrome profiles, and naming another browser, or a tab id of another browser, fails with `browser_sai_du_an` before anything is done. Tab lists without `browser` show only that profile's tabs. `coc_coc_browsers` inside such a task marks that profile `preferred` and adds `duAn` and `dungDuocChoViecNay`. Tasks matching no project keep the old behaviour. Rules are re-read within 5 s of a change; no restart needed.
+
 ## 0.31.0
 
 - New `ke_toan_doc_chung_tu`: reads an accounting source document into one standard JSON table. Covers e-invoice XML (TT78), invoice PDF (embedded XML first, then text), bank statements in xlsx/csv/pdf with flexible column names, receipts and payment slips, and images through OCR. Every result has `trang_thai` (ok, nghi_ngo, can_nhap_tay, loi), `nghi_ngo` with reasons, and a sha256 of the file. It never posts anything.

@@ -5,7 +5,7 @@ import { realpath, stat, open, lstat, mkdir, rename, link, unlink } from "node:f
 import path from "node:path";
 import { Store } from "./db.js";
 import { classifyComposerText, composerChangedMessage, composerHasDraftMessage, isComposerLikeControl, isGuardedComposerUrl, resolveComposerDraftGuard, squashComposerText, COMPOSER_PREVIEW_LIMIT, type ComposerDraftGuardSettings, type OwnComposerFill } from "./composer-draft-guard.js";
-import { normalizeKey, type BrowserProfile } from "./browser-profiles.js";
+import { normalizeKey, ruleForTask, type BrowserProfile, type ProjectRule } from "./browser-profiles.js";
 import { InputLanes, TabOwnership, currentTabOwner, describeOwner, tabOwnerLabel } from "./tab-ownership.js";
 import { canonicalizeBrowserResource, createEphemeralOwnerId, resolveEphemeralOwnerId, resolveTaskRunId, runWithIndependentResourceContext } from "./resource-guard.js";
 import { HARD_DENY_CAPABILITIES, isHardDeniedCapability, TaskAuthorizationService, TaskCapabilityAction, TaskCapabilityLeaseView, TaskCapabilityUse } from "./task-authorization.js";
@@ -445,6 +445,32 @@ export class CocCocBridgeService {
   private profileResolver: ((browserId: string) => Promise<BrowserProfile | null>) | null = null;
   private readonly profileLookups = new Map<string, { at: number; pending?: Promise<void> }>();
 
+  /** v0.32.0: project rules (task-name keywords -> one browser profile). */
+  projectRules: () => ProjectRule[] = () => [];
+
+  private profileKey(item: BrowserIdentity) {
+    return item.profile ? normalizeKey(`${item.brand}:${item.profile.profileDir}`) : "";
+  }
+
+  /** The project rule of the code_run task making this call, if any. */
+  private taskRule(): ProjectRule | null {
+    const owner = currentTabOwner();
+    if (!owner?.startsWith("viec:")) return null;
+    try { return ruleForTask(owner.slice(5), this.projectRules()); } catch { return null; }
+  }
+
+  private allowedFor(rule: ProjectRule | null, item: BrowserIdentity) {
+    return !rule || this.profileKey(item) === rule.hoSo;
+  }
+
+  /** Refuse a browser outside the profile of the task's project. Nothing has been done yet when this throws. */
+  private assertProjectBrowser(item: BrowserIdentity, rule = this.taskRule()) {
+    if (this.allowedFor(rule, item)) return item;
+    const right = this.liveBrowsers().find(other => this.allowedFor(rule, other));
+    const owner = String(currentTabOwner() ?? "").slice(5);
+    throw new Error(`browser_sai_du_an: Việc "${owner}" thuộc dự án ${rule!.ten}, chỉ được dùng hồ sơ ${right ? `"${right.label}" (browserId=${right.browserId})` : `${rule!.hoSo} (chưa kết nối)`}, không dùng "${item.label}". Chưa làm gì.`);
+  }
+
   setProfileResolver(resolver: ((browserId: string) => Promise<BrowserProfile | null>) | null) {
     this.profileResolver = resolver;
     this.profileLookups.clear();
@@ -499,6 +525,7 @@ export class CocCocBridgeService {
   }
 
   listBrowsers() {
+    const rule = this.taskRule();
     return this.liveBrowsers().map(item => ({
       browserId: item.browserId || "legacy",
       browser: item.brand,
@@ -509,7 +536,9 @@ export class CocCocBridgeService {
       extensionVersion: item.extensionVersion || null,
       profile: item.profile ? { dir: item.profile.profileDir, name: item.profile.name, account: item.profile.account || null, accountName: item.profile.gaiaName || null, alias: item.profile.alias || null } : null,
       brandFromExtension: item.extensionBrand ?? null,
-      preferred: Boolean(item.profile?.preferred),
+      // v0.32.0: inside a task of a project, preferred is that project's profile.
+      preferred: rule ? this.allowedFor(rule, item) : Boolean(item.profile?.preferred),
+      ...(rule ? { duAn: rule.ten, dungDuocChoViecNay: this.allowedFor(rule, item) } : {}),
       connectedTabs: [...this.tabs.values()].filter(tab => tab.browserId === item.browserId).length,
       lastSeenAt: item.lastSeenAt,
       default: this.defaultBrowserId === item.browserId,
@@ -534,6 +563,9 @@ export class CocCocBridgeService {
       || (item.profile && normalizeKey(`${item.brand}:${item.profile.profileDir}`) === normalizeKey(raw)));
     if (!matches.length && norm.length >= 3) matches = live.filter(item => [item.label, item.profile?.alias, item.profile?.name].some(v => v && normalizeBrowserName(v).includes(norm)));
     if (!matches.length) throw new Error(`browser_not_connected: Không có trình duyệt '${raw}' đang kết nối với NHD. Đang kết nối: ${this.browserSummary(live) || "không có"}.`);
+    const rule = this.taskRule();
+    if (rule && matches.length > 1) { const own = matches.filter(item => this.allowedFor(rule, item)); if (own.length === 1) matches = own; }
+    if (matches.length === 1) return this.assertProjectBrowser(matches[0], rule);
     if (matches.length > 1) throw new Error(`browser_ambiguous: '${raw}' khớp ${matches.length} trình duyệt (${this.browserSummary(matches)}). Hãy truyền browserId cụ thể.`);
     return matches[0];
   }
@@ -543,6 +575,8 @@ export class CocCocBridgeService {
     if (hint) return this.findBrowser(hint);
     const live = this.liveBrowsers();
     if (live.length === 0) throw new Error("bridge_missing: No Cốc Cốc/Chrome extension is currently connected to the NHD DOM bridge.");
+    const rule = this.taskRule();
+    if (rule) { const own = live.filter(item => this.allowedFor(rule, item)); return this.assertProjectBrowser(own[0] ?? live[0], rule); }
     if (live.length === 1) return live[0];
     const preferred = this.defaultBrowserId != null ? live.find(item => item.browserId === this.defaultBrowserId) : undefined;
     if (preferred) return preferred;
@@ -570,6 +604,7 @@ export class CocCocBridgeService {
     const owner = [...this.browsers.values()].find(item => item.slot > 0 && validNativeTabId(tabId - item.slot * BROWSER_SLOT_BASE));
     if (!owner || !this.browserFresh(owner)) throw new Error(`browser_not_connected: Cốc Cốc tab ${tabId} is not connected.`);
     if (explicit && explicit.browserId !== owner.browserId) throw new Error(`browser_mismatch: tab ${tabId} không thuộc trình duyệt '${hint}'.`);
+    this.assertProjectBrowser(owner);
     return { browser: owner, native: tabId - owner.slot * BROWSER_SLOT_BASE, global: tabId };
   }
 
@@ -626,7 +661,8 @@ export class CocCocBridgeService {
 
   listTabs(browserHint?: string) {
     this.prune();
-    const only = browserHint ? this.findBrowser(browserHint).browserId : null;
+    const rule = browserHint ? null : this.taskRule();
+    const only = browserHint ? this.findBrowser(browserHint).browserId : rule ? (this.liveBrowsers().find(item => this.allowedFor(rule, item))?.browserId ?? "\u0000none") : null;
     return [...this.tabs.values()].filter(tab => only === null || tab.browserId === only).sort((a, b) => {
       if (a.active !== b.active) return a.active ? -1 : 1;
       return b.lastSeenAt.localeCompare(a.lastSeenAt);
@@ -1474,7 +1510,8 @@ export class CocCocBridgeService {
   }
 
   async browserTabs(browserHint?: string) {
-    const targets = browserHint ? [this.findBrowser(browserHint)] : this.liveBrowsers();
+    const rule = browserHint ? null : this.taskRule();
+    const targets = browserHint ? [this.findBrowser(browserHint)] : this.liveBrowsers().filter(item => this.allowedFor(rule, item));
     if (!targets.length) throw new Error("bridge_missing: No fresh Cốc Cốc extension transport tab is connected.");
     const tabs: unknown[] = [];
     const errors: Array<{ browserId: string; error: string }> = [];
