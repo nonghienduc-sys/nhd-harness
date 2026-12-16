@@ -19,6 +19,8 @@ export const VI_HINTS: Record<string, string> = {
   pdf_read: "đọc pdf, lấy chữ pdf",
   pdf_ocr: "nhận dạng chữ ảnh, ocr ảnh chụp, pdf scan",
   office_read: "đọc word, đọc excel, đọc tài liệu văn phòng",
+  luat_tim: "tra luật, tìm văn bản pháp luật, tìm nghị định, thông tư, quyết định, số hiệu văn bản, căn cứ pháp lý, rà căn cứ, công báo, vbpl",
+  luat_doc: "đọc toàn văn luật, đọc nghị định, trích nguyên văn điều khoản, trích điều, hiệu lực văn bản, điều khoản chuyển tiếp, đọc văn bản pháp luật",
   web_search: "tìm trên mạng, tra google, tìm web",
   web_read: "đọc trang web, mở link đọc nội dung",
   terminal_execute: "chạy lệnh, chạy powershell, chạy script máy",

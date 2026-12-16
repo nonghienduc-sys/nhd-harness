@@ -10,7 +10,7 @@ export const MAX_WAIT_MS = 60_000;
 /** Tools that only read. retry() refuses anything else, because repeating a write can send twice. */
 export const RETRYABLE_TOOLS = [
   "coc_coc_browsers", "coc_coc_status", "coc_coc_inspect", "browser_status", "browser_inspect",
-  "fs_list", "fs_stat", "fs_read", "fs_search", "fs_grep", "office_read", "pdf_pages_view", "pdf_contact_sheet", "office_word_job_status", "fs_inbox_list", "web_search", "web_read",
+  "fs_list", "fs_stat", "fs_read", "fs_search", "fs_grep", "office_read", "pdf_pages_view", "pdf_contact_sheet", "office_word_job_status", "fs_inbox_list", "web_search", "web_read", "luat_tim", "luat_doc",
 ] as const;
 
 /**
@@ -166,7 +166,9 @@ const NOTES: Record<string, string> = {
   coc_coc_edit_text: "Facebook/Draft.js editors: mode:paste, clear_first:true, then read the text back.",
   coc_coc_upload_file: "Business Suite: method:debugger without selector.",
   web_search: "Returns {source,results:[{title,url,snippet}],note?}. Takes 1-10 s. Use it instead of opening Google in a tab, then web_read the pages you need. Snippets can be old or wrong: read the page before quoting a number.",
-  web_read: "Returns {title,url,text,chars,truncated,note?}. Public pages only: for sign-in or JavaScript pages use withTab. Read several at once with Promise.allSettled, and return only the lines you need.",
+  luat_tim: "Vietnamese law lookup without a Google tab: luat_tim({query:'358/2025/NĐ-CP'}) or keywords, optional loai, co_quan, nam, dia_ban. Returns {ket_qua:[{so_hieu,tieu_de,url,nguon,chinh_thong,khop_so_hieu,ngay_ban_hanh,trich_doan}],tim_bang,truy_cap,note?}, official sources first; thuvienphapluat/luatvietnam are only for finding the number. Snippets are not quotes: read with luat_doc.",
+  luat_doc: "Full text of a legal document: luat_doc({so_hieu:'358/2025/NĐ-CP'}) or {url}. Takes the page text, the Công báo DOCX or the PDF (scanned pages OCR in Vietnamese, ~100 s per call; trang_chua_ocr = call again with the same args). Cached in D:\\NHD-LuatVN\\cache. Returns {so_hieu,tieu_de,url,nguon,chinh_thong,ban_hanh,hieu_luc,lien_quan?,tong_ky_tu,day_du,truy_cap} plus: text with tu_ky_tu/so_ky_tu (default 40000, max 200000) and con_tiep for the next offset; or dieu:57 (+khoan:2, diem:'a') -> trich{tieu_de,nguyen_van,so_cho_khop?}; or tim:'chuyển tiếp' -> cho_khop[{vi_tri,dieu,tieu_de_dieu,doan}]. Never cite an article number from memory: quote it with dieu first.",
+  web_read: "Returns {title,url,text,chars,truncated,next_from?,note?}. from:N reads on from character N (max_chars up to 200000). Public pages only: for sign-in or JavaScript pages use withTab. Read several at once with Promise.allSettled, and return only the lines you need.",
   fs_recent: "Use FIRST to find a file the user saved or downloaded; never scan drives for it. fs_recent({}) = files saved in the last 48 h, newest first; fs_recent({query:'bao gia tu bep', ext:'docx,pdf'}) finds by name or folder words, accents optional, any date; query:'*.xlsx' with hours:24. Returns {hits:[{path,name,size,savedAt,ago}],note?} in under 0.1 s from a background index of Desktop, Documents, Downloads, Pictures, Videos, OneDrive and drive D (temp, cache, code and backup folders skipped). Nothing found: fs_list name+recursive on a narrow folder. op:'trang_thai' shows the index.",
   fs_append: "fs_append({path, text}) adds text at the end of a file. Shared logs NHAT_KY*/SO_LOI* are append-only: fs_apply_write that drops old lines is refused.",
   fs_delete_many: "Two steps: fs_delete_many({op:'xem', root, name:'*.tmp', recursive, older_than_days}) or ({op:'xem', paths:[...]}) returns {ma, so_luong, danh_sach}; check it, then fs_delete_many({op:'xoa', ma}). Everything goes to the Recycle Bin.",

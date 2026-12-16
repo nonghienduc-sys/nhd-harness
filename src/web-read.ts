@@ -8,7 +8,7 @@ import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 
-export const WEB_READ_LIMITS = { maxChars: { def: 8_000, min: 200, max: 100_000 }, timeoutMs: 20_000, maxBytes: 3_000_000, maxRedirects: 5 } as const;
+export const WEB_READ_LIMITS = { maxChars: { def: 8_000, min: 200, max: 200_000 }, timeoutMs: 20_000, maxBytes: 3_000_000, maxRedirects: 5 } as const;
 const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; compatible; NHD-WebRead/1.0)";
 /** Ít chữ hơn mức này thì trang nhiều khả năng dựng bằng JavaScript hoặc đòi đăng nhập. */
 const THIN_TEXT = 200;
@@ -150,14 +150,25 @@ export function extractPage(html: string): { title: string; text: string } {
   return { title: String(article?.title || title).trim(), text: main.length >= THIN_TEXT ? main : whole };
 }
 
-export async function webRead(address: string, maxChars: number = WEB_READ_LIMITS.maxChars.def, deps: WebReadDeps = {}) {
+/** HTML (hoặc chữ) của một trang công khai, chưa bóc phần chính: cho công cụ cần tìm link tệp trong trang. */
+export async function readPublicHtml(address: string, deps: WebReadDeps = {}): Promise<{ url: string; type: string; html: string; cut: boolean }> {
+  const page = await fetchPage(address, deps);
+  return { url: page.url, type: page.type, html: decode(page.body, page.type), cut: page.cut };
+}
+
+/** from (0.35.0): đọc tiếp từ ký tự thứ from, next_from là chỗ đọc tiếp khi còn chữ. */
+export async function webRead(address: string, maxChars: number = WEB_READ_LIMITS.maxChars.def, deps: WebReadDeps = {}, from = 0) {
   const page = await fetchPage(address, deps);
   const raw = decode(page.body, page.type);
   const html = !page.type || /html/.test(page.type);
   const { title, text } = html ? extractPage(raw) : { title: "", text: raw.trim() };
+  const start = Math.max(0, Math.min(Math.floor(from) || 0, text.length));
+  const end = Math.min(text.length, start + maxChars);
   return {
-    title, url: page.url, text: text.slice(0, maxChars), chars: text.length,
-    truncated: page.cut || text.length > maxChars,
+    title, url: page.url, text: text.slice(start, end), chars: text.length,
+    truncated: page.cut || end < text.length,
+    ...(start ? { from: start } : {}),
+    ...(end < text.length ? { next_from: end } : {}),
     ...(html && text.length < THIN_TEXT ? { note: "Trang gần như không có chữ: có thể cần JavaScript hoặc đăng nhập. Mở bằng withTab." } : {}),
   };
 }
