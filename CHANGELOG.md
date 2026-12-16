@@ -1,3 +1,7 @@
+## 0.36.2
+
+- luat_hieu_luc, second real run on NĐ 27/2022/NĐ-CP: the replacing decree 358/2025/NĐ-CP was now found, but through a provincial page whose PDF is a scan, so it was not read in time. A candidate whose link is not an official source is now opened by its number first (Công báo, phapluat.gov.vn), the link only as a fallback. A resolution or decision of an HĐND or UBND can only refer to a decree, never amend, repeal or keep it: its mentions of a higher document count as references (new export capDiaPhuong). A hit with the same number and year but another type (27/2022/TT-BTC for 27/2022/NĐ-CP) is no longer read. 1 test.
+
 ## 0.36.1
 
 - luat_hieu_luc found too little on a real run (NĐ 27/2022/NĐ-CP on 09/10/2026 came back as only partly amended; the decree that replaced it, 358/2025/NĐ-CP, was never read). A replacing document rarely names the old number in its title, so the search now also asks for the old document's short title (read under the document type, or cleaned from the page title) with the years after it, and ranks hits of the same type (NĐ-CP), newer and with a similar title higher. Classification is stricter: "thực hiện theo quy định tại ..." in an ordinary article is a reference, not a transitional clause (only "tiếp tục thực hiện/áp dụng", "chuyển tiếp" or an article titled chuyển tiếp count); an amendment needs "sửa đổi, bổ sung" just before the mention; expiry, repeal and replacement words close to the mention win. A mention outside any article shows as "phần mở đầu" instead of "Điều ?". New export tenVanBan; 2 tests.

@@ -7,7 +7,7 @@ import test from "node:test";
 import { Document, Packer, Paragraph } from "docx";
 import {
   docKho, doKhop, hopNhatKho, luatHieuLuc, luatKhoAnhHuong, luatKhoCapNhat, luatKhoTrangThai, luatKiemDanChieu, luatLich, luatTrich,
-  ngayHieuLucTrongVanBan, phanTichNhac, tenVanBan, timChoDan, trangThaiTai,
+  capDiaPhuong, ngayHieuLucTrongVanBan, phanTichNhac, tenVanBan, timChoDan, trangThaiTai,
 } from "../dist/luat-hieu-luc.js";
 import { coQuan, diaDanh, kiemKyHieu } from "../dist/luat-danh-muc.js";
 
@@ -239,4 +239,10 @@ test("tenVanBan reads the short title under the document type, or cleans the pag
   const vb = "CHÍNH PHỦ\nSố: 27/2022/NĐ-CP\nHà Nội, ngày 19 tháng 4 năm 2022\nNGHỊ ĐỊNH\nQuy định cơ chế quản lý, tổ chức thực hiện\ncác chương trình mục tiêu quốc gia\nCăn cứ Luật Tổ chức Chính phủ ngày 19 tháng 6 năm 2015;";
   assert.equal(tenVanBan(vb, "", "27/2022/NĐ-CP"), "Nghị định quy định cơ chế quản lý, tổ chức thực hiện các chương trình mục tiêu quốc gia");
   assert.equal(tenVanBan("không có", "Nghị định 27/2022/NĐ-CP quy định cơ chế quản lý các chương trình mục tiêu quốc gia", "27/2022/NĐ-CP"), "Nghị định quy định cơ chế quản lý các chương trình mục tiêu quốc gia");
+});
+
+test("capDiaPhuong marks HĐND and UBND documents", () => {
+  assert.equal(capDiaPhuong("81/2024/NQ-HĐND"), true);
+  assert.equal(capDiaPhuong("12/2025/QĐ-UBND"), true);
+  assert.equal(capDiaPhuong("358/2025/NĐ-CP"), false);
 });

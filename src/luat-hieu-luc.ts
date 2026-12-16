@@ -237,6 +237,9 @@ export type HieuLucInput = { so_hieu: string; ngay_ap_dung?: string; dia_ban?: s
 function phanLoai3() { return { "ĐÃ CHỐT": [] as string[], "CHƯA CHỐT": [] as string[], "CHƯA RÕ": [] as string[] }; }
 const moTa = (k: SuKien) => `${k.dieu ? `Điều ${k.dieu}` : "phần mở đầu"}${k.khoan ? ` khoản ${k.khoan}` : ""} ${k.van_ban}`;
 
+/** Văn bản của HĐND, UBND (số hiệu có NQ-HĐND, QĐ-UBND...). */
+export const capDiaPhuong = (soHieu: string) => /h[đd]nd|ubnd/.test(canSo(soHieu));
+
 const LOAI_VB = "(?:BỘ LUẬT|LUẬT|NGHỊ ĐỊNH|THÔNG TƯ LIÊN TỊCH|THÔNG TƯ|QUYẾT ĐỊNH|NGHỊ QUYẾT|CHỈ THỊ|PHÁP LỆNH)";
 /** Tên (trích yếu) của văn bản, vd "Nghị định quy định cơ chế quản lý, tổ chức thực hiện các chương trình mục tiêu quốc gia". */
 export function tenVanBan(text: string, tieuDe: string | null | undefined, soHieu: string): string | null {
@@ -301,6 +304,8 @@ export async function luatHieuLuc(input: HieuLucInput, deps: LuatDeps, root = lu
         if (!h.so_hieu) continue;
         const nam = Number(/\/(\d{4})\//.exec(h.so_hieu)?.[1] ?? 0);
         if (nam && namGoc && nam < namGoc) continue;
+        // "27/2022/TT-BTC" khi đang xét "27/2022/NĐ-CP": trùng số và năm nhưng là văn bản khác, chỉ khớp vì chính số của nó.
+        if (canSo(h.so_hieu.split("/").slice(0, 2).join("/")) === canSo(soNgan)) continue;
         const nhac = foldSameLength(`${h.tieu_de} ${h.trich_doan}`).includes(canSo(soNgan));
         let diem = (nhac ? 20 : 0) + (h.chinh_thong ? 5 : 0) + (/thay thế|bãi bỏ|hết hiệu lực|sửa đổi/iu.test(`${h.tieu_de} ${h.trich_doan}`) ? 5 : 0);
         if (truyVanTen.has(q) && ten) {
@@ -318,10 +323,19 @@ export async function luatHieuLuc(input: HieuLucInput, deps: LuatDeps, root = lu
   const suKien: SuKien[] = [];
   for (const c of chon) {
     try {
-      const r = await moVanBan(c.url ? { url: c.url } : { so_hieu: c.so_hieu }, { ...deps, ocrBudgetMs: deps.ocrBudgetMs ?? 60_000 });
+      const dk = { ...deps, ocrBudgetMs: deps.ocrBudgetMs ?? 60_000 };
+      // Link từ trang không chính thống (cổng tỉnh, trang luật tư nhân) thường là PDF scan: thử lấy theo số hiệu từ nguồn nhà nước trước.
+      let r: Awaited<ReturnType<typeof moVanBan>>;
+      if (c.url && nguonCua(c.url).chinh_thong) r = await moVanBan({ url: c.url }, dk);
+      else {
+        try { r = await moVanBan({ so_hieu: c.so_hieu }, dk); }
+        catch (e) { if (!c.url) throw e; r = await moVanBan({ url: c.url }, dk); }
+      }
       const n = nguonCua(r.meta.url);
       const soMoi = r.meta.so_hieu && khopSoHieu(c.so_hieu, r.meta.so_hieu) ? r.meta.so_hieu : c.so_hieu;
-      const sk = phanTichNhac(r.text, so, { so_hieu: soMoi, url: r.meta.url, chinh_thong: n.chinh_thong, hieu_luc: r.meta.hieu_luc ?? ngayHieuLucTrongVanBan(r.text), truy_cap: r.meta.truy_cap });
+      let sk = phanTichNhac(r.text, so, { so_hieu: soMoi, url: r.meta.url, chinh_thong: n.chinh_thong, hieu_luc: r.meta.hieu_luc ?? ngayHieuLucTrongVanBan(r.text), truy_cap: r.meta.truy_cap });
+      // Văn bản cấp dưới (HĐND, UBND) không sửa, bãi bỏ hay thay thế được văn bản cấp trên: mọi chỗ nhắc chỉ là dẫn chiếu.
+      if (capDiaPhuong(soMoi) && !capDiaPhuong(so)) sk = sk.map(k => ({ ...k, loai: "dan_chieu" as LoaiSuKien, toan_bo: false }));
       daDoc.push({ so_hieu: soMoi, url: r.meta.url, so_cho_nhac: sk.length, ...(r.meta.complete ? {} : { loi: "PDF scan chưa OCR hết: gọi lại để đọc tiếp" }) });
       suKien.push(...sk);
     } catch (e) { daDoc.push({ so_hieu: c.so_hieu, loi: e instanceof Error ? e.message : String(e) }); }
