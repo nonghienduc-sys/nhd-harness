@@ -30,6 +30,8 @@ export type AppConfig = {
   tempDir: string;
   /** v0.28.5: thư mục tạm theo việc của AI; trống thì D:\\_nhd_tmp\\viec. */
   scratchRoot: string;
+  /** v0.30.0: JSON file naming browser profiles ({aliases, macDinh}); trống thì <dataDir>/browser-profile-aliases.json. */
+  browserProfileAliasesPath: string;
   tokenStages: { name: string; pattern: string }[];
   writeEnabled: boolean;
   terminalEnabled: boolean;
@@ -113,6 +115,7 @@ function defaults(): AppConfig {
     codeScriptsDir: "",
     tempDir: "",
     scratchRoot: "",
+    browserProfileAliasesPath: "",
     tokenStages: [],
     knowledgeLocalDir: resolve(DATA_DIR, "knowledge-local"),
     backupDir: resolve(DATA_DIR, "backups"),
@@ -163,6 +166,7 @@ export function loadConfig(): AppConfig {
   if (typeof config.codeScriptsDir !== "string") config.codeScriptsDir = "";
   if (typeof config.tempDir !== "string") config.tempDir = "";
   if (typeof config.scratchRoot !== "string") config.scratchRoot = "";
+  if (typeof config.browserProfileAliasesPath !== "string") config.browserProfileAliasesPath = "";
   if (!Array.isArray(config.tokenStages)) config.tokenStages = [];
   const projectCloudflared = resolve(process.cwd(), "runtime", "cloudflared.exe");
   const configuredCloudflared = String(config.cloudflaredPath ?? "");

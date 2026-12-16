@@ -1,5 +1,6 @@
 import { DEFAULT_CODE_ONLY, codeOnlyActive, codeOnlyExposed } from "./code-only.js";
 import { readVideoQueue } from "./video-queue.js";
+import { findBrowserProfile } from "./browser-profiles.js";
 import { readAutomation } from "./automation-health.js";
 import { codeRunMonitor } from "./code-run-monitor.js";
 import { tokenUsage, usageHandler } from "./token-usage.js";
@@ -102,6 +103,8 @@ const cocCocBridge = new CocCocBridgeService(store, taskRuns.authorizations);
 // v0.24.82: read live so PATCH /api/config switches the composer draft guard without a restart.
 cocCocBridge.composerDraftGuardSettings = () => config.composerDraftGuard;
 cocCocBridge.accessModeSettings = () => config.accessMode;
+// v0.30.0: name each connected browser by its real browser + profile (aliases in <dataDir>/browser-profile-aliases.json).
+cocCocBridge.setProfileResolver(browserId => findBrowserProfile(browserId, { aliasFile: config.browserProfileAliasesPath || resolve(config.dataDir, "browser-profile-aliases.json") }));
 const localIntelligence = new LocalIntelligenceService();
 const executionLanes = new ExecutionLaneService(store);
 const isolatedAgent = new IsolatedAgentService(store, taskRuns.authorizations, executionLanes.exchangeRoot);
@@ -861,6 +864,8 @@ app.patch("/api/config", (request, response) => {
   }
   if (Array.isArray(request.body?.intakeRoots)) config.intakeRoots = request.body.intakeRoots.map(String).filter(Boolean).slice(0, 20);
   if (typeof request.body?.projectWorkspaceRoot === "string" && request.body.projectWorkspaceRoot.trim()) config.projectWorkspaceRoot = files.resolvePath(request.body.projectWorkspaceRoot.trim());
+  // v0.30.0: where the browser profile names live (an ordinary file the AIs may edit).
+  if (typeof request.body?.browserProfileAliasesPath === "string") config.browserProfileAliasesPath = request.body.browserProfileAliasesPath.trim() ? resolve(request.body.browserProfileAliasesPath.trim()) : "";
   if (typeof request.body?.openAiSecureTunnelProfile === "string" && request.body.openAiSecureTunnelProfile.trim()) config.openAiSecureTunnelProfile = request.body.openAiSecureTunnelProfile.trim().slice(0,120);
   if (typeof request.body?.openAiTunnelClientPath === "string" && request.body.openAiTunnelClientPath.trim()) config.openAiTunnelClientPath = resolve(request.body.openAiTunnelClientPath.trim());
   saveConfig(config);

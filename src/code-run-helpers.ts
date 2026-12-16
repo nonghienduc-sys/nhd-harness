@@ -41,6 +41,9 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
     const ok = all.filter((b) => b.browserId && !/c[oố]c[\s_-]*c[oố]c/i.test([b.browser, b.label, b.userAgent].join(" "))
       && (!majors.length || majors.includes(Number((/\bChrome\/(\d+)/.exec(b.userAgent || "") || [])[1]))));
     if (ok.length === 1) return ok[0].browserId;
+    // v0.30.0: several Chrome profiles: take the one marked preferred (macDinh).
+    const marked = ok.filter((b) => b.preferred);
+    if (marked.length === 1) return marked[0].browserId;
     chrome = undefined;
     throw new Error("Không xác định được đúng một Google Chrome (" + ok.length + " khớp). Truyền {browser: browserId}. Đang nối: " +
       JSON.stringify(all.map((b) => ({ browserId: b.browserId, ua: (/Chrome\/\d+/.exec(b.userAgent || "") || [])[0] }))));
@@ -151,7 +154,7 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
 
 /** What tools return and the traps a schema does not show. Parameters come from the live schema. */
 const NOTES: Record<string, string> = {
-  coc_coc_browsers: "Returns {browsers:[{browserId,browser,label,userAgent}]}. chromeId() picks the installed Google Chrome.",
+  coc_coc_browsers: "Returns {browsers:[{browserId,browser,label,profile:{name,account},preferred}]}. browser is the real browser (chrome/coccoc). chromeId() picks the one Google Chrome, or the preferred profile when several.",
   coc_coc_tab: "list returns {tabs:[{tabId,browserId,url,title}]}; open returns {tab_id,da_noi}. da_noi:false = wait and reuse tab_id, never open again. Use active:false, agent_window:true. close keeps a tab with unsent text (unsaved_changes) unless accept_dialog:true, which drops that text. A tab belongs to the task that opened it (list shows chu, cua_minh); other tasks get tab_cua_viec_khac on click/type/navigate/close. Closing a tab outside the agent window that the harness did not open needs allow_user_tab:true. Prefer withTab().",
   coc_coc_inspect: "inspect returns {controls:[{selectorId,tag,role,name,text,value,href}]}, cut silently at limit; snapshot returns {text,totalChars,from}; from reads on past max_chars (100000). In withTab, t.read() is the first 20000 chars: t.read(n,{from}) or t.readAll() for long pages. Needs tab_id and browser. selectorId expires on redraw: inspect again. Background tabs cannot take screenshots.",
   coc_coc_click: "Do not click again when clicked is true or unknown; inspect first.",

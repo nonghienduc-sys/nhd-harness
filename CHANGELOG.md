@@ -1,3 +1,11 @@
+## 0.30.0
+
+- `coc_coc_browsers` now tells browser profiles apart. Each NHD extension install keeps its browserId in the profile's extension storage on disk; the harness finds it there and reports the real browser (Cốc Cốc whose Client Hints said "Chrome" now shows as `coccoc`), the profile folder, the profile name and the signed-in account, under `profile`, plus `brandFromExtension` and `preferred`. The label becomes "<Browser> – <profile name>" unless the extension options page set a real label. Lookup is read-only, takes about 0.3 s for three browsers, runs in the background and is cached; `refresh:true` re-reads.
+
+- Profile names and the default profile come from a small JSON file: `{"aliases": {"chrome:Profile 6": "Chrome – Work"}, "macDinh": "chrome:Profile 6"}`. Its path is the new config key `browserProfileAliasesPath` (settable with PATCH /api/config), or `<dataDir>/browser-profile-aliases.json`. When a command names no browser and several are connected, the `macDinh` profile is used instead of failing with browser_ambiguous; `chromeId()` in code_run does the same when there are several Chrome profiles.
+
+- `browser` arguments also accept a profile name, an account, an alias, `chrome:Profile 6`, or a unique part of a label ("work").
+
 ## 0.29.0
 
 - New `fs_recent`: finds files the user saved, without scanning a drive. With no query it lists files saved in the last 48 hours, newest first; with a query it matches words in the file or folder name, accents optional ("bao gia" finds "Báo giá"), with `ext`, `hours`, `root` and `*` patterns. It answers in under 0.1 s from a background index of Desktop, Documents, Downloads, Pictures, Videos, Music, OneDrive and drives D-H (about 107,000 files on this machine), kept current by a file watcher: a file saved in Downloads shows up within about 2 seconds. A file copied from elsewhere counts from when it arrived, not its old modified date. Temp, cache, code, backup and frame folders are skipped. The index lives in its own SQLite file in the data folder, is re-checked at start-up and every 6 hours, and reads names and dates only. `NHD_RECENT_FILES=off` turns it off; `NHD_RECENT_ROOTS` changes the folders.

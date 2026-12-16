@@ -5,6 +5,7 @@ import { realpath, stat, open, lstat, mkdir, rename, link, unlink } from "node:f
 import path from "node:path";
 import { Store } from "./db.js";
 import { classifyComposerText, composerChangedMessage, composerHasDraftMessage, isComposerLikeControl, isGuardedComposerUrl, resolveComposerDraftGuard, squashComposerText, COMPOSER_PREVIEW_LIMIT, type ComposerDraftGuardSettings, type OwnComposerFill } from "./composer-draft-guard.js";
+import { normalizeKey, type BrowserProfile } from "./browser-profiles.js";
 import { InputLanes, TabOwnership, currentTabOwner, describeOwner, tabOwnerLabel } from "./tab-ownership.js";
 import { canonicalizeBrowserResource, createEphemeralOwnerId, resolveEphemeralOwnerId, resolveTaskRunId, runWithIndependentResourceContext } from "./resource-guard.js";
 import { HARD_DENY_CAPABILITIES, isHardDeniedCapability, TaskAuthorizationService, TaskCapabilityAction, TaskCapabilityLeaseView, TaskCapabilityUse } from "./task-authorization.js";
@@ -49,6 +50,12 @@ export type BrowserIdentity = {
   userAgent: string;
   /** Extension manifest version reported by the browser; empty for old builds. */
   extensionVersion: string;
+  /** v0.30.0: label the extension options page set (empty = none). */
+  extensionLabel?: string;
+  /** v0.30.0: brand the extension guessed from Client Hints (Cốc Cốc can claim "chrome"). */
+  extensionBrand?: string;
+  /** v0.30.0: browser + profile found on disk for this browserId. */
+  profile?: BrowserProfile;
   firstSeenAt: string;
   lastSeenAt: string;
 };
@@ -423,10 +430,62 @@ export class CocCocBridgeService {
       if (input.userAgent) identity.userAgent = boundedString(input.userAgent, 300);
       if (input.extensionVersion) identity.extensionVersion = boundedString(input.extensionVersion, 40);
     }
-    const label = boundedString(input.browserLabel, 60).trim();
-    identity.label = label || (input.browserLabel === undefined ? identity.label : "") || (browserId ? (BRAND_DISPLAY[identity.brand] ?? identity.brand) : "Legacy");
+    if (input.browserLabel !== undefined) identity.extensionLabel = boundedString(input.browserLabel, 60).trim();
+    if (browserId && input.browser) identity.extensionBrand = normalizeBrand(input.browser);
+    this.applyProfile(identity);
+    this.refreshProfile(identity);
     identity.lastSeenAt = now;
     return identity;
+  }
+
+  // ---- v0.30.0: browser profiles -----------------------------------------
+  // Several Chrome profiles (and Cốc Cốc, whose Client Hints can say "Chrome")
+  // all used to show up as label "Chrome". The resolver finds each browserId on
+  // disk, so the label names the real browser and profile, e.g. "Chrome – Work".
+  private profileResolver: ((browserId: string) => Promise<BrowserProfile | null>) | null = null;
+  private readonly profileLookups = new Map<string, { at: number; pending?: Promise<void> }>();
+
+  setProfileResolver(resolver: ((browserId: string) => Promise<BrowserProfile | null>) | null) {
+    this.profileResolver = resolver;
+    this.profileLookups.clear();
+    for (const identity of this.browsers.values()) { identity.profile = undefined; this.applyProfile(identity); this.refreshProfile(identity); }
+  }
+
+  private applyProfile(identity: BrowserIdentity) {
+    const profile = identity.profile;
+    if (profile?.vendor) identity.brand = profile.vendor;
+    else if (identity.extensionBrand) identity.brand = identity.extensionBrand;
+    const own = identity.extensionLabel ?? "";
+    // A label that is only a brand name ("Chrome") says nothing about the profile.
+    const ownIsBrand = !own || Object.hasOwn(BRAND_ALIASES, normalizeBrowserName(own));
+    const display = BRAND_DISPLAY[identity.brand] ?? identity.brand;
+    if (!identity.browserId) identity.label = own || identity.label || "Legacy";
+    else if (!ownIsBrand) identity.label = own;
+    else if (profile?.alias) identity.label = profile.alias;
+    else if (profile) identity.label = `${display} – ${profile.name || profile.gaiaName || profile.profileDir}`;
+    else identity.label = display;
+  }
+
+  private refreshProfile(identity: BrowserIdentity, force = false): Promise<void> | undefined {
+    if (!this.profileResolver || !identity.browserId || (identity.profile && !force)) return;
+    const seen = this.profileLookups.get(identity.browserId);
+    if (seen?.pending) return seen.pending;
+    if (!force && seen && Date.now() - seen.at < 5 * 60_000) return;
+    const resolver = this.profileResolver;
+    const entry: { at: number; pending?: Promise<void> } = { at: Date.now() };
+    entry.pending = resolver(identity.browserId)
+      .then(profile => { if (profile) identity.profile = profile; else if (force) identity.profile = undefined; this.applyProfile(identity); })
+      .catch(() => undefined)
+      .finally(() => { entry.pending = undefined; });
+    this.profileLookups.set(identity.browserId, entry);
+    return entry.pending;
+  }
+
+  /** listBrowsers after waiting (max 5 s) for profile lookups; refresh re-reads aliases and profiles. */
+  async listBrowsersResolved(refresh = false) {
+    const waits = this.liveBrowsers().map(item => this.refreshProfile(item, refresh)).filter(Boolean) as Promise<void>[];
+    if (waits.length) await Promise.race([Promise.all(waits), new Promise(done => setTimeout(done, 5000))]);
+    return this.listBrowsers();
   }
 
   private browserFresh(identity: BrowserIdentity) {
@@ -448,6 +507,9 @@ export class CocCocBridgeService {
       tabIdOffset: item.slot * BROWSER_SLOT_BASE,
       userAgent: item.userAgent,
       extensionVersion: item.extensionVersion || null,
+      profile: item.profile ? { dir: item.profile.profileDir, name: item.profile.name, account: item.profile.account || null, accountName: item.profile.gaiaName || null, alias: item.profile.alias || null } : null,
+      brandFromExtension: item.extensionBrand ?? null,
+      preferred: Boolean(item.profile?.preferred),
       connectedTabs: [...this.tabs.values()].filter(tab => tab.browserId === item.browserId).length,
       lastSeenAt: item.lastSeenAt,
       default: this.defaultBrowserId === item.browserId,
@@ -467,6 +529,10 @@ export class CocCocBridgeService {
     let matches = live.filter(item => (item.browserId || "legacy") === raw);
     if (!matches.length && brand) matches = live.filter(item => item.brand === brand);
     if (!matches.length) matches = live.filter(item => normalizeBrowserName(item.label) === norm);
+    // v0.30.0: profile name, account, alias or "chrome:Profile 6", then a unique part of the label.
+    if (!matches.length) matches = live.filter(item => item.profile && [item.profile.alias, item.profile.name, item.profile.account, item.profile.gaiaName].some(v => v && normalizeBrowserName(v) === norm)
+      || (item.profile && normalizeKey(`${item.brand}:${item.profile.profileDir}`) === normalizeKey(raw)));
+    if (!matches.length && norm.length >= 3) matches = live.filter(item => [item.label, item.profile?.alias, item.profile?.name].some(v => v && normalizeBrowserName(v).includes(norm)));
     if (!matches.length) throw new Error(`browser_not_connected: Không có trình duyệt '${raw}' đang kết nối với NHD. Đang kết nối: ${this.browserSummary(live) || "không có"}.`);
     if (matches.length > 1) throw new Error(`browser_ambiguous: '${raw}' khớp ${matches.length} trình duyệt (${this.browserSummary(matches)}). Hãy truyền browserId cụ thể.`);
     return matches[0];
@@ -480,6 +546,9 @@ export class CocCocBridgeService {
     if (live.length === 1) return live[0];
     const preferred = this.defaultBrowserId != null ? live.find(item => item.browserId === this.defaultBrowserId) : undefined;
     if (preferred) return preferred;
+    // v0.30.0: the profile named macDinh in browser-profile-aliases.json.
+    const marked = live.filter(item => item.profile?.preferred);
+    if (marked.length === 1) return marked[0];
     throw new Error(`browser_ambiguous: Nhiều trình duyệt đang kết nối (${this.browserSummary(live)}). Truyền tham số browser ("coccoc", "chrome", nhãn hoặc browserId) để chọn trình duyệt đích, hoặc đặt trình duyệt mặc định.`);
   }
 
