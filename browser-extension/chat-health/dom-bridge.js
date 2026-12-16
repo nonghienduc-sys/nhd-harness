@@ -1,7 +1,7 @@
 (() => {
   // Retain the legacy pulse protocol version; the script revision is separate.
   const BRIDGE_VERSION = '0.4.1';
-  const SCRIPT_VERSION = '0.4.12';
+  const SCRIPT_VERSION = '0.4.13';
   if ((location.hostname === '127.0.0.1' || location.hostname === 'localhost') && location.port === '39100') return;
   const root = document.documentElement;
   if (!root || globalThis.__nhdCocCocDomBridgeVersion === SCRIPT_VERSION) return;
@@ -28,7 +28,42 @@
   }
   function deepQueryAll(selector) { const seen = new Set(), found = []; for (const current of openRoots().roots) { let nodes=[]; try { nodes=[...current.querySelectorAll(selector)]; } catch {} for (const node of nodes) if (!seen.has(node)) { seen.add(node); found.push(node); } } return found; }
   function visible(el) { try { const style=getComputedStyle(el), rect=el.getBoundingClientRect(); return style.display!=='none' && style.visibility!=='hidden' && Number(style.opacity||1)>0 && rect.width>0 && rect.height>0; } catch { return false; } }
-  function randomSelectorId() { const bytes=new Uint8Array(12); crypto.getRandomValues(bytes); return 'cocsel-'+[...bytes].map(v=>v.toString(16).padStart(2,'0')).join(''); }
+  // v0.4.13: frames. The top frame is the only one the harness talks to; a frame from another
+  // origin answers through the background (frameId), and its selector ids carry that frame: cocsel-f<id>-.
+  const IS_TOP = (() => { try { return !window.top || window === window.top; } catch { return true; } })();
+  const canRelay = () => IS_TOP && typeof chrome?.runtime?.sendMessage === 'function';
+  const FRAME_SELECTOR = /^cocsel-f(\d+)-/;
+  const FRAME_ROUTED = new Set(['click','fill','edit_text','select','focus','hover','press','scroll']);
+  let selectorPrefix = 'cocsel-';
+  // A frame its parent can open (same origin) is already read by that parent.
+  function reachableFromParent() { try { return Boolean(window.frameElement); } catch { return false; } }
+  function withTimeout(promise, ms, fallback) { return Promise.race([promise, new Promise(resolve => setTimeout(() => resolve(fallback), ms))]); }
+  async function frameRelay(command, frameId) {
+    const response = await chrome.runtime.sendMessage({ type:'NHD_COC_COC_FRAME_EXEC', command, ...(frameId==null ? { all:true } : { frameId }) });
+    if (!response?.ok) throw new Error(response?.error || 'frame_relay_failed');
+    return Array.isArray(response.results) ? response.results : [];
+  }
+  async function inspectAll(payload={}) {
+    const local=inspect(payload);
+    if(!canRelay()||payload.frames===false)return local;
+    let results=[]; try { results=await withTimeout(frameRelay({id:'fi-'+randomSelectorId(),type:'inspect',payload:{query:payload.query,limit:payload.limit}}),4000,[]); } catch { return local; }
+    const limit=Math.max(1,Math.min(Number(payload.limit||200),500)), frames=[], inFrames=[];
+    for(const r of results){ const v=r?.value; if(!v?.ok||!v.result||v.result.skip)continue; const controls=Array.isArray(v.result.controls)?v.result.controls:[]; frames.push({frameId:r.frameId,url:safeText(r.url,300),controls:controls.length,total:Number(v.result.total||0)}); for(const c of controls)inFrames.push({...c,frame:r.frameId}); local.total+=Number(v.result.total||0); }
+    if(!frames.length)return local;
+    // Keep room for frame controls even when the page itself fills the limit.
+    const fromFrames=inFrames.slice(0,Math.max(Math.ceil(limit/2),limit-local.controls.length));
+    const keep=Math.max(0,limit-fromFrames.length);
+    if(local.controls.length>keep||inFrames.length>fromFrames.length)local.truncated=true;
+    local.controls=[...local.controls.slice(0,keep),...fromFrames];
+    local.frames=frames;
+    return local;
+  }
+  async function frameTextChunks() {
+    if(!canRelay())return [];
+    let results=[]; try { results=await withTimeout(frameRelay({id:'ft-'+randomSelectorId(),type:'frame_text',payload:{}}),4000,[]); } catch { return []; }
+    return results.filter(r=>r?.value?.ok&&r.value.result?.text).map(r=>`[khung ${r.frameId}: ${safeText(r.url,200)}]\n${r.value.result.text}`);
+  }
+  function randomSelectorId() { const bytes=new Uint8Array(12); crypto.getRandomValues(bytes); return selectorPrefix+[...bytes].map(v=>v.toString(16).padStart(2,'0')).join(''); }
   function pruneSelectors() { const now=Date.now(); for (const [key,item] of selectors) if (item.expiresAt<now || !item.element?.isConnected) selectors.delete(key); }
   function controlMeta(el, selectorId) {
     const rect=el.getBoundingClientRect(), tag=String(el.tagName||'').toLowerCase(), type=String(('type' in el ? el.type : el.getAttribute?.('type'))||'').toLowerCase(), role=safeText(el.getAttribute?.('role'),100), name=safeText(el.getAttribute?.('aria-label')||el.getAttribute?.('alt')||el.getAttribute?.('title')||el.getAttribute?.('name')||el.getAttribute?.('placeholder'),300), text=safeText(el.innerText||el.textContent,500), href=safeText(el.href||'',5000);
@@ -410,7 +445,7 @@
     return {ok:true,selectorId,characters:value.length,value:boundedEditText(el.value),semantic:false,verified:String(el.value??'')===value};
   }
   function pageInfo(){return{title:document.title,url:location.href,readyState:document.readyState,visibilityState:document.visibilityState,focused:document.hasFocus(),viewport:{width:innerWidth,height:innerHeight},scroll:{x:scrollX,y:scrollY,maxY:Math.max(0,document.documentElement.scrollHeight-innerHeight)}};}
-  function snapshot(payload={}) { const maxChars=Math.max(1000,Math.min(Number(payload.maxChars||50000),100000)), opened=openRoots(); const chunks=[]; for(const [i,doc] of opened.docs.entries()){try{const text=String(doc.body?.innerText||'').replace(/\n{3,}/g,'\n\n').trim(); if(text)chunks.push(`${i?`[frame ${i}]\n`:''}${text}`);}catch{}} const all=chunks.join('\n\n'), from=Math.max(0,Math.floor(Number(payload.from)||0)), joined=all.slice(from,from+maxChars); const headings=deepQueryAll('h1,h2,h3,h4,h5,h6').filter(visible).slice(0,200).map(el=>({level:String(el.tagName||'').toLowerCase(),text:safeText(el.innerText||el.textContent,1000)})); const links=deepQueryAll('a[href]').filter(visible).slice(0,300).map(el=>({text:safeText(el.innerText||el.textContent,500),href:safeText(el.href,5000)})); return{page:pageInfo(),text:joined,textChars:joined.length,totalChars:all.length,from,headings,links,documents:opened.docs.length}; }
+  function snapshot(payload={}) { const maxChars=Math.max(1000,Math.min(Number(payload.maxChars||50000),100000)), opened=openRoots(); const chunks=[]; for(const [i,doc] of opened.docs.entries()){try{const text=String(doc.body?.innerText||'').replace(/\n{3,}/g,'\n\n').trim(); if(text)chunks.push(`${i?`[frame ${i}]\n`:''}${text}`);}catch{}} for(const extra of Array.isArray(payload.extraChunks)?payload.extraChunks:[])if(extra)chunks.push(String(extra)); const all=chunks.join('\n\n'), from=Math.max(0,Math.floor(Number(payload.from)||0)), joined=all.slice(from,from+maxChars); const headings=deepQueryAll('h1,h2,h3,h4,h5,h6').filter(visible).slice(0,200).map(el=>({level:String(el.tagName||'').toLowerCase(),text:safeText(el.innerText||el.textContent,1000)})); const links=deepQueryAll('a[href]').filter(visible).slice(0,300).map(el=>({text:safeText(el.innerText||el.textContent,500),href:safeText(el.href,5000)})); return{page:pageInfo(),text:joined,textChars:joined.length,totalChars:all.length,from,headings,links,documents:opened.docs.length}; }
   // Runs in the page, so nothing on the host moves. Without a selector the page scrolls; an open
   // modal or an app shell whose page cannot move hands over to its largest scrollable area.
   function canScroll(el,axis='y') { const style=getComputedStyle(el), y=axis==='y'; return /auto|scroll|overlay/.test(y?style.overflowY:style.overflowX)&&(y?el.scrollHeight-el.clientHeight:el.scrollWidth-el.clientWidth)>1; }
@@ -509,6 +544,7 @@
       const focused=payload.selectorId?null:document.activeElement;
       // A focused segment of a time widget (transparent spinbutton input) stands for its visible widget.
       const segmentWidget=focused?.matches?.('input[role="spinbutton"]')?focused.closest('[role="application"]'):null;
+      if(FRAME_SELECTOR.test(String(payload.selectorId||'')))throw new Error('real_keys_frame_unsupported: this control is inside a frame; use coc_coc_click / coc_coc_fill / coc_coc_action select.');
       const target=payload.selectorId?resolveSelector(String(payload.selectorId)):(segmentWidget||focused);
       if(!target||target.ownerDocument!==document||target.getRootNode()!==document||['IFRAME','FRAME'].includes(target.tagName))throw new Error('real_keys_frame_unsupported');
       if(payload.selectorId)target.scrollIntoView?.({block:'center',inline:'center',behavior:'auto'});
@@ -565,7 +601,12 @@
   function pressAction(payload={}) { const key=String(payload.key||'').toUpperCase(),selectorId=String(payload.selectorId||''),el=selectorId?resolveSelector(selectorId):document.activeElement; const map={ESCAPE:'Escape',ENTER:'Enter',TAB:'Tab',SHIFT_TAB:'Tab',ARROW_UP:'ArrowUp',ARROW_DOWN:'ArrowDown',ARROW_LEFT:'ArrowLeft',ARROW_RIGHT:'ArrowRight',PAGE_UP:'PageUp',PAGE_DOWN:'PageDown',HOME:'Home',END:'End',SPACE:' '}; const domKey=map[key];if(!domKey)throw new Error(`Unsupported key ${key}`); if(key==='TAB'||key==='SHIFT_TAB'){focusTraversal(key==='SHIFT_TAB');return{ok:true,key,focusedTag:String(document.activeElement?.tagName||'').toLowerCase()};} if(key==='PAGE_DOWN'||key==='PAGE_UP')return{...scrollAction({selectorId,deltaY:(key==='PAGE_UP'?-1:1)*Math.max(200,innerHeight*.8)}),key}; if((key==='HOME'||key==='END')&&!selectorId)return{...scrollAction({deltaY:key==='HOME'?-1e7:1e7}),key}; if(!el)throw new Error('No focused/selected element for key action.'); el.focus?.(); const tag=String(el.tagName||'').toLowerCase(),type=String(el.type||'').toLowerCase(); if(key==='ENTER'&&(tag==='button'||tag==='a'))el.click(); else if(key==='ENTER'&&tag==='input'&&el.form)el.form.requestSubmit?.(); else if(key==='SPACE'&&(tag==='button'||type==='checkbox'||type==='radio'))el.click(); else {el.dispatchEvent(new KeyboardEvent('keydown',{key:domKey,bubbles:true,shiftKey:key==='SHIFT_TAB'}));el.dispatchEvent(new KeyboardEvent('keyup',{key:domKey,bubbles:true,shiftKey:key==='SHIFT_TAB'}));} return{ok:true,key,selectorId:selectorId||null,page:pageInfo()}; }
   function conditionMatches(condition={}) { const kind=String(condition.kind||''); if(kind==='url'){return(!condition.equals||location.href===condition.equals)&&(!condition.contains||location.href.includes(condition.contains));} if(kind==='title'){return(!condition.equals||document.title===condition.equals)&&(!condition.contains||document.title.includes(condition.contains));} if(kind==='text'){const needle=String(condition.contains||'');return openRoots().docs.some(doc=>String(doc.body?.innerText||'').includes(needle));} if(kind==='value'){const el=resolveSelector(String(condition.selectorId||''));return String(el.value??el.innerText??el.textContent??'')===String(condition.equals??'');} if(kind==='ready')return condition.state==='interactive'?(document.readyState==='interactive'||document.readyState==='complete'):document.readyState==='complete'; if(kind==='no-navigation')return location.href===String(condition.url||''); throw new Error(`Unsupported wait condition: ${kind}`); }
   async function waitFor(payload={}) { const condition=payload.condition||{},timeoutMs=Math.max(100,Math.min(Number(payload.timeoutMs||5000),15000)),started=Date.now();let lastError='';while(Date.now()-started<=timeoutMs){try{if(conditionMatches(condition))return{ok:true,condition,page:pageInfo(),waitedMs:Date.now()-started};}catch(error){lastError=String(error?.message||error);}await sleep(100);}throw new Error(`Condition not met within ${timeoutMs} ms${lastError?`: ${lastError}`:''}`); }
-  async function execute(command){try{let result;if(command.type==='inspect')result=inspect(command.payload);else if(command.type==='click')result=await click(command.payload);else if(command.type==='fill')result=await fill(command.payload);else if(command.type==='edit_text')result=await editText(command.payload);else if(command.type==='image_target')result=imageTarget(command.payload);else if(command.type==='image_target_cleanup')result=cleanupImageTarget(command.payload);else if(command.type==='upload_file')throw new Error('upload_requires_main_world');else if(command.type==='page_info')result=pageInfo();else if(command.type==='snapshot')result=snapshot(command.payload);else if(command.type==='scroll')result=scrollAction(command.payload);else if(command.type==='focus')result=focusAction(command.payload);else if(command.type==='hover')result=hoverAction(command.payload);else if(command.type==='select')result=await selectAction(command.payload);else if(command.type==='press')result=pressAction(command.payload);else if(command.type==='real_target')result=realTarget(command.payload);else if(command.type==='wait_for')result=await waitFor(command.payload);else throw new Error(`Unsupported Cốc Cốc bridge command: ${command.type}`);if(result?.ok===false)return {id:command.id,ok:false,error:result.error||'DOM edit failed',result};return {id:command.id,ok:true,result};}catch(error){return {id:command.id,ok:false,error:String(error?.message||error)};}}
+  async function execute(command){try{let result;
+    const routed=IS_TOP&&FRAME_ROUTED.has(command.type)?FRAME_SELECTOR.exec(String(command.payload?.selectorId||'')):null;
+    if(routed){ const [r]=await frameRelay({id:command.id,type:command.type,payload:command.payload},Number(routed[1])); const v=r?.value; if(!v)throw new Error('frame_gone: the frame of this selector is gone or did not answer; inspect again.'); if(v.ok)return {id:command.id,ok:true,result:{...(v.result||{}),frame:{frameId:r.frameId,url:safeText(r.url,300)}}}; return {id:command.id,ok:false,error:v.error||'Frame command failed.',result:v.result}; }
+    if(command.type==='frame_text'){ if(reachableFromParent())return {id:command.id,ok:true,result:{skip:true}}; const text=openRoots().docs.map(doc=>{try{return String(doc.body?.innerText||'');}catch{return '';}}).join('\n\n').replace(/\n{3,}/g,'\n\n').trim().slice(0,30000); return {id:command.id,ok:true,result:{text}}; }
+    if(command.type==='inspect'&&!IS_TOP&&reachableFromParent())return {id:command.id,ok:true,result:{skip:true}};
+    if(command.type==='inspect')result=await inspectAll(command.payload);else if(command.type==='click')result=await click(command.payload);else if(command.type==='fill')result=await fill(command.payload);else if(command.type==='edit_text')result=await editText(command.payload);else if(command.type==='image_target')result=imageTarget(command.payload);else if(command.type==='image_target_cleanup')result=cleanupImageTarget(command.payload);else if(command.type==='upload_file')throw new Error('upload_requires_main_world');else if(command.type==='page_info')result=pageInfo();else if(command.type==='snapshot')result=snapshot({...command.payload,extraChunks:await frameTextChunks()});else if(command.type==='scroll')result=scrollAction(command.payload);else if(command.type==='focus')result=focusAction(command.payload);else if(command.type==='hover')result=hoverAction(command.payload);else if(command.type==='select')result=await selectAction(command.payload);else if(command.type==='press')result=pressAction(command.payload);else if(command.type==='real_target')result=realTarget(command.payload);else if(command.type==='wait_for')result=await waitFor(command.payload);else throw new Error(`Unsupported Cốc Cốc bridge command: ${command.type}`);if(result?.ok===false)return {id:command.id,ok:false,error:result.error||'DOM edit failed',result};return {id:command.id,ok:true,result};}catch(error){return {id:command.id,ok:false,error:String(error?.message||error)};}}
   const executed = new Map();
   function executeOnce(command) {
     if (!command || typeof command.id !== 'string') return Promise.resolve({id:command?.id,ok:false,error:'bridge_missing: invalid command'});
@@ -584,6 +625,11 @@
     }).finally(() => { entry.done = true; });
     executed.set(command.id, entry);
     return entry.promise;
+  }
+  // A frame only answers the background (through executeScript): no pulse, no message listener.
+  if (!IS_TOP) {
+    globalThis.__nhdFrameExec = (command, frameId) => { selectorPrefix = 'cocsel-f' + Number(frameId) + '-'; return executeOnce({ ...command, id: String(command?.id || randomSelectorId()) + '@' + Number(frameId) }); };
+    return;
   }
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message?.type !== 'NHD_COC_COC_DOM_EXEC' || sender.id !== chrome.runtime.id) return false;

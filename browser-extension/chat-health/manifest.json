@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "NHD MCP Cốc Cốc Agent Sensor",
-  "version": "0.5.32",
+  "version": "0.5.34",
   "description": "NHD MCP browser bridge and opt-in, local-only TradingView Fibonacci replay recorder.",
   "permissions": [
     "storage",
@@ -41,6 +41,7 @@
       "js": [
         "dom-bridge.js"
       ],
+      "all_frames": true,
       "run_at": "document_idle"
     },
     {

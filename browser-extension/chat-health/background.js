@@ -1473,7 +1473,35 @@ async function getTabMap() { const data = await chrome.storage.session.get([TAB_
 async function rememberTab(tabId, tabKey) { if (!Number.isInteger(tabId)) return; const map = await getTabMap(); const previous = map[String(tabId)]; if (previous && previous !== tabKey) await archiveTab(previous); map[String(tabId)] = tabKey; await chrome.storage.session.set({ [TAB_MAP_KEY]: map }); }
 async function forgetTab(tabId) { const map = await getTabMap(); const key = map[String(tabId)]; if (key) await archiveTab(key); delete map[String(tabId)]; await chrome.storage.session.set({ [TAB_MAP_KEY]: map }); }
 
+// 0.5.33: commands for controls inside frames. Only the top frame of a tab may ask; the answer
+// comes from the frame's own copy of dom-bridge.js (all_frames), injected now if the frame predates it.
+async function relayFrames(tabId, message) {
+  const target = message.all ? { tabId, allFrames: true } : { tabId, frameIds: [Number(message.frameId)] };
+  let probe = [];
+  try { probe = await chrome.scripting.executeScript({ target, func: () => [location.href, typeof globalThis.__nhdFrameExec === 'function'] }); }
+  catch (error) { if (!message.all) throw new Error('frame_gone: ' + String(error?.message || error)); return []; }
+  const frames = probe.filter(r => r.frameId !== 0 && /^https?:/i.test(String(r.result?.[0] || ''))).slice(0, 30);
+  const missing = frames.filter(r => r.result?.[1] !== true).map(r => r.frameId);
+  if (missing.length) await Promise.allSettled(missing.map(frameId => chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, files: ['dom-bridge.js'] })));
+  const limitMs = message.all ? 2500 : 7000;
+  return Promise.all(frames.map(async r => {
+    const url = String(r.result?.[0] || '');
+    try {
+      const run = chrome.scripting.executeScript({ target: { tabId, frameIds: [r.frameId] }, func: (command, frameId) => typeof globalThis.__nhdFrameExec === 'function' ? globalThis.__nhdFrameExec(command, frameId) : { ok: false, error: 'bridge_missing: frame bridge not loaded' }, args: [message.command, r.frameId] });
+      const out = await Promise.race([run, new Promise(resolve => setTimeout(() => resolve(null), limitMs))]);
+      if (!out) return { frameId: r.frameId, url, value: { ok: false, error: 'page_slow: the frame did not answer in time.' } };
+      return { frameId: r.frameId, url, value: out[0]?.result ?? null };
+    } catch (error) { return { frameId: r.frameId, url, value: { ok: false, error: String(error?.message || error) } }; }
+  }));
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'NHD_COC_COC_FRAME_EXEC') {
+    const tabId = sender.tab?.id;
+    if (sender.id !== chrome.runtime.id || !Number.isInteger(tabId) || sender.frameId !== 0) { sendResponse({ ok: false, error: 'frame relay is only for the top frame' }); return false; }
+    relayFrames(tabId, message).then(results => sendResponse({ ok: true, results }), error => sendResponse({ ok: false, error: String(error?.message || error) }));
+    return true;
+  }
   if (message?.type === 'NHD_COC_COC_DOM_PULSE') {
     (async () => {
       try {

@@ -1,3 +1,7 @@
+## 0.34.1
+
+- Controls inside frames (extension 0.5.34, dom-bridge 0.4.13). dom-bridge.js now runs in every frame. Frames from another origin are read by inspect and snapshot through the background (chrome.scripting with frameId); their selector ids start with `cocsel-f<frameId>-`, and click, fill, select, focus, hover, press and scroll on such an id run in that frame. Snapshot text of those frames follows the page as `[khung <id>: <url>]`. Same-origin frames are still read by their parent, so nothing is listed twice. Real (debugger) keys and clicks stay top-frame only and say so. Found on a tax/VNPT lookup page whose date fields sit in an iframe; tested on MDN (cross-origin mdnplay.dev) and W3Schools (same-origin).
+
 ## 0.34.0
 
 - A browser profile with no web tab open (only blank or chrome:// tabs) no longer fails with bridge_missing for tab listing, opening a tab or a screenshot. Those commands are run by the extension's background worker, which polls per browser, so the harness now sends them to the browser itself when it has no web tab. withTab(url, ...) and coc_coc_tab({action:'open', agentWindow:true}) therefore open a new tab in the background agent window of an empty profile and carry on. Commands that need a page still say how to open one first.
