@@ -1,3 +1,7 @@
+## 0.34.0
+
+- A browser profile with no web tab open (only blank or chrome:// tabs) no longer fails with bridge_missing for tab listing, opening a tab or a screenshot. Those commands are run by the extension's background worker, which polls per browser, so the harness now sends them to the browser itself when it has no web tab. withTab(url, ...) and coc_coc_tab({action:'open', agentWindow:true}) therefore open a new tab in the background agent window of an empty profile and carry on. Commands that need a page still say how to open one first.
+
 ## 0.33.0
 
 - Custom dropdowns and date pickers in Chrome (extension 0.5.32). `coc_coc_inspect` now lists dropdowns that are not a native select (ng-zorro nz-select, AntD, ng-select, Angular Material, Select2, Kendo, Element, PrimeNG, Choices) as one control with role `combobox`, type `custom-select`, the shown choice as `value` and its placeholder as text; inputs of date pickers get type `date-picker`. A field without a label is named after its form label or its table column. Queries ignore accents. Found on VNPT Invoice, where the "Hình thức đăng ký" cell could not be seen at all.

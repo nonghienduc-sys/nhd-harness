@@ -1668,8 +1668,30 @@ export class CocCocBridgeService {
   private issueTransport(type: BridgeCommand["type"], payload: Record<string, unknown>, timeoutMs: number, browser?: BrowserIdentity) {
     const target = browser ?? this.pickBrowser();
     const transport = this.chooseTab(true, target.browserId || "legacy", false);
-    if (!transport) throw new Error(`bridge_missing: No fresh ${target.label || target.brand} extension transport tab is connected.`);
-    return this.issue(transport.tabId, type, payload, timeoutMs);
+    if (transport) return this.issue(transport.tabId, type, payload, timeoutMs);
+    // v0.34.0: the extension's background worker runs browser_command and screenshot
+    // itself and polls for them per browser, so a profile with no web tab open (only
+    // blank or chrome:// tabs) can still list tabs and open a new one in the agent window.
+    if (target.browserId && Date.now() - Date.parse(target.lastSeenAt) < 60_000) return this.issueToBrowser(target, type, payload, timeoutMs);
+    throw new Error(`bridge_missing: No fresh ${target.label || target.brand} extension transport tab is connected.`);
+  }
+
+  /** A background command addressed to a browser, not to one of its tabs. */
+  private issueToBrowser(browser: BrowserIdentity, type: BridgeCommand["type"], payload: Record<string, unknown>, timeoutMs: number): Promise<BridgeResult> {
+    this.prune();
+    const id = `coc-${randomBytes(12).toString("hex")}`;
+    const now = Date.now();
+    const command: BridgeCommand = { id, tabId: browser.slot * BROWSER_SLOT_BASE, nativeTabId: 0, browserId: browser.browserId, type, payload, createdAt: now, deliveredAt: null, expiresAt: now + Math.max(1000, timeoutMs) };
+    this.commands.set(id, command);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.commands.delete(id);
+        this.waiters.delete(id);
+        reject(this.timeoutError(command, `${browser.label || browser.brand} did not answer the background command before timeout. Make sure the extension is enabled in that profile.`));
+      }, timeoutMs);
+      this.waiters.set(id, { resolve, reject, timer });
+      for (const wake of this.nextWaiters) wake();
+    });
   }
 
   /** A page that asks for the OTP of a transaction is one press away from moving money, whatever its button says. */
@@ -1880,7 +1902,7 @@ export class CocCocBridgeService {
       return tab;
     }
     const tab = this.chooseTab(true, browser);
-    if (!tab) throw new Error("bridge_missing: No Cốc Cốc tab is currently connected to the NHD DOM bridge.");
+    if (!tab) throw new Error("bridge_missing: Trình duyệt này chưa có tab web nào mở. Mở tab trước bằng withTab(url, ...) hoặc coc_coc_tab({action:'open', url, agentWindow:true}) (mở ngầm trong cửa sổ làm việc), rồi làm tiếp.");
     return tab;
   }
 

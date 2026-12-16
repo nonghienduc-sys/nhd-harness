@@ -110,3 +110,20 @@ test('v0.32.0: a project rule locks a task to its profile', async () => {
   runWithTabOwner('viec:Việc khác', () => assert.equal(bridge.findBrowser('coccoc').browserId, 'b-cccccccccccc'));
   assert.equal(bridge.findBrowser('coccoc').browserId, 'b-cccccccccccc');
 });
+
+test('v0.34.0: a profile with no web tab still gets background commands', async () => {
+  const bridge = new CocCocBridgeService({ audit() {} });
+  const id = 'b-dddddddddddd';
+  bridge.syncTabs({ browserId: id, browser: 'chrome', browserLabel: '', userAgent: 'Chrome/158', tabs: [{ tabId: 5, title: 'blank', url: 'about:blank' }] });
+  assert.equal(bridge.listTabs(id).length, 0);
+  const pending = bridge.browserTabs(id);
+  const { commands } = await bridge.nextCommands({ browserId: id, timeoutMs: 0 });
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].type, 'browser_command');
+  assert.equal(commands[0].payload.action, 'list_tabs');
+  bridge.resolveResult({ browserId: id, id: commands[0].id, ok: true, result: { tabs: [] } });
+  const listed = await pending;
+  assert.ok(Array.isArray(listed.tabs));
+  // Page commands still need a tab and say how to open one.
+  await assert.rejects(async () => bridge.inspect('', 10, undefined, id), /withTab/);
+});
