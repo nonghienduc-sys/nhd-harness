@@ -1,3 +1,9 @@
+## 0.35.2
+
+- PDF text (pdf_document read/search and fs_read of a PDF) is now assembled from the position of each text run: a new line where the line changes, and a space only where there is a real gap. Before, every run was joined with a space and all line breaks were dropped, so Vietnamese words came out split around their accented letters ("Lu ậ t", "S ố"), searches such as "chuyển tiếp" found nothing and article headings were lost. Tested on the Công báo PDF of Thông tư 55/2023/TT-BTC: clean text, "Điều 21." at the start of its line.
+
+- luat_doc: one call OCRs at most one scanned PDF; by so_hieu, a source that still needs OCR is kept as the last resort while sources with text are tried first. The cache records its format version, so texts cut with the old PDF joining are read again.
+
 ## 0.35.1
 
 - luat_doc: the cache moves to D:\NHD-LuatVN\kho_van_ban, because the file tools refuse any path with a folder named cache, so downloading a Công báo DOCX or PDF failed on the live server ("Sensitive or excluded path is blocked").

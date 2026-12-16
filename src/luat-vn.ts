@@ -28,6 +28,9 @@ export type LuatDeps = {
   ocrBudgetMs?: number;
 };
 
+/** Đổi cách bóc chữ thì tăng số này: bản trong kho đệm cũ hơn sẽ bị đọc lại. */
+export const KHO_PHIEN_BAN = 2;
+
 export const LUAT_LIMITS = { doc: { def: 40_000, min: 500, max: 200_000 }, timKetQua: 20 } as const;
 
 export function luatCacheDir(dataDir: string): string {
@@ -207,6 +210,7 @@ type Meta = {
   truy_cap: string; chars: number; complete: boolean; trang_chua_ocr?: number[]; tep?: string;
   /** Có dòng "Điều 1." - dấu hiệu đây là toàn văn, không phải trang tóm tắt. */
   co_dieu?: boolean;
+  phien_ban?: number;
 };
 
 const sha = (s: string) => createHash("sha1").update(s).digest("hex").slice(0, 16);
@@ -254,7 +258,8 @@ async function docTep(kind: "pdf" | "docx", url: string, key: string, deps: Luat
 /** PDF: lấy chữ sẵn có, trang scan thì OCR tiếng Việt trong giới hạn thời gian, lưu dần để gọi lại thì làm tiếp. */
 async function docPdf(path: string, key: string, deps: LuatDeps, meta: Partial<Meta>): Promise<{ text: string; meta: Partial<Meta> }> {
   const progressPath = join(deps.cacheDir, `${key}.trang.json`);
-  const saved = JSON.parse(await readFile(progressPath, "utf8").catch(() => "null")) as { trang: Record<string, string>; scan: number[] } | null;
+  const read = JSON.parse(await readFile(progressPath, "utf8").catch(() => "null")) as { v?: number; trang: Record<string, string>; scan: number[] } | null;
+  const saved = read?.v === KHO_PHIEN_BAN ? read : null;
   const trang: Record<string, string> = saved?.trang ?? {};
   let scan: number[] = saved?.scan ?? [];
   if (!saved) {
@@ -279,7 +284,7 @@ async function docPdf(path: string, key: string, deps: LuatDeps, meta: Partial<M
     pending = next;
   }
   pending = scan.filter(p => !trang[`ocr:${p}`]);
-  await writeFile(progressPath, JSON.stringify({ trang, scan }), "utf8");
+  await writeFile(progressPath, JSON.stringify({ v: KHO_PHIEN_BAN, trang, scan }), "utf8");
   const pages = Object.keys(trang).filter(k => /^\d+$/.test(k)).map(Number).sort((a, b) => a - b);
   const text = clean(pages.map(p => `--- Trang ${p} ---\n${trang[String(p)]}`).join("\n\n"));
   return { text, meta: { ...meta, complete: !pending.length, ...(pending.length ? { trang_chua_ocr: pending } : {}), ...(scan.length ? { trang_scan: scan.length } as any : {}) } };
@@ -291,7 +296,7 @@ async function layVanBan(url: string, deps: LuatDeps, lamMoi: boolean): Promise<
   const textPath = join(deps.cacheDir, `${key}.txt`), metaPath = join(deps.cacheDir, `${key}.json`);
   if (!lamMoi) {
     const meta = JSON.parse(await readFile(metaPath, "utf8").catch(() => "null")) as Meta | null;
-    if (meta?.complete) return { text: await readFile(textPath, "utf8"), meta, tu_kho: true };
+    if (meta?.complete && meta.phien_ban === KHO_PHIEN_BAN) return { text: await readFile(textPath, "utf8"), meta, tu_kho: true };
   }
   const truy_cap = (deps.now ?? (() => new Date()))().toISOString();
   let meta: Partial<Meta> = { url, nguon_url: url, truy_cap, lien_quan: [], ban_hanh: null, hieu_luc: null, tinh_trang: null };
@@ -338,6 +343,7 @@ async function layVanBan(url: string, deps: LuatDeps, lamMoi: boolean): Promise<
   } as Meta;
   full.so_hieu = timSoHieu(full.tieu_de) ?? timSoHieu(text.slice(0, 3000));
   full.co_dieu = /^[ \t]*Điều\s+1\s*[.:]/mu.test(text);
+  full.phien_ban = KHO_PHIEN_BAN;
   await writeFile(textPath, text, "utf8");
   await writeFile(metaPath, JSON.stringify(full, null, 1), "utf8");
   return { text, meta: full, tu_kho: false };
@@ -364,15 +370,19 @@ export async function luatDoc(input: LuatDocInput, deps: LuatDeps) {
     if (!candidates.length) throw new Error(`Không tìm thấy nguồn cho ${input.so_hieu}.${r.note ? ` ${r.note}` : ""}`);
   }
   let got: Awaited<ReturnType<typeof layVanBan>> | null = null;
+  // PDF scan chưa OCR xong: giữ làm phương án cuối, thử nguồn có chữ sẵn trước; cả lượt gọi chỉ OCR một nguồn.
+  let fallback: Awaited<ReturnType<typeof layVanBan>> | null = null;
   for (const url of candidates) {
     try {
-      const r = await layVanBan(url, deps, !!input.lam_moi);
+      const r = await layVanBan(url, fallback ? { ...deps, ocrBudgetMs: 0 } : deps, !!input.lam_moi);
+      if (!r.meta.complete && !input.url) { fallback ??= r; thu.push({ url, loi: `PDF scan, OCR chưa xong (${r.meta.trang_chua_ocr?.length ?? "?"} trang)` }); continue; }
       // Tìm theo số hiệu: trang tóm tắt hay tin bài (không có "Điều 1.") thì bỏ, thử nguồn kế.
       if (!input.url && r.meta.complete && r.meta.co_dieu === false) { thu.push({ url, loi: `không phải toàn văn (không thấy "Điều 1.", ${r.text.length} ký tự)` }); continue; }
       if (r.text.length >= 800 || !r.meta.complete) { got = r; break; }
       thu.push({ url, loi: `chỉ có ${r.text.length} ký tự` });
     } catch (error) { thu.push({ url, loi: error instanceof Error ? error.message : String(error) }); }
   }
+  got ??= fallback;
   if (!got) throw new Error(`Không lấy được toàn văn. Đã thử: ${thu.map(t => `${t.url} (${t.loi})`).join("; ")}`);
   const { text, meta, tu_kho } = got;
   const n = nguonCua(meta.url);

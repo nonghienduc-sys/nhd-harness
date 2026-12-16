@@ -224,3 +224,13 @@ test("web_search moves to Bing when Google asks for a robot check, and rests Goo
   assert.ok(c.calls.filter(x => x.args.action === "close").length >= 4, "every tab is closed");
   delete process.env.NHD_CHROME_BROWSER_ID;
 });
+
+test("pdfItemsToText joins Vietnamese glyph runs and keeps line starts", async () => {
+  const { pdfItemsToText } = await import("../dist/pdf-text.js");
+  const it = (str, x, y, width, extra = {}) => ({ str, transform: [12, 0, 0, 12, x, y], width, height: 12, ...extra });
+  const items = [
+    it("Lu", 0, 700, 12), it("ậ", 12, 700, 6), it("t", 18, 700, 4), it("s", 25, 700, 6), it("ố", 31, 700, 6), it("", 37, 700, 0, { hasEOL: true }),
+    it("Điều 57. X", 0, 680, 60), it("ử", 60, 680, 7), it(" lý chuy", 67, 680, 40), it("ể", 107, 680, 6), it("n ti", 113, 680, 18), it("ế", 131, 680, 6), it("p", 137, 680, 6),
+  ];
+  assert.equal(pdfItemsToText(items), "Luật số\nĐiều 57. Xử lý chuyển tiếp");
+});

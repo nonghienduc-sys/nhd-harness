@@ -9,6 +9,7 @@ import { IntakeService } from "./intake.js";
 import { OcrDispatcher, RequestedOcrEngine, RenderedOcrImage, OcrResult } from "./ocr.js";
 import { joinOcrPages, OcrPageReader, OCR_DEFAULT_SECONDS, OCR_MAX_PAGES_PER_CALL } from "./pdf-ocr-pages.js";
 import { PersistentJsonWorker } from "./persistent-json-worker.js";
+import { pdfItemsToText } from "./pdf-text.js";
 
 import { resolveNhdPython } from "./python-runtime.js";
 type PdfPage = { page: number; text: string; characters: number; scanned: boolean };
@@ -296,7 +297,7 @@ export class PdfService {
     this.metrics.pageMisses += 1;
     const page = await entry.document.getPage(pageNumber);
     const content = await page.getTextContent();
-    const text = content.items.map((item: any) => typeof item.str === "string" ? item.str : "").join(" ").replace(/\s+/g, " ").trim();
+    const text = pdfItemsToText(content.items as any[]);
     const result = { page: pageNumber, text, characters: text.length, scanned: text.length < 30 };
     entry.pages.set(pageNumber, result);
     return result;

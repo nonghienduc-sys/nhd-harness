@@ -17,6 +17,7 @@ import {
 } from "./resource-guard.js";
 import { assertNoIntroducedRedaction, nowIso, redact, redactWithFlag, sha256 } from "./security.js";
 import { appendOnlyViolation, isAppendOnlyLog } from "./housekeeping.js";
+import { pdfItemsToText } from "./pdf-text.js";
 
 /** v0.28.2: tên cần tìm. Có * hoặc ? thì so cả tên, không thì tìm chuỗi con; không phân biệt hoa thường. */
 export function findNamePattern(name: string): RegExp {
@@ -577,7 +578,7 @@ export class FileService {
       for (let i = 1; i <= Math.min(document.numPages, 200); i++) {
         const page = await document.getPage(i);
         const content = await page.getTextContent();
-        pages.push(`Page ${i}: ${content.items.map((item) => "str" in item ? item.str : "").join(" ")}`);
+        pages.push(`Page ${i}: ${pdfItemsToText(content.items as any[])}`);
       }
       return { kind: "pdf", content: pages.join("\n") };
     }
