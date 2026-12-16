@@ -125,3 +125,28 @@ test("Word: a job that runs out of time says so and takes its own Word with it",
   assert.equal(job.error_code, "WORD_TIMEOUT", JSON.stringify(job).slice(0, 300));
   assert.equal(existsSync(join(root, "ra.docx")), false);
 });
+
+test("docx_doi_chieu blocks an unexplained deletion and writes comparison, clean copy and table (0.36.0)", python, () => {
+  const dir = mkdtempSync(join(tmpdir(), "doi-chieu-")), src = join(dir, "Hợp đồng.docx");
+  py(`import sys
+from docx import Document
+d=Document()
+for t in ["HỢP ĐỒNG GIA CÔNG","Căn cứ Luật dân sự kí ngày 24 tháng 1 năm 2015;","Điều 1. Nội dung","Bên B gia công theo mẫu.","Điều 10. Quyền và nghĩa vụ","1. Bên A trả tiền.","2. Bên B giao hàng.","Điều 11. Hiệu lực","Có hiệu lực từ ngày ký."]: d.add_paragraph(t)
+d.save(sys.argv[1])`, src);
+  const call = sua_list => JSON.parse(execFileSync(PY, ["-X", "utf8", join(process.cwd(), "office", "doc_tools.py")], { input: JSON.stringify({ action: "docx_doi_chieu", path: src, out: join(dir, "a.docx"), out_sach: join(dir, "b.docx"), out_bang: join(dir, "c.docx"), sua_list }), encoding: "utf8" }));
+  const blocked = call([{ tu_doan: "Điều 10.", den_doan: "2. Bên B", ly_do: "bỏ" }]);
+  assert.equal(blocked.ok, false); assert.equal(blocked.error_code, "DOI_CHIEU_CHAN");
+  assert.ok(blocked.chan.some(c => /cả một Điều/.test(c.ly_do)));
+  assert.ok(!existsSync(join(dir, "a.docx")), "nothing written when blocked");
+  const ok = call([
+    { tu_doan: "Điều 10.", den_doan: "2. Bên B", ly_do: "Quyền và nghĩa vụ đã ghi đủ ở Điều 6", chuyen_toi: "Điều 6 khoản 2" },
+    { tim: "Luật dân sự kí ngày 24 tháng 1 năm 2015", thay: "Bộ luật Dân sự số 91/2015/QH13 ngày 24 tháng 11 năm 2015", ly_do: "Sai tên và ngày thông qua", can_cu: "BLDS 91/2015/QH13" },
+    { tim: "theo mẫu", thay: "theo mẫu [[số bản vẽ]]", ly_do: "Cần ghi rõ bản vẽ kèm theo" },
+  ]);
+  assert.equal(ok.ok, true, ok.error_message); assert.equal(ok.so_cho_sua, 3);
+  const text = f => py(`import sys,docx\nprint("\\n".join(p.text for p in docx.Document(sys.argv[1]).paragraphs))`, f);
+  assert.doesNotMatch(text(join(dir, "b.docx")), /Điều 10|Luật dân sự kí|\[\[/);
+  assert.match(text(join(dir, "b.docx")), /Bộ luật Dân sự số 91\/2015\/QH13/);
+  assert.match(text(join(dir, "a.docx")), /Luật dân sự kí ngày 24 tháng 1 năm 2015Bộ luật Dân sự/);
+  assert.match(py(`import sys,zipfile\nx=zipfile.ZipFile(sys.argv[1]).read("word/document.xml").decode()\nprint(x.count("<w:strike/>"), "yellow" in x, "green" in x)`, join(dir, "a.docx")), /^\d+ True True/);
+});

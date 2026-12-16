@@ -25,12 +25,24 @@ export function registerOfficeTools(ctx: ToolRegistryContext) {
   // Restrict the path with the existing OfficeService approval check before reading bytes.
   server.registerTool("office_admin_nd30_audit", {
     description: "Independently audit an approved DOCX for requested ND30 presentation: A4, margins, Normal font/size, issuer/motto rules, mandatory markers. Cooperative documents require separate source/template classification. Fail-closed: structural errors block; a pass remains visual_qa_pending until real PDF/PNG visual review. Never certify signing/issuing authority.",
-    inputSchema: { path: z.string().min(1), ...adminRules },
+    inputSchema: { path: z.string().min(1), ...adminRules, check_runts: z.boolean().optional() },
     annotations: readOnly,
-  }, async ({ path, ...rules }) => {
+  }, async ({ path, check_runts = true, ...rules }) => {
     try {
       await office.read(path); // validates approved-root file path and DOCX support
-      return result({ path, ...(await auditAdminDocxFile(path, ruleOptions(rules))) });
+      const audit = await auditAdminDocxFile(path, ruleOptions(rules));
+      // 0.36.0: chữ mồ côi (dòng cuối đoạn 1-2 chữ) đo bằng Word; không chạy được Word thì chỉ cảnh báo.
+      if (check_runts) {
+        try {
+          const check = await docs.adminRunts(files.resolvePath(path));
+          if (check.runts.length) {
+            audit.errors.push("RUNT_LINES");
+            audit.issues.push(...check.runts.slice(0, 10).map((r: any) => ({ code: "RUNT_LINES", severity: "error" as const, message: `Trang ${r.page}: dòng cuối đoạn chỉ còn ${r.last_line_words} chữ.`, text: String(r.text ?? "").slice(0, 160) })));
+            audit.status = "blocked"; audit.structuralPass = false;
+          }
+        } catch (error) { audit.warnings.push(`Chưa kiểm được chữ mồ côi bằng Word (${error instanceof Error ? error.message : error}): chạy office_fix_runts check_only.`); }
+      }
+      return result({ path, ...audit });
     } catch(e) { return failure(e); }
   });
   // Canonical managed release: every formal-document publishing path must use these

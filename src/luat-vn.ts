@@ -80,8 +80,8 @@ export function soHieuTrongCau(text: string): string | null {
   return timSoHieu(text) ?? /(?:^|\D)(\d{1,4}\/\d{4})(?!\d)/.exec(String(text ?? ""))?.[1] ?? null;
 }
 
-const NGAY = /ngày\s+(\d{1,2})\s*(?:tháng|\/)\s*(\d{1,2})\s*(?:năm|\/)\s*(\d{4})/iu;
-function ngayIso(m: RegExpExecArray | null): string | null {
+export const NGAY = /ngày\s+(\d{1,2})\s*(?:tháng|\/)\s*(\d{1,2})\s*(?:năm|\/)\s*(\d{4})/iu;
+export function ngayIso(m: RegExpExecArray | null): string | null {
   if (!m) return null;
   const [d, mo, y] = [Number(m[1]), Number(m[2]), Number(m[3])];
   if (!(d >= 1 && d <= 31 && mo >= 1 && mo <= 12)) return null;
@@ -181,7 +181,7 @@ export function catDieu(text: string, dieu: string | number, khoan?: string | nu
 }
 
 /** Bỏ dấu từng ký tự, giữ nguyên độ dài để vị trí tìm được trùng vị trí trong bản gốc (bản gốc đã NFC). */
-function foldSameLength(text: string): string {
+export function foldSameLength(text: string): string {
   let out = "";
   for (const ch of text) {
     const f = ch.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[đĐ]/g, "d").toLowerCase();
@@ -356,7 +356,8 @@ export type LuatDocInput = {
   dieu?: string | number; khoan?: string | number; diem?: string; tim?: string; lam_moi?: boolean;
 };
 
-export async function luatDoc(input: LuatDocInput, deps: LuatDeps) {
+/** Mở một văn bản (theo url hoặc số hiệu) và trả toàn văn kèm phần đầu kết quả; luat_doc và các tool hiệu lực dùng chung. */
+export async function moVanBan(input: Pick<LuatDocInput, "url" | "so_hieu" | "lam_moi">, deps: LuatDeps) {
   if (!input.url && !input.so_hieu) throw new Error("Cần url hoặc so_hieu.");
   const thu: Array<{ url: string; loi: string }> = [];
   let candidates: string[] = [];
@@ -397,6 +398,11 @@ export async function luatDoc(input: LuatDocInput, deps: LuatDeps) {
     ...(thu.length ? { da_thu_nguon_khac: thu } : {}),
     ...(timNote ? { note: timNote } : {}),
   };
+  return { text, meta, head };
+}
+
+export async function luatDoc(input: LuatDocInput, deps: LuatDeps) {
+  const { text, head } = await moVanBan(input, deps);
   if (input.dieu != null) {
     const trich = catDieu(text, input.dieu, input.khoan, input.diem);
     if (!trich) return { ...head, loi: `Không thấy dòng mở đầu "Điều ${input.dieu}." trong văn bản. Dùng tim để tìm.` };

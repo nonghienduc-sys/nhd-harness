@@ -1,3 +1,19 @@
+## 0.36.0
+
+- Vietnamese law, stages 2, 3 and 5 of the HTX project's request (16/12/2026, section 5b added 17/12). New `luat_hieu_luc({so_hieu, ngay_ap_dung})`: status of a document on the signing date of the paper being checked (con_hieu_luc, het_mot_phan, het_hieu_luc, chua_hieu_luc). It searches for texts that replace, repeal, amend or keep it (or takes van_ban_moi), reads them and quotes every article that names it, with the clause, the date it takes effect (the new text's effective date, or an explicit "hết hiệu lực kể từ ngày ..."), whole or partial, and transitional clauses (chuyển tiếp) listed apart. Conclusions come as ĐÃ CHỐT / CHƯA CHỐT / CHƯA RÕ; ĐÃ CHỐT needs verbatim text from an official source.
+
+- Law store D:\NHD-LuatVN\kho_hieu_luc.json with four states. Expired documents are never deleted; a state changes only on a quoted clause, never goes back from het_hieu_luc to in force by itself, and when an official page says otherwise the entry is marked chua_ro instead. Every change adds one line to nhat_ky_hieu_luc.md. Documents expired for over five years that no transitional clause keeps are flagged luu_tru and still found.
+
+- New `luat_trich`: one article verbatim, and with noi_dung a check that the cited article is about what the paper says (khop, can_xem, khong_khop). New `luat_kiem_dan_chieu({path})`: lists every legal citation in a .docx and reports a cited article whose content fits another article better (and names it), a missing article or clause, a wrong issue date, "Luật dân sự" for the Civil Code and its date, an agency code renamed in 2025 (UBDT to BDTTG and others), a basis expired or not yet in force on the signing date (with any transitional clause), and the Commercial Law cited with a private person as party. Offline with doi_chieu_nguon:false.
+
+- New `dia_danh` and `co_quan`: province names after the 2025 mergers (Resolution 202/2025/QH15), no district level from 1/7/2025, ministries and departments after 1/3/2025; extra entries in dia_danh.json and co_quan.json. The HTX note that Bắc Ninh becomes a centrally run city on 20/9/2026 is included but marked not yet checked (CHƯA CHỐT).
+
+- New `docx_doi_chieu`: comparison copy with the old words struck through in red, new words highlighted yellow right after them, places to fill in green, and a Word comment with the reason, legal basis and where a moved idea went; also a clean copy and a summary table. Nothing is written when a deletion has neither a reason why nor chuyen_toi, or a whole article or more than three paragraphs go without a specific reason.
+
+- New `luat_kho_cap_nhat` (background job: new documents by topic, re-check of stored documents, HTX Word files citing expired texts; report bao_cao\RA_SOAT_<date>.md only when something changed), `luat_kho_trang_thai`, `luat_kho_anh_huong` (lists, never edits) and `luat_lich` (Windows Task Scheduler: daily 06:00, Monday, day 1 of each month, 1 January and 1 July).
+
+- office_admin_nd30_audit measures every section: a landscape A4 appendix after the body is accepted with a warning instead of page-not-A4, and margins are reported for the body section. It now also checks, with Word, paragraphs whose last line has 1-2 words (RUNT_LINES); check_runts:false skips it.
+
 ## 0.35.2
 
 - PDF text (pdf_document read/search and fs_read of a PDF) is now assembled from the position of each text run: a new line where the line changes, and a space only where there is a real gap. Before, every run was joined with a space and all line breaks were dropped, so Vietnamese words came out split around their accented letters ("Lu ậ t", "S ố"), searches such as "chuyển tiếp" found nothing and article headings were lost. Tested on the Công báo PDF of Thông tư 55/2023/TT-BTC: clean text, "Điều 21." at the start of its line.

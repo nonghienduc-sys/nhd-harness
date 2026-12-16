@@ -814,7 +814,324 @@ def admin_release_measure(p):
         raise ToolError("ADMIN_MEASURE_INPUT", str(error))
 
 
-ACTIONS = {f.__name__: f for f in (pdf_pages_view, pdf_contact_sheet, pdf_info, pdf_merge, print_scan, print_split, docx_info, docx_replace, docx_fill_signature, docx_keep_together, docx_fit_candidates, docx_mail_merge, admin_release_measure)}
+
+# ---------- Sửa kiểu đối chiếu (0.36.0) ----------
+LY_DO_BO = re.compile(r"trùng|lặp|trái|mâu thuẫn|không (?:còn )?(?:áp dụng|phù hợp|cần|đúng)|sai|thừa|hết hiệu lực|bỏ vì|vì|do ", re.I)
+HEADING_P = re.compile(r"^\s*(Điều\s+\d+[a-zđ]?\s*[.:]|Chương\s+[IVXLCDM\d]+\b|CHƯƠNG\s+[IVXLCDM\d]+\b|Mục\s+\d+\b|MỤC\s+\d+\b|PHỤ LỤC\b|Phụ lục\s+[IVXLCDM\d]+\b)", re.U)
+CHO_DIEN = re.compile(r"\[\[(.*?)\]\]|…{2,}|\.{4,}")
+
+
+def body_paragraphs(doc):
+    out = []
+    for p in doc.element.body.iter(Q("p")):
+        if in_fallback(p):
+            continue
+        if any(a.tag == Q("txbxContent") for a in p.iterancestors()):
+            continue
+        out.append(p)
+    return out
+
+
+def para_runs(paragraph):
+    return [r for r in paragraph.iter(Q("r")) if owner_paragraph(r) is paragraph and not in_fallback(r)]
+
+
+def run_text(run):
+    return "".join(piece_text(n) for n in run.iter(Q("t"), Q("tab"), Q("br"), Q("cr"), Q("noBreakHyphen")) if n.getparent() is run)
+
+
+def trim_run(run, lo, hi):
+    """Giữ ký tự [lo, hi) của một run, giữ rPr."""
+    pos = 0
+    for node in [n for n in list(run) if n.tag in (Q("t"), Q("tab"), Q("br"), Q("cr"), Q("noBreakHyphen"))]:
+        text = piece_text(node)
+        a, b = pos, pos + len(text)
+        pos = b
+        keep_lo, keep_hi = max(a, lo), min(b, hi)
+        if keep_hi <= keep_lo:
+            run.remove(node)
+        elif node.tag == Q("t") and (keep_lo > a or keep_hi < b):
+            set_text(node, text[keep_lo - a:keep_hi - a])
+
+
+def split_at(paragraph, offset):
+    """Tách run chứa vị trí offset để offset rơi đúng ranh giới run."""
+    pos = 0
+    for run in para_runs(paragraph):
+        t = run_text(run)
+        if pos < offset < pos + len(t):
+            if any(ch.tag not in (Q("rPr"), Q("t"), Q("tab"), Q("br"), Q("cr"), Q("noBreakHyphen")) for ch in run):
+                raise ToolError("DOI_CHIEU_RUN", "Chỗ cần sửa cắt ngang một hình hoặc trường (field): chọn cụm chữ khác.")
+            twin = copy.deepcopy(run)
+            trim_run(run, 0, offset - pos)
+            trim_run(twin, offset - pos, len(t))
+            run.addnext(twin)
+            return
+        pos += len(t)
+
+
+def runs_between(paragraph, a, b):
+    split_at(paragraph, a)
+    split_at(paragraph, b)
+    out, pos = [], 0
+    for run in para_runs(paragraph):
+        t = run_text(run)
+        if pos >= a and pos + len(t) <= b and t:
+            out.append(run)
+        pos += len(t)
+    return out
+
+
+def set_rpr(run, *pairs):
+    rpr = run.find(Q("rPr"))
+    if rpr is None:
+        rpr = run.makeelement(Q("rPr"), {})
+        run.insert(0, rpr)
+    for name, val in pairs:
+        old = rpr.find(Q(name))
+        if old is not None:
+            rpr.remove(old)
+        el = rpr.makeelement(Q(name), {Q("val"): val} if val is not None else {})
+        rpr.append(el)
+    return run
+
+
+def new_runs(model_run, text, mark):
+    """Run mới theo định dạng model_run; mark=True thì tô vàng, chỗ cần điền tô xanh lá."""
+    out = []
+    pos = 0
+    parts = []
+    for m in CHO_DIEN.finditer(text):
+        if m.start() > pos:
+            parts.append((text[pos:m.start()], False))
+        parts.append((m.group(1) if m.group(1) is not None else m.group(0), True))
+        pos = m.end()
+    if pos < len(text):
+        parts.append((text[pos:], False))
+    for chunk, fill in parts:
+        if not chunk:
+            continue
+        run = model_run.makeelement(Q("r"), {})
+        rpr = model_run.find(Q("rPr")) if model_run is not None else None
+        if rpr is not None:
+            rp = copy.deepcopy(rpr)
+            for name in ("strike", "dstrike", "color", "highlight", "shd"):
+                for el in rp.findall(Q(name)):
+                    rp.remove(el)
+            run.append(rp)
+        t = run.makeelement(Q("t"), {})
+        run.append(t)
+        put_text(t, chunk)
+        if mark:
+            set_rpr(run, ("highlight", "green" if fill else "yellow"))
+        out.append(run)
+    return out
+
+
+def fresh_para_after(anchor, model, runs):
+    p = anchor.makeelement(Q("p"), {})
+    ppr = model.find(Q("pPr"))
+    if ppr is not None:
+        p.append(copy.deepcopy(ppr))
+    for r in runs:
+        p.append(r)
+    anchor.addnext(p)
+    return p
+
+
+def vi_tri(paras, index):
+    for k in range(index, -1, -1):
+        t = para_text(paras[k]).strip()
+        if HEADING_P.match(t):
+            return t[:80]
+    return "Đoạn %d" % (index + 1)
+
+
+def plan_doi_chieu(paras, items):
+    texts = [para_text(p) for p in paras]
+    folded = [fold(t) for t in texts]
+    plan, chan = [], []
+    for n, it in enumerate(items, 1):
+        name = "S%d" % n
+        ly_do = (it.get("ly_do") or "").strip()
+        thay = unicodedata.normalize("NFC", it.get("thay") or "")
+        xoa = not thay.strip()
+        if len(ly_do) < 8:
+            chan.append({"sua": name, "ly_do": "Thiếu ly_do hoặc ly_do quá chung (mỗi chỗ sửa phải có lý do riêng)."})
+        if it.get("tu_doan"):
+            want = fold(it["tu_doan"])
+            starts = [k for k, t in enumerate(folded) if t.startswith(want)]
+            if not starts:
+                chan.append({"sua": name, "ly_do": "Không thấy đoạn bắt đầu bằng \"%s\"." % it["tu_doan"]})
+                continue
+            i = starts[int(it.get("lan", 1)) - 1] if len(starts) >= int(it.get("lan", 1)) else starts[0]
+            j = i
+            if it.get("den_doan"):
+                end = fold(it["den_doan"])
+                ends = [k for k in range(i, len(folded)) if folded[k].startswith(end)]
+                if not ends:
+                    chan.append({"sua": name, "ly_do": "Không thấy đoạn kết thúc \"%s\" sau \"%s\"." % (it["den_doan"], it["tu_doan"])})
+                    continue
+                j = ends[0]
+            so_doan = j - i + 1
+            ca_dieu = bool(re.match(r"^\s*Điều\s+\d+", texts[i])) and (j + 1 >= len(texts) or HEADING_P.match(texts[j + 1]) or fold(texts[j + 1]).startswith("nơi nhận"))
+            if ca_dieu or so_doan > 3:
+                if len(ly_do) < 20:
+                    chan.append({"sua": name, "ly_do": "Gạch %s mà lý do không riêng (cần ly_do cụ thể, từ 20 ký tự)." % ("cả một Điều" if ca_dieu else "%d đoạn liền" % so_doan)})
+            if xoa and not it.get("chuyen_toi") and not LY_DO_BO.search(ly_do):
+                chan.append({"sua": name, "ly_do": "Xóa mà không có chuyen_toi (ý dời đi đâu) và ly_do không nói vì sao bỏ (trùng, trái luật, không áp dụng...)."})
+            plan.append({"sua": name, "kieu": "doan", "i": i, "j": j, "goc": "\n".join(texts[i:j + 1]), "thay": thay, "it": it, "vi_tri": vi_tri(paras, i), "ca_dieu": bool(ca_dieu)})
+            continue
+        tim = unicodedata.normalize("NFC", it.get("tim") or "")
+        if not tim.strip():
+            chan.append({"sua": name, "ly_do": "Cần tim (cụm chữ trong một đoạn) hoặc tu_doan/den_doan."})
+            continue
+        hits = []
+        for k, t in enumerate(texts):
+            at = t.replace("\u00a0", " ").find(tim.replace("\u00a0", " "))
+            while at >= 0:
+                hits.append((k, at))
+                at = t.replace("\u00a0", " ").find(tim.replace("\u00a0", " "), at + 1)
+        if not hits:
+            chan.append({"sua": name, "ly_do": "Không thấy \"%s\" (cụm phải nằm trọn trong một đoạn)." % tim[:80]})
+            continue
+        lan = it.get("lan")
+        if len(hits) > 1 and not lan:
+            chan.append({"sua": name, "ly_do": "\"%s\" có %d chỗ: thêm lan (1..%d)." % (tim[:60], len(hits), len(hits))})
+            continue
+        k, at = hits[int(lan or 1) - 1] if int(lan or 1) <= len(hits) else hits[0]
+        ca_doan = tim.strip() == texts[k].strip()
+        if xoa and not it.get("chuyen_toi") and not LY_DO_BO.search(ly_do):
+            chan.append({"sua": name, "ly_do": "Xóa mà không có chuyen_toi và ly_do không nói vì sao bỏ."})
+        if ca_doan and HEADING_P.match(texts[k]) and xoa:
+            chan.append({"sua": name, "ly_do": "Xóa tiêu đề Điều mà không xóa nội dung: dùng tu_doan/den_doan cho cả Điều."})
+        plan.append({"sua": name, "kieu": "cum", "i": k, "j": k, "a": at, "b": at + len(tim), "goc": tim, "thay": thay, "it": it, "vi_tri": vi_tri(paras, k)})
+    # Không cho hai chỗ sửa chồng nhau.
+    for x in plan:
+        for y in plan:
+            if x is y or x["sua"] > y["sua"]:
+                continue
+            if x["i"] <= y["j"] and y["i"] <= x["j"] and (x["kieu"] == "doan" or y["kieu"] == "doan" or (x["a"] < y["b"] and y["a"] < x["b"])):
+                chan.append({"sua": "%s,%s" % (x["sua"], y["sua"]), "ly_do": "Hai chỗ sửa chồng lên nhau."})
+    return plan, chan
+
+
+def note_of(step):
+    it = step["it"]
+    parts = ["[%s] Lý do: %s" % (step["sua"], it.get("ly_do", "").strip())]
+    if it.get("can_cu"):
+        parts.append("Căn cứ: %s" % it["can_cu"])
+    if it.get("chuyen_toi"):
+        parts.append("Chuyển tới: %s" % it["chuyen_toi"])
+    return ". ".join(parts)
+
+
+def apply_doi_chieu(doc, plan, mark):
+    from docx.text.run import Run
+    from docx.text.paragraph import Paragraph
+    paras = body_paragraphs(doc)
+    notes = []
+    # Sửa từ cuối lên đầu để vị trí phía trước không đổi.
+    for step in sorted(plan, key=lambda s: (s["i"], s.get("a", 0)), reverse=True):
+        thay = step["thay"]
+        if step["kieu"] == "cum":
+            para = paras[step["i"]]
+            old = runs_between(para, step["a"], step["b"])
+            model = old[0] if old else None
+            add = new_runs(model, thay if mark else CHO_DIEN.sub(lambda m: m.group(1) if m.group(1) is not None else m.group(0), thay), mark)
+            if mark:
+                for r in old:
+                    set_rpr(r, ("strike", None), ("color", "FF0000"))
+                anchor = old[-1]
+                for r in add:
+                    anchor.addnext(r)
+                    anchor = r
+                first, last = old[0], (add[-1] if add else old[-1])
+                notes.append((first, last, step, para))
+            else:
+                anchor = old[0].getprevious() if old else None
+                parent = old[0].getparent()
+                idx = list(parent).index(old[0])
+                for r in old:
+                    parent.remove(r)
+                for n, r in enumerate(add):
+                    parent.insert(idx + n, r)
+        else:
+            block = paras[step["i"]:step["j"] + 1]
+            model_run = next((r for r in para_runs(block[0]) if run_text(r)), None)
+            if mark:
+                for p in block:
+                    for r in para_runs(p):
+                        set_rpr(r, ("strike", None), ("color", "FF0000"))
+                last_p = block[-1]
+                if thay.strip():
+                    last_p = fresh_para_after(block[-1], block[0], new_runs(model_run, thay, True))
+                first = next((r for r in para_runs(block[0]) if run_text(r)), None)
+                last = next((r for r in reversed(para_runs(last_p)) if run_text(r)), None)
+                if first is not None and last is not None:
+                    notes.append((first, last, step, block[0]))
+            else:
+                if thay.strip():
+                    fresh_para_after(block[-1], block[0], new_runs(model_run, CHO_DIEN.sub(lambda m: m.group(1) if m.group(1) is not None else m.group(0), thay), False))
+                for p in block:
+                    p.getparent().remove(p)
+    comments = 0
+    for first, last, step, para in notes:
+        text = note_of(step)
+        if hasattr(doc, "add_comment"):
+            doc.add_comment([Run(first, Paragraph(para, doc._body)), Run(last, Paragraph(para, doc._body))], text=text, author="Claude (harness NHD)", initials="AI")
+            comments += 1
+        else:  # python-docx cũ: ghi dấu [Sn] ngay sau chỗ sửa, lý do nằm ở bảng tổng hợp.
+            tag = new_runs(last, " [%s]" % step["sua"], False)[0]
+            set_rpr(tag, ("vertAlign", "superscript"), ("color", "0070C0"))
+            last.addnext(tag)
+    return comments
+
+
+def bang_tong_hop(path, plan, title):
+    import docx as _docx
+    from docx.shared import Pt
+    d = _docx.Document()
+    st = d.styles["Normal"]
+    st.font.name = "Times New Roman"
+    st.font.size = Pt(12)
+    d.add_paragraph().add_run("BẢNG TỔNG HỢP SỬA ĐỔI").bold = True
+    d.add_paragraph(title)
+    d.add_paragraph("Chú giải bản đối chiếu: chữ gạch ngang đỏ là chữ gốc bỏ đi; chữ tô vàng là chữ mới; chữ tô xanh lá là chỗ cần người dùng điền.")
+    t = d.add_table(rows=1, cols=7)
+    t.style = "Table Grid"
+    for c, h in zip(t.rows[0].cells, ["Số", "Vị trí", "Chữ gốc", "Chữ mới", "Lý do", "Căn cứ", "Chuyển tới"]):
+        c.text = h
+    for step in sorted(plan, key=lambda s: (s["i"], s.get("a", 0))):
+        it = step["it"]
+        row = t.add_row().cells
+        goc = step["goc"]
+        moi = CHO_DIEN.sub(lambda m: "[cần điền: %s]" % m.group(1) if m.group(1) is not None else m.group(0), step["thay"]) or "(bỏ)"
+        for c, v in zip(row, [step["sua"], step["vi_tri"], goc if len(goc) < 600 else goc[:600] + "…", moi, it.get("ly_do", ""), it.get("can_cu", ""), it.get("chuyen_toi", "")]):
+            c.text = v
+    d.save(path)
+
+
+def docx_doi_chieu(p):
+    items = p.get("sua_list") or []
+    if not items:
+        raise ToolError("DOI_CHIEU_TRONG", "sua_list rỗng.")
+    doc = open_docx(p["path"])
+    shapes = shape_count(doc)
+    plan, chan = plan_doi_chieu(body_paragraphs(doc), items)
+    if chan:
+        raise ToolError("DOI_CHIEU_CHAN", "Không ghi tệp nào: %d chỗ sửa bị chặn. Sửa sua_list theo từng dòng trong chan rồi gọi lại." % len(chan), chan=chan)
+    comments = apply_doi_chieu(doc, plan, True)
+    doc.save(p["out"])
+    clean = open_docx(p["path"])
+    apply_doi_chieu(clean, plan_doi_chieu(body_paragraphs(clean), items)[0], False)
+    clean.save(p["out_sach"])
+    bang_tong_hop(p["out_bang"], plan, p.get("tieu_de") or os.path.basename(p["path"]))
+    return {"out": p["out"], "out_sach": p["out_sach"], "out_bang": p["out_bang"], "so_cho_sua": len(plan), "chu_thich": comments,
+            "shapes_before": shapes, "shapes_after": shape_count(open_docx(p["out_sach"])),
+            "tong_hop": [{"sua": s["sua"], "vi_tri": s["vi_tri"], "goc": s["goc"][:200], "thay": s["thay"][:200] or "(bỏ)"} for s in sorted(plan, key=lambda s: (s["i"], s.get("a", 0)))]}
+
+ACTIONS = {f.__name__: f for f in (pdf_pages_view, pdf_contact_sheet, pdf_info, pdf_merge, print_scan, print_split, docx_info, docx_replace, docx_fill_signature, docx_keep_together, docx_fit_candidates, docx_mail_merge, admin_release_measure, docx_doi_chieu)}
 
 
 def main():

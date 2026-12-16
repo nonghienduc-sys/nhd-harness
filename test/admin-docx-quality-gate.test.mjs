@@ -4,7 +4,7 @@ import JSZip from "jszip";
 import { auditAdminDocxBuffer } from "../dist/admin-docx-quality-gate.js";
 import { planArtifactWorkflow } from "../dist/artifact-intelligence.js";
 
-async function synthetic({marginLeft=1814,normalSize=26,mottoLine=true,bodySize=26,issuerLine=true,imageLines=false,bodyAlign="both",bodyIndent=567,bodyAfter=120,bodyLine=276}={}) {
+async function synthetic({marginLeft=1814,normalSize=26,mottoLine=true,bodySize=26,issuerLine=true,imageLines=false,bodyAlign="both",bodyIndent=567,bodyAfter=120,bodyLine=276,appendixLandscape=false}={}) {
   const nativeLine=name=>'<w:r><w:drawing><wp:anchor><wp:docPr name="'+name+'"/><a:graphicData><wps:wsp><wps:spPr><a:prstGeom prst="line"/></wps:spPr></wps:wsp></a:graphicData></wp:anchor></w:drawing></w:r>';
   const imageLine='<w:r><w:drawing><wp:inline><pic:pic><pic:blipFill/></pic:pic></wp:inline></w:drawing></w:r>';
   const leftLine=issuerLine?(imageLines?imageLine:nativeLine("NHD_Line_Duoi_Ten_HTX")):'';
@@ -17,7 +17,8 @@ async function synthetic({marginLeft=1814,normalSize=26,mottoLine=true,bodySize=
   '<w:p><w:r><w:t>Độc lập - Tự do - Hạnh phúc</w:t></w:r>',
   rightLine,'</w:p></w:tc></w:tr></w:tbl>',
   '<w:p><w:pPr><w:jc w:val="'+bodyAlign+'"/><w:ind w:firstLine="'+bodyIndent+'"/><w:spacing w:after="'+bodyAfter+'" w:line="'+bodyLine+'" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:sz w:val="'+bodySize+'"/></w:rPr><w:t>Điều 1. Nội dung đúng thể thức.</w:t></w:r></w:p>',
-  '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1247" w:bottom="1247" w:left="'+marginLeft+'" w:right="1020"/></w:sectPr>',
+  ...(appendixLandscape?['<w:p><w:pPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1247" w:bottom="1247" w:left="'+marginLeft+'" w:right="1020"/></w:sectPr></w:pPr></w:p>','<w:p><w:r><w:t>PHỤ LỤC</w:t></w:r></w:p>','<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="1134" w:bottom="1134" w:left="1134" w:right="1134"/></w:sectPr>']
+   :['<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1247" w:bottom="1247" w:left="'+marginLeft+'" w:right="1020"/></w:sectPr>']),
   '</w:body></w:document>'
   ].join('');
   const styles='<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Times New Roman"/><w:sz w:val="'+normalSize+'"/></w:rPr></w:style></w:styles>';
@@ -119,4 +120,12 @@ test("a petition needs no issuing organisation, yet keeps margins and the nation
   for(const code of ["left-margin-out-of-range","body-text-below-13pt","missing-or-undetected-motto-rule"])assert.ok(bad.errors.includes(code),docKind+" "+code);
   assert.ok(bad.issues.find(i=>i.code==="body-text-below-13pt").text.startsWith("Điều 1"));
  }
+});
+
+test("a landscape appendix section is accepted and margins come from the body section (0.36.0)",async()=>{
+ const out=await auditAdminDocxBuffer(await synthetic({appendixLandscape:true}));
+ assert.ok(!out.errors.includes("page-not-A4"),JSON.stringify(out.errors));
+ assert.ok(!out.errors.some(e=>/margin/.test(e)),JSON.stringify(out.errors));
+ assert.equal(out.measured.a4,true); assert.equal(out.measured.marginsMm.left,32);
+ assert.ok(out.issues.some(i=>i.code==="landscape-appendix-section"));
 });

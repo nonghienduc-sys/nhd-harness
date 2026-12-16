@@ -190,18 +190,24 @@ export async function auditAdminDocxBuffer(bytes: Uint8Array, options: AdminAudi
   let a4 = true;
   const mm: Record<string,number|null> = {top:null,bottom:null,left:null,right:null};
   const SIDE: Record<string,string> = {top:"trên",bottom:"dưới",left:"trái",right:"phải"};
-  for (const sec of sect) {
+  // 0.36.0: đo từng phần (section). Phụ lục khổ ngang (A4 xoay ngang, không phải phần đầu) là hợp lệ: chỉ cảnh báo,
+  // không bắt lề như trang đứng; lề báo cáo là lề của phần đầu (thân văn bản), không phải phần cuối.
+  sect.forEach((sec, at) => {
     const page = tag(sec,"pgSz"), mar = tag(sec,"pgMar");
-    if (Math.abs(Number(val(page,"w"))-11906)>3 || Math.abs(Number(val(page,"h"))-16838)>3) {
-      a4=false; add("error","page-not-A4","Khổ giấy không phải A4 đứng.",{measured:`${asMm(val(page,"w"))} x ${asMm(val(page,"h"))} mm`,expected:"210 x 297 mm"});
+    const w = Number(val(page,"w")), h = Number(val(page,"h"));
+    const portrait = Math.abs(w-11906)<=3 && Math.abs(h-16838)<=3;
+    const landscape = Math.abs(w-16838)<=3 && Math.abs(h-11906)<=3;
+    if (landscape && at>0) { add("warning","landscape-appendix-section",`Phần ${at+1} là A4 khổ ngang (phụ lục): chấp nhận, kiểm lề bằng mắt.`,{measured:`${asMm(String(w))} x ${asMm(String(h))} mm`}); return; }
+    if (!portrait) {
+      a4=false; add("error","page-not-A4",`Khổ giấy${sect.length>1?` (phần ${at+1}/${sect.length})`:""} không phải A4 đứng.`,{measured:`${asMm(val(page,"w"))} x ${asMm(val(page,"h"))} mm`,expected:"210 x 297 mm"});
     }
     for (const [side,min,max] of [["top",20,25],["bottom",20,25],["left",30,35],["right",15,20]] as const) {
       const measured = asMm(val(mar,side));
-      mm[side]=measured;
+      if (at===0 || mm[side]===null) mm[side]=measured;
       if(measured===null || measured<min-0.35 || measured>max+0.35)
-        add("error",side+"-margin-out-of-range",`Lề ${SIDE[side]} ${measured ?? "?"} mm.`,{measured:measured??undefined,expected:`${min} đến ${max} mm`});
+        add("error",side+"-margin-out-of-range",`Lề ${SIDE[side]}${sect.length>1?` (phần ${at+1})`:""} ${measured ?? "?"} mm.`,{measured:measured??undefined,expected:`${min} đến ${max} mm`});
     }
-  }
+  });
 
   // ----- default font -----
   const fonts = tag(css.normal,"rFonts") || tag(css.defaultRun,"rFonts");

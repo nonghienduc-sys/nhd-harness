@@ -52,6 +52,10 @@ export function registerDocTools(ctx: ToolRegistryContext) {
   add("docx_replace", "Replace text in a .docx and keep formatting, also when Word split it into runs.", {
     ...edit, pairs: z.array(z.object({ find: z.string().min(1), replace: z.string() })).min(1).max(200), match_case: z.boolean().optional(), whole_word: z.boolean().optional(),
   }, reversibleMutation, input => docs.edit("docx_replace", input));
+  add("docx_doi_chieu", "Edit a .docx as a comparison copy (old struck red, new yellow, a comment with the reason) plus a clean copy and a summary table. Blocks deletions without a reason.", {
+    path, out_doi_chieu: z.string().optional(), out_ban_sach: z.string().optional(), out_bang: z.string().optional(), tieu_de: z.string().max(200).optional(), count_pages: z.boolean().optional(),
+    sua_list: z.array(z.object({ tim: z.string().optional(), lan: z.number().int().min(1).optional(), tu_doan: z.string().optional(), den_doan: z.string().optional(), thay: z.string().optional(), ly_do: z.string(), can_cu: z.string().optional(), chuyen_toi: z.string().optional() })).min(1).max(200),
+  }, reversibleMutation, input => docs.doiChieu(input));
   add("docx_fill_signature", "Write names under titles in the signature block.", { ...edit, slots: z.array(z.object({ label: z.string().min(1), name: z.string().min(1) })).min(1).max(20) },
     reversibleMutation, input => docs.edit("docx_fill_signature", input));
   add("docx_keep_together", "Keep the signature block, or from_text..to_text, on one page.", { ...edit, block: z.literal("signature").optional(), from_text: z.string().optional(), to_text: z.string().optional() },

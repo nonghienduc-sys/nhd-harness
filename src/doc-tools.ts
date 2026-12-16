@@ -121,6 +121,24 @@ export class DocTools {
     }));
   }
 
+  /** 0.36.0: bản đối chiếu (gạch đỏ, tô vàng, chú thích lý do), bản sạch và bảng tổng hợp; chặn gạch quá tay. */
+  async doiChieu(input: any) {
+    this.assertWrite();
+    const from = this.source(input.path, [".docx"]);
+    const stem = from.replace(/\.docx$/i, "");
+    const asked = this.target(input.out_doi_chieu ?? `${stem}_doi_chieu.docx`, from, ".docx");
+    const askedClean = this.target(input.out_ban_sach ?? `${stem}_ban_sach.docx`, from, ".docx");
+    const askedTable = this.target(input.out_bang ?? `${stem}_bang_tong_hop.docx`, from, ".docx");
+    return this.settle(this.jobs.start("docx_doi_chieu", undefined, async ctl => {
+      const src = ctl.take(from), a = join(ctl.dir, "doi_chieu.docx"), b = join(ctl.dir, "ban_sach.docx"), c = join(ctl.dir, "bang.docx");
+      ctl.step("Edit");
+      const { out: _o, out_sach: _s, out_bang: _b, ...report } = await ctl.python("docx_doi_chieu", { path: src, out: a, out_sach: b, out_bang: c, sua_list: input.sua_list, tieu_de: input.tieu_de });
+      const pages = input.count_pages ? await this.pages(ctl, [src, b]) : [];
+      const outA = ctl.give(a, asked), outB = ctl.give(b, askedClean), outC = ctl.give(c, askedTable);
+      return { ...report, out_doi_chieu: outA, out_ban_sach: outB, out_bang: outC, ...(input.count_pages ? { pages_before: pages[0], pages_after: pages[1] } : {}) };
+    }));
+  }
+
   async fitPages(input: any) {
     this.assertWrite();
     const from = this.source(input.path, [".docx"]), asked = this.target(input.out, from, ".docx");
