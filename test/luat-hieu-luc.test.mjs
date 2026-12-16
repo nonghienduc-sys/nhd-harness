@@ -246,3 +246,22 @@ test("capDiaPhuong marks HĐND and UBND documents", () => {
   assert.equal(capDiaPhuong("12/2025/QĐ-UBND"), true);
   assert.equal(capDiaPhuong("358/2025/NĐ-CP"), false);
 });
+
+test("phanTichNhac: a listed point takes its verb from the lead-in line above", () => {
+  const moi = { so_hieu: "358/2025/NĐ-CP", url: "https://congbao.chinhphu.vn/x", chinh_thong: true, hieu_luc: "2025-12-31", truy_cap: "2026-12-17" };
+  const vb = [
+    "Điều 59. Hiệu lực thi hành",
+    "1. Nghị định này có hiệu lực thi hành kể từ ngày ký ban hành.",
+    "2. Bãi bỏ các quy định sau đây:",
+    "a) Nghị định số 27/2022/NĐ-CP ngày 19 tháng 4 năm 2022 của Chính phủ quy định cơ chế quản lý.",
+    "b) Khoản 2 Điều 5 Nghị định số 125/2025/NĐ-CP ngày 11 tháng 6 năm 2025 của Chính phủ.",
+  ].join("\n");
+  const a = phanTichNhac(vb, "27/2022/NĐ-CP", moi);
+  assert.equal(a.length, 1);
+  assert.equal(a[0].loai, "bai_bo");
+  assert.equal(a[0].toan_bo, true);
+  assert.equal(trangThaiTai({ hieu_luc_tu: "2022-04-19", su_kien: a }, "2026-10-09").trang_thai, "het_hieu_luc");
+  const b = phanTichNhac(vb, "125/2025/NĐ-CP", moi);
+  assert.equal(b[0].loai, "bai_bo");
+  assert.equal(b[0].toan_bo, false);
+});

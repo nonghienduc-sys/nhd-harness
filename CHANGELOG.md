@@ -1,3 +1,7 @@
+## 0.36.4
+
+- luat_hieu_luc, third real run: 358/2025/NĐ-CP was read from Công báo and its transitional clause (Điều 57 khoản 2) found, but the repeal was missed because the verb sits on the lead-in line ("2. Bãi bỏ các quy định sau đây:") and the document is named on a listed point ("a) Nghị định số 27/2022/NĐ-CP ..."). A point now borrows the lead-in line ending with ":" for its verb; whole or partial is still judged on the point itself. 1 test.
+
 ## 0.36.3
 
 - luat_hieu_luc opens every candidate by its number first and uses the search link only as a fallback: a provincial .gov.vn page counts as official but often holds only a scanned PDF (358/2025/NĐ-CP came from thanhtra.laichau.gov.vn as a scan, while Công báo has the DOCX).

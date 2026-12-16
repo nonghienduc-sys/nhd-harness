@@ -108,9 +108,21 @@ export function phanTichNhac(text: string, soHieuCu: string, moi: { so_hieu: str
     if (seen.has(key)) continue;
     seen.add(key);
     const lineStart = text.lastIndexOf("\n", at) + 1, lineEnd = (() => { const e = text.indexOf("\n", at); return e < 0 ? text.length : e; })();
-    const cau = hay.slice(lineStart, lineEnd);
+    // Điểm liệt kê ("a) Nghị định số ...") mang động từ ở câu dẫn phía trên ("2. Bãi bỏ các quy định sau đây:").
+    let dan = "";
+    if (/^\s*(?:[a-zđ]\)|[-–+•])/u.test(text.slice(lineStart, at))) {
+      let e = lineStart - 1;
+      for (let i = 0; i < 20 && e > (head?.at ?? 0); i++) {
+        const s0 = text.lastIndexOf("\n", e - 1) + 1;
+        const dong = text.slice(s0, e).trim();
+        if (/:$/.test(dong)) { dan = foldSameLength(dong); break; }
+        e = s0 - 1;
+      }
+    }
+    const cau = (dan ? `${dan} ` : "") + hay.slice(lineStart, lineEnd);
     const tieuDe = head ? foldSameLength(head.tieu_de) : "";
-    const truoc = hay.slice(Math.max(lineStart, at - 160), at);
+    const truoc = (dan ? `${dan} ` : "") + hay.slice(Math.max(lineStart, at - 160), at);
+    const truocMotPhan = hay.slice(Math.max(lineStart, at - 160), at);
     let loai: LoaiSuKien;
     const het = /het hieu luc/.test(cau), bai = /bai bo/.test(cau), thay = /thay the/.test(cau);
     // Chuyển tiếp chỉ khi câu nói rõ "tiếp tục thực hiện/áp dụng", "chuyển tiếp", hoặc nằm trong Điều chuyển tiếp;
@@ -132,7 +144,7 @@ export function phanTichNhac(text: string, soHieuCu: string, moi: { so_hieu: str
     else if (suaGan) loai = "sua_doi";
     else loai = dieuChuyenTiep && tiepMem ? "chuyen_tiep" : "dan_chieu";
     // Chỉ một phần: "Điều 5 của Nghị định số ...", "khoản 2 Điều 3 Thông tư ...".
-    const motPhan = /(?:dieu|khoan|diem|chuong|muc|phu luc)\s+[\da-z]+[^;.]{0,110}(?:cua|tai)?\s*(?:bo luat|luat|nghi dinh|thong tu(?: lien tich)?|quyet dinh|nghi quyet|chi thi)?\s*(?:so\s*)?$/.test(truoc);
+    const motPhan = /(?:dieu|khoan|diem|chuong|muc|phu luc)\s+[\da-z]+[^;.]{0,110}(?:cua|tai)?\s*(?:bo luat|luat|nghi dinh|thong tu(?: lien tich)?|quyet dinh|nghi quyet|chi thi)?\s*(?:so\s*)?$/.test(truocMotPhan);
     let tu = moi.hieu_luc;
     const sau = text.slice(at, lineEnd);
     const tuNgay = /(?:hết hiệu lực|bãi bỏ|thay thế)[^.;]{0,80}?(?:kể\s+)?từ\s+ngày\s+(\d{1,2}\s*(?:tháng|\/)\s*\d{1,2}\s*(?:năm|\/)\s*\d{4})/iu.exec(sau)
