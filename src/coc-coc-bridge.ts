@@ -816,7 +816,7 @@ export class CocCocBridgeService {
       result: input.result,
       error: input.ok === true ? undefined : (() => {
         const message = boundedString(input.error || "Cốc Cốc DOM command failed.", 2000);
-        return /^(tab_sleeping|bridge_missing|page_slow|unsaved_changes|close_not_confirmed):/.test(message) ? message : `page_slow: ${message}`;
+        return /^(tab_sleeping|bridge_missing|page_slow|unsaved_changes|close_not_confirmed|option_not_found|option_ambiguous|dropdown_not_opened|control_disabled|not_persisted):/.test(message) ? message : `page_slow: ${message}`;
       })(),
     };
     this.commands.delete(id);

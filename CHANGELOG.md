@@ -1,3 +1,19 @@
+## 0.33.0
+
+- Custom dropdowns and date pickers in Chrome (extension 0.5.32). `coc_coc_inspect` now lists dropdowns that are not a native select (ng-zorro nz-select, AntD, ng-select, Angular Material, Select2, Kendo, Element, PrimeNG, Choices) as one control with role `combobox`, type `custom-select`, the shown choice as `value` and its placeholder as text; inputs of date pickers get type `date-picker`. A field without a label is named after its form label or its table column. Queries ignore accents. Found on VNPT Invoice, where the "Hình thức đăng ký" cell could not be seen at all.
+
+- `coc_coc_action {action:"select", selector_id, value}` now also works on these dropdowns: value is the option text, accents and case ignored. It opens the list (mousedown, click or ArrowDown, whichever the widget answers to), ignores options of other open dropdowns, types into a search box or scrolls a virtual list when needed, clicks the option and reads the shown value back (`chosen`, `displayed`, `verified`). No match: `option_not_found` with the options it saw, and the list is closed again. A disabled dropdown gives `control_disabled`.
+
+- `coc_coc_fill` on a date picker types the date key by key, presses Enter, closes the panel with a click outside and checks the value is still there; a picker that refuses the date (wrong format) gives `not_persisted` instead of a value that Angular clears later.
+
+- A button click now waits up to 0.9 s (not for links) and returns `thong_bao` with toasts that appeared (AntD message/notification, ngx-toastr, role=alert, SweetAlert, Material snack bar...) and `loi_form` when the click made fields invalid, so a Save that does nothing says why.
+
+- Screenshots and `op:"observe"` of a tab whose window is behind other windows fall back to the debugger capture when `captureVisibleTab` is refused; the extension asks for `<all_urls>`.
+
+- `coc_coc_tab open` with `active:true` in background mode now says `active_ignored:true` with a note, instead of opening the tab in the background silently.
+
+- `help()` knows the script helpers (`withTab`, `useTab`, `chromeId`, `retry`, `wait`, `scripts`, `job`, `help`); help texts say to `await help(...)`, since a forgotten await returns `{}`. Errors from the page with the new codes keep their own prefix instead of `page_slow:`.
+
 ## 0.32.0
 
 - Browser profiles per project. The browser profile file (`browserProfileAliasesPath`) takes `"duAn": [{"ten", "hoSo": "chrome:Default", "tuKhoa": [...]}]`. A code_run task whose name contains one of a project's keywords (accents and case ignored, first matching project wins) may only use that project's profile: with no `browser` it gets that profile, `browser:"chrome"` picks it among several Chrome profiles, and naming another browser, or a tab id of another browser, fails with `browser_sai_du_an` before anything is done. Tab lists without `browser` show only that profile's tabs. `coc_coc_browsers` inside such a task marks that profile `preferred` and adds `duAn` and `dungDuocChoViecNay`. Tasks matching no project keep the old behaviour. Rules are re-read within 5 s of a change; no restart needed.

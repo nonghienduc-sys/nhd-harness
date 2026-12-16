@@ -24,7 +24,7 @@ const MAX_WAIT_S = 45;
 /** One pdf_pages_view batch. The byte cap keeps the reply under what the bridge carries. */
 const MAX_IMAGES = 8, MAX_IMAGE_CHARS = 5_500_000;
 
-const HELPERS = "Helpers: help('tool'), wait(ms), retry(read,args), withTab(url, async t=>…): t.read(), t.controls(query), t.waitText(text), t.scroll(dy,{selectorId}).";
+const HELPERS = "Helpers: await help('tool'), wait(ms), retry(read,args), withTab(url, async t=>…): t.read(), t.controls(query), t.waitText(text), t.scroll(dy,{selectorId}).";
 const LONG_RESULT = "Long values: fs_read resultFile.";
 const DETACH = "Past 50 s the script keeps running and you get job_id: code_job_wait({job_id}).";
 

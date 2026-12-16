@@ -1,7 +1,7 @@
 (() => {
   // Retain the legacy pulse protocol version; the script revision is separate.
   const BRIDGE_VERSION = '0.4.1';
-  const SCRIPT_VERSION = '0.4.11';
+  const SCRIPT_VERSION = '0.4.12';
   if ((location.hostname === '127.0.0.1' || location.hostname === 'localhost') && location.port === '39100') return;
   const root = document.documentElement;
   if (!root || globalThis.__nhdCocCocDomBridgeVersion === SCRIPT_VERSION) return;
@@ -33,11 +33,141 @@
   function controlMeta(el, selectorId) {
     const rect=el.getBoundingClientRect(), tag=String(el.tagName||'').toLowerCase(), type=String(('type' in el ? el.type : el.getAttribute?.('type'))||'').toLowerCase(), role=safeText(el.getAttribute?.('role'),100), name=safeText(el.getAttribute?.('aria-label')||el.getAttribute?.('alt')||el.getAttribute?.('title')||el.getAttribute?.('name')||el.getAttribute?.('placeholder'),300), text=safeText(el.innerText||el.textContent,500), href=safeText(el.href||'',5000);
     const sensitive=type==='password'||type==='file'||/\b(password|passcode|otp|cvv|cvc|card|bank|routing|secret|token)\b/i.test(`${name} ${text}`); const value=sensitive?'':safeText(('value' in el ? el.value : ''),500);
-    return { selectorId,tag,role,name,text,type,href,value,disabled:Boolean(el.disabled||el.getAttribute?.('aria-disabled')==='true'),formAssociated:Boolean('form' in el&&el.form),download:Boolean(el.hasAttribute?.('download')),contentEditable:Boolean(el.isContentEditable),bounds:{x:rect.x,y:rect.y,width:rect.width,height:rect.height} };
+    const custom=isCustomSelect(el), picker=!custom&&tag==='input'&&datePickerOf(el);
+    return { selectorId,tag,role:custom&&!role?'combobox':role,name:(custom||picker)&&!name?fieldLabel(el,false):name,text,type:custom&&!type?'custom-select':(picker&&(!type||type==='text')?'date-picker':type),href,value:custom?displayedChoice(el):value,disabled:Boolean(el.disabled||el.getAttribute?.('aria-disabled')==='true'||(custom&&customDisabled(el))),formAssociated:Boolean('form' in el&&el.form),download:Boolean(el.hasAttribute?.('download')),contentEditable:Boolean(el.isContentEditable),bounds:{x:rect.x,y:rect.y,width:rect.width,height:rect.height} };
+  }
+
+  // v0.4.12: custom dropdowns (ng-zorro/AntD/ng-select/Material/Select2/Kendo/Element/PrimeNG), date pickers,
+  // and toasts that vanish before anyone reads them.
+  const fold = value => String(value||'').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[đĐ]/g,'d').toLowerCase().replace(/\s+/g,' ').trim();
+  const CUSTOM_SELECT_ROOTS = 'nz-select,.ant-select,ng-select,.ng-select,mat-select,.mat-mdc-select,.mat-select,.select2-container,.k-dropdown,.k-dropdownlist,.k-combobox,.el-select,.v-select,.p-dropdown,.p-select,.choices';
+  const CUSTOM_SELECT_TRIGGER = '.ant-select-selector,.ng-select-container,.mat-mdc-select-trigger,.mat-select-trigger,.select2-selection,.k-input-inner,.k-input,.el-select__wrapper,.el-input__inner,.p-dropdown-label,.p-select-label,.vs__dropdown-toggle,.choices__inner';
+  const SELECTED_ITEM = '.ant-select-selection-item,.ng-value,.mat-mdc-select-value-text,.mat-select-value-text,.select2-selection__rendered,.k-input-value-text,.el-select__selected-item,.el-select__placeholder:not(.is-transparent),.p-dropdown-label:not(.p-placeholder),.p-select-label:not(.p-placeholder),.vs__selected,.choices__item--selectable';
+  const OPTION_SELECTOR = '[role="option"],.ant-select-item-option,nz-option-item,.ng-option,mat-option,.mat-mdc-option,.select2-results__option,.k-list-item,.el-select-dropdown__item,.p-dropdown-item,.p-select-option,.choices__item--choice,.vs__dropdown-option';
+  const DATE_ROOTS = '.ant-picker,nz-date-picker,nz-range-picker,nz-time-picker,nz-month-picker,nz-year-picker,.k-datepicker,.k-dateinput,.k-datetimepicker,.el-date-editor,.react-datepicker__input-container,.p-calendar,.p-datepicker,.mat-datepicker-input,[class*="datepicker"],[class*="date-picker"]';
+  const TOAST_SELECTOR = '.ant-message-notice,.ant-notification-notice,.ngx-toastr,.toast,.toast-message,#toast-container>div,[role="alert"],[role="status"],[aria-live="assertive"],.el-message,.el-notification,.swal2-popup,.Toastify__toast,.mat-mdc-snack-bar-container,.mat-snack-bar-container,.p-toast-message,.notyf__toast,.noty_bar,.iziToast,.jq-toast-single,.k-notification';
+  const FORM_ERROR_SELECTOR = '.ant-form-item-explain-error,.invalid-feedback,.mat-mdc-form-field-error,.mat-error,.el-form-item__error,.field-validation-error,.p-error,.error-message,.text-danger,[class*="error-msg"]';
+  const INVALID_SELECTOR = 'input.ng-invalid.ng-touched,input.ng-invalid.ng-dirty,textarea.ng-invalid.ng-touched,select.ng-invalid.ng-touched,nz-select.ng-invalid.ng-touched,nz-date-picker.ng-invalid.ng-touched,ng-select.ng-invalid.ng-touched,.ant-select-status-error,.ant-picker-status-error,.ant-input-status-error,.ant-form-item-has-error input,[aria-invalid="true"],.is-invalid';
+  function customSelectRoot(el) { try { return el?.closest?.(CUSTOM_SELECT_ROOTS) || null; } catch { return null; } }
+  function isCustomSelect(el) { try { return Boolean(el?.matches?.(CUSTOM_SELECT_ROOTS)) && !el.matches('.select2-container--open .select2-dropdown'); } catch { return false; } }
+  function customDisabled(el) { return /(^|\s)[\w-]*(?:select|dropdown|picker)[\w-]*-?disabled(\s|$)|(^|\s)(?:is-)?disabled(\s|$)/i.test(String(el.className?.baseVal ?? el.className ?? '')) || el.getAttribute?.('aria-disabled')==='true' || el.hasAttribute?.('disabled'); }
+  function displayedChoice(root) { try { const items=[...root.querySelectorAll(SELECTED_ITEM)].filter(visible); return safeText(items.map(item=>item.getAttribute('title')||item.innerText||item.textContent).join(', '),300); } catch { return ''; } }
+  function datePickerOf(el) {
+    if (String(el?.tagName||'').toLowerCase()!=='input' || ['date','time','datetime-local','month','week','checkbox','radio','hidden'].includes(String(el.type||'').toLowerCase())) return null;
+    try { return el.closest(DATE_ROOTS) || (el.matches('[matdatepicker],[bsdatepicker],[ngbdatepicker],[data-provide="datepicker"],.flatpickr-input,.hasDatepicker') ? el : null); } catch { return null; }
+  }
+  function mouseSeq(el, types) { const r=el.getBoundingClientRect(),x=r.left+Math.min(r.width/2,Math.max(4,r.width-12)),y=r.top+r.height/2; for (const type of types) { try { const init={bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,button:0,buttons:/down/.test(type)?1:0}; el.dispatchEvent(type.startsWith('pointer')?new PointerEvent(type,{...init,pointerId:1,pointerType:'mouse',isPrimary:true}):new MouseEvent(type,init)); } catch {} } }
+  function keySeq(el, key, types=['keydown','keypress','keyup']) { const code={Enter:13,Escape:27,ArrowDown:40,Tab:9}[key]; for (const type of types) { try { const ev=new KeyboardEvent(type,{key,code:key.length===1?undefined:key,bubbles:true,cancelable:true,composed:true}); if(code){Object.defineProperty(ev,'keyCode',{get:()=>code});Object.defineProperty(ev,'which',{get:()=>code});} el.dispatchEvent(ev); } catch {} } }
+  function setNativeValue(el, value) { const proto=Object.getPrototypeOf(el),descriptor=Object.getOwnPropertyDescriptor(proto,'value'); if(descriptor?.set)descriptor.set.call(el,value); else el.value=value; }
+  function optionText(o) { return safeText(o.getAttribute?.('title')||o.innerText||o.textContent,300); }
+  function optionDisabled(o) { return o.getAttribute?.('aria-disabled')==='true' || /(^|\s)[\w-]*(?:option|item)[\w-]*-?disabled(\s|$)|(^|\s)(?:is-)?disabled(\s|$)/i.test(String(o.className||'')); }
+  function openOptions(root) {
+    const own=root?[...root.querySelectorAll(OPTION_SELECTOR)].filter(o=>visible(o)&&!o.closest(CUSTOM_SELECT_TRIGGER+','+SELECTED_ITEM)&&o.tagName!=='OPTION'):[];
+    if (own.length) return own;
+    const ids=[root,...(root?.querySelectorAll?.('[aria-controls],[aria-owns]')||[])].flatMap(n=>[n?.getAttribute?.('aria-controls'),n?.getAttribute?.('aria-owns')]).filter(Boolean).flatMap(v=>v.split(/\s+/));
+    const scoped=ids.map(id=>document.getElementById(id)).filter(Boolean).flatMap(scope=>[...scope.querySelectorAll(OPTION_SELECTOR)]).filter(visible);
+    if (scoped.length) return scoped;
+    return deepQueryAll(OPTION_SELECTOR).filter(o=>visible(o)&&o.tagName!=='OPTION');
+  }
+  // Another dropdown may still be open: only options that appeared after this one opened count.
+  function freshOptions(root, before) { const all=openOptions(root); const fresh=before?all.filter(o=>!before.has(o)):all; return fresh.length?fresh:(before&&isOpen(root)?all:[]); }
+  async function waitOptions(root, ms, before) { const until=Date.now()+ms; for(;;){ const found=freshOptions(root,before); if(found.length||Date.now()>=until)return found; await sleep(80); } }
+  function isOpen(root) { try { return /(^|\s)[\w-]*(?:select|dropdown)[\w-]*-(?:open|opened)(\s|$)/i.test(String(root.className||'')) || root.getAttribute('aria-expanded')==='true' || Boolean(root.querySelector('[aria-expanded="true"]')); } catch { return false; } }
+  function closeDropdown(root, input, trigger) { keySeq(input||trigger,'Escape',['keydown','keyup']); if(isOpen(root)||openOptions(root).length)mouseSeq(document.body,['pointerdown','mousedown','pointerup','mouseup','click']); }
+  function matchOption(options, wanted) {
+    const w=fold(wanted); const live=options.filter(o=>!optionDisabled(o));
+    const exact=live.filter(o=>fold(optionText(o))===w); if(exact.length)return {match:exact[0]};
+    const starts=live.filter(o=>fold(optionText(o)).startsWith(w)); if(starts.length===1)return {match:starts[0]};
+    const part=live.filter(o=>fold(optionText(o)).includes(w)); if(part.length===1)return {match:part[0]};
+    if(starts.length>1||part.length>1)return {ambiguous:(starts.length>1?starts:part).map(optionText).slice(0,20)};
+    return {};
+  }
+  async function chooseCustom(payload, root) {
+    const wanted=String(payload.value??'').trim(); if(!wanted)throw new Error('select needs value: the option text to choose.');
+    if(customDisabled(root))throw new Error('control_disabled: this dropdown is disabled.');
+    const trigger=root.querySelector(CUSTOM_SELECT_TRIGGER)||root;
+    root.scrollIntoView?.({block:'center',inline:'center',behavior:'instant'});
+    const before=new Set(openOptions(null));
+    let options=isOpen(root)?openOptions(root):[];
+    if(!options.length){ mouseSeq(trigger,['pointerdown','mousedown']); options=await waitOptions(root,250,before); mouseSeq(trigger,['pointerup','mouseup']); }
+    if(!options.length){ mouseSeq(trigger,['click']); options=await waitOptions(root,700,before); }
+    const input=root.querySelector('input:not([type="hidden"])');
+    if(!options.length){ (input||trigger).focus?.(); keySeq(input||trigger,'ArrowDown',['keydown','keyup']); options=await waitOptions(root,700,before); }
+    if(!options.length)throw new Error('dropdown_not_opened: the list did not open; inspect again and retry once, or ask the user.');
+    let found=matchOption(options,wanted);
+    if(!found.match&&!found.ambiguous&&input&&!input.readOnly&&visible(input)!==false){ input.focus?.(); setNativeValue(input,wanted); try{input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:wanted}));}catch{input.dispatchEvent(new Event('input',{bubbles:true}));} await sleep(450); options=freshOptions(root,before); found=matchOption(options,wanted); }
+    if(!found.match&&!found.ambiguous&&options.length){
+      // Virtual lists render only what is on screen: scroll the list and look again.
+      let box=null; for(let n=options[0].parentElement;n&&n!==document.body;n=n.parentElement){ if(n.scrollHeight-n.clientHeight>2&&/auto|scroll|overlay/.test(getComputedStyle(n).overflowY)){box=n;break;} }
+      const seen=new Set(options.map(optionText));
+      for(let i=0;box&&i<30&&!found.match&&!found.ambiguous;i+=1){ const top=box.scrollTop; box.scrollTop=top+Math.max(80,box.clientHeight-20); box.dispatchEvent(new Event('scroll',{bubbles:true})); await sleep(90); options=freshOptions(root,before); options.forEach(o=>seen.add(optionText(o))); found=matchOption(options,wanted); if(box.scrollTop===top)break; }
+      if(!found.match&&!found.ambiguous)options=[...seen].map(text=>({text}));
+    }
+    if(!found.match){ const list=found.ambiguous||options.map(o=>o.text||optionText(o)).filter(Boolean).slice(0,40); closeDropdown(root,input,trigger); throw new Error((found.ambiguous?'option_ambiguous':'option_not_found')+': "'+safeText(wanted,100)+'". Options: '+list.join(' | ')); }
+    const chosen=optionText(found.match);
+    found.match.scrollIntoView?.({block:'nearest'});
+    mouseSeq(found.match,['pointerover','mouseover','mouseenter','mousemove','pointerdown','mousedown','pointerup','mouseup','click']);
+    await sleep(300);
+    let displayed=displayedChoice(root)||safeText(root.innerText,300);
+    let verified=fold(displayed).includes(fold(chosen));
+    if(!verified){ keySeq(found.match,'Enter'); await sleep(250); displayed=displayedChoice(root)||safeText(root.innerText,300); verified=fold(displayed).includes(fold(chosen)); }
+    return {ok:true,selectorId:String(payload.selectorId||''),custom:true,chosen,displayed,verified,...(verified?{}:{note:'Đã bấm mục nhưng ô chưa hiện giá trị đó: inspect lại để kiểm.'})};
+  }
+  function sameDateText(a, b) { const da=String(a||'').match(/\d+/g)||[], db=String(b||'').match(/\d+/g)||[]; if(!da.length)return fold(a)===fold(b); const norm=list=>list.map(Number).sort((x,y)=>x-y).join(','); return norm(da)===norm(db); }
+  async function fillDatePicker(el, value) {
+    const typeInto=async(progressive)=>{
+      el.scrollIntoView?.({block:'center',inline:'center',behavior:'instant'}); el.focus?.();
+      mouseSeq(el,['pointerdown','mousedown','pointerup','mouseup','click']); await sleep(250);
+      setNativeValue(el,''); try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'deleteContentBackward'}));}catch{}
+      if(progressive){ for(let i=1;i<=value.length;i+=1){ const ch=value[i-1]; keySeq(el,ch,['keydown','keypress']); setNativeValue(el,value.slice(0,i)); try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:ch}));}catch{el.dispatchEvent(new Event('input',{bubbles:true}));} keySeq(el,ch,['keyup']); } }
+      else { setNativeValue(el,value); try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:value}));}catch{el.dispatchEvent(new Event('input',{bubbles:true}));} }
+      await sleep(150); keySeq(el,'Enter'); await sleep(250);
+      el.dispatchEvent(new Event('change',{bubbles:true}));
+      el.blur?.(); try{el.dispatchEvent(new FocusEvent('focusout',{bubbles:true}));}catch{}
+      // A click outside closes the panel: a picker that did not take the date puts its old value back now.
+      mouseSeq(document.body,['pointerdown','mousedown','pointerup','mouseup','click']);
+      await sleep(600);
+      return String(el.value??'');
+    };
+    let now=await typeInto(true), strategy='date-picker-keys-v1';
+    if(!sameDateText(now,value)){ now=await typeInto(false); strategy='date-picker-set-v1'; }
+    const persisted=sameDateText(now,value);
+    if(!persisted)return {ok:false,error:'not_persisted: the date picker cleared or changed the value (now "'+safeText(now,60)+'"). Check the date format the field shows, or pick the date in its calendar.',value:safeText(now,60)};
+    return {ok:true,characters:value.length,value:safeText(now,200),semantic:false,verified:true,persisted:true,datePicker:true,strategy};
+  }
+  const transientMessages=[]; let transientObserver=null, transientUntil=0;
+  function toastKind(el) { const c=String(el.className||'')+' '+String(el.innerHTML||'').slice(0,400); return /error|danger|fail|invalid/i.test(c)?'loi':/success/i.test(c)?'thanh_cong':/warn/i.test(c)?'canh_bao':'thong_bao'; }
+  function recordTransient(ms=8000) {
+    transientUntil=Math.max(transientUntil,Date.now()+ms);
+    if(transientObserver)return;
+    const stop=()=>{ if(Date.now()<transientUntil){setTimeout(stop,transientUntil-Date.now()+50);return;} transientObserver?.disconnect(); transientObserver=null; };
+    transientObserver=new MutationObserver(mutations=>{
+      for(const m of mutations){ const nodes=m.type==='childList'?[...m.addedNodes]:[m.target]; for(const n of nodes){ const el=n.nodeType===1?n:n.parentElement; if(!el)continue; let hit=null; try{hit=el.closest(TOAST_SELECTOR)||el.querySelector?.(TOAST_SELECTOR);}catch{} if(!hit)continue; const text=safeText(hit.innerText||hit.textContent,400); if(!text)continue; const at=Date.now(); if(!transientMessages.some(t=>t.text===text&&at-t.at<3000))transientMessages.push({text,at,kind:toastKind(hit)}); } }
+      if(transientMessages.length>30)transientMessages.splice(0,transientMessages.length-30);
+    });
+    try{transientObserver.observe(document.documentElement,{childList:true,subtree:true,characterData:true});}catch{transientObserver=null;return;}
+    setTimeout(stop,ms+50);
+  }
+  function recentMessages(since) { return transientMessages.filter(t=>t.at>=since).map(t=>({text:t.text,kind:t.kind,ms:t.at-since})); }
+  // A field's label: its own attributes, its form label, or the header of its table column.
+  function fieldLabel(e, fallbackText=true) {
+    const own=e.getAttribute?.('aria-label')||e.getAttribute?.('placeholder')||e.querySelector?.('input[placeholder]')?.getAttribute('placeholder')||e.getAttribute?.('formcontrolname')||e.getAttribute?.('name');
+    if(own)return safeText(own,120);
+    try { const item=e.closest('.ant-form-item,.form-group,.mat-mdc-form-field,.el-form-item,.p-field'); const label=item?.querySelector('label,.ant-form-item-label'); if(label&&safeText(label.innerText,120))return safeText(label.innerText,120); } catch {}
+    try { const cell=e.closest('td,[role="gridcell"],[role="cell"]'), table=cell?.closest('table,[role="grid"],[role="table"]'); if(cell&&table){ const row=cell.parentElement; const index=[...row.children].indexOf(cell); const head=table.querySelector('thead tr:last-child')||table.querySelector('[role="row"]'); const th=head?.children?.[index]; if(th&&th!==cell)return safeText('cột '+th.innerText,120); } } catch {}
+    return fallbackText?safeText(e.innerText,80):'';
+  }
+  function formState() { return {errors:new Set(deepQueryAll(FORM_ERROR_SELECTOR).filter(visible).map(e=>safeText(e.innerText,200)).filter(Boolean)),invalid:new Set(deepQueryAll(INVALID_SELECTOR).filter(e=>visible(e)&&!e.matches('form,ng-form')))}; }
+  // Only problems that appeared with this click: a page that always shows a red demo field is not news.
+  function formProblems(before) {
+    const now=formState(); const errors=[...now.errors].filter(t=>!before?.errors.has(t)).slice(0,10); const added=[...now.invalid].filter(e=>!before?.invalid.has(e));
+    if(!errors.length&&!added.length)return null;
+    const sample=[...now.invalid].slice(0,10).map(e=>{ const r=e.getBoundingClientRect(); return {tag:String(e.tagName||'').toLowerCase(),name:fieldLabel(e),x:Math.round(r.x),y:Math.round(r.y)}; });
+    return {loi:errors,o_khong_hop_le:now.invalid.size,o_moi_bi_loi:added.length,mau:sample};
   }
   function inspect(payload={}) {
-    pruneSelectors(); const query=safeText(payload.query,500).toLowerCase(), limit=Math.max(1,Math.min(Number(payload.limit||200),500)); const nodes=deepQueryAll('a,button,input,textarea,select,[role],[contenteditable="true"],[tabindex],img').filter(el=>el.getAttribute('role')!=='scrollbar'&&visible(el)).slice(0,2500); const matches=[];
-    for (const el of nodes) { const selectorId=randomSelectorId(), meta=controlMeta(el,selectorId), searchable=`${meta.tag} ${meta.role} ${meta.name} ${meta.text} ${meta.type} ${meta.href}`.toLowerCase(); if (query&&!searchable.includes(query)) continue; selectors.set(selectorId,{element:el,expiresAt:Date.now()+SELECTOR_TTL_MS,identity:{tag:meta.tag,type:meta.type,name:meta.name,href:meta.href,imageSrc:meta.tag==='img'?String(el.currentSrc||el.src||''):undefined}}); matches.push(meta); if(matches.length>=limit)break; }
+    pruneSelectors(); const query=safeText(payload.query,500).toLowerCase(), limit=Math.max(1,Math.min(Number(payload.limit||200),500)); const nodes=deepQueryAll('a,button,input,textarea,select,[role],[contenteditable="true"],[tabindex],img,[aria-haspopup],'+CUSTOM_SELECT_ROOTS).filter(el=>el.getAttribute('role')!=='scrollbar'&&visible(el)).slice(0,2500); const matches=[], fq=fold(query);
+    for (const el of nodes) { const selectorId=randomSelectorId(), meta=controlMeta(el,selectorId), searchable=`${meta.tag} ${meta.role} ${meta.name} ${meta.text} ${meta.type} ${meta.href} ${meta.value}`.toLowerCase(); if (query&&!searchable.includes(query)&&!fold(searchable).includes(fq)) continue; selectors.set(selectorId,{element:el,expiresAt:Date.now()+SELECTOR_TTL_MS,identity:{tag:meta.tag,type:meta.type,name:meta.name,href:meta.href,imageSrc:meta.tag==='img'?String(el.currentSrc||el.src||''):undefined}}); matches.push(meta); if(matches.length>=limit)break; }
     return { page:pageInfo(),controls:matches,total:query?matches.length:nodes.length,truncated:query?false:nodes.length>matches.length };
   }
   function resolveSelector(selectorId) { pruneSelectors(); const cached=selectors.get(String(selectorId||'')); if(!cached?.element?.isConnected)throw new Error('Cốc Cốc selector expired; inspect the tab again.'); const current=controlMeta(cached.element,String(selectorId)); if(current.tag!==cached.identity.tag||current.type!==cached.identity.type||(cached.identity.href&&current.href!==cached.identity.href)||(cached.identity.name&&current.name!==cached.identity.name)){selectors.delete(String(selectorId));throw new Error('Cốc Cốc selector identity changed; inspect the tab again.');} return cached.element; }
@@ -77,7 +207,18 @@
     markedImages.set(nonce,{element:el,timer});
     return {ok:true,nonce,src,alt:String(el.getAttribute('alt')??''),ariaLabel:String(el.getAttribute('aria-label')??'')};
   }
-  function click(payload={}) { const selectorId=String(payload.selectorId||''),el=resolveSelector(selectorId); el.scrollIntoView?.({block:'center',inline:'center'}); el.click(); selectors.clear(); return {ok:true,page:pageInfo(),selectorId}; }
+  async function click(payload={}) {
+    const selectorId=String(payload.selectorId||''),el=resolveSelector(selectorId); el.scrollIntoView?.({block:'center',inline:'center'});
+    // Links navigate away: answer at once as before. Buttons wait briefly for a toast or validation message.
+    const watch=!el.closest?.('a[href]')&&payload.watch!==false; const since=Date.now(), formBefore=watch?formState():null; let leaving=false; const onLeave=()=>{leaving=true;};
+    if(watch){recordTransient(8000);addEventListener('beforeunload',onLeave);addEventListener('pagehide',onLeave);}
+    el.click(); selectors.clear();
+    if(!watch)return {ok:true,page:pageInfo(),selectorId};
+    try{ for(const until=since+900;Date.now()<until&&!leaving&&!transientMessages.some(t=>t.at>=since);)await sleep(100); if(!leaving&&transientMessages.some(t=>t.at>=since))await sleep(150); }
+    finally{removeEventListener('beforeunload',onLeave);removeEventListener('pagehide',onLeave);}
+    const messages=recentMessages(since), problems=leaving?null:formProblems(formBefore);
+    return {ok:true,page:pageInfo(),selectorId,...(messages.length?{thong_bao:messages}:{}),...(problems?{loi_form:problems}:{})};
+  }
   function editableText(el) { return String(el?.innerText ?? el?.textContent ?? '').replace(/\r\n/g,'\n').trim(); }
   function findSemanticEditable(el, expected='') {
     if (el?.isContentEditable && visible(el)) return el;
@@ -263,6 +404,7 @@
     if(type==='password'||type==='file')throw new Error('Sensitive field is blocked by the Cốc Cốc bridge.');
     if(el.isContentEditable||!['input','textarea','select'].includes(tag))return editText({...payload,selectorId,text:value});
     if(payload.mode==='paste')throw new Error('Paste mode requires a contenteditable control.');
+    if(tag==='input'&&datePickerOf(el)&&value)return {selectorId,...await fillDatePicker(el,value)};
     el.focus?.(); if(tag==='select'){el.value=value;}else{const proto=Object.getPrototypeOf(el),descriptor=Object.getOwnPropertyDescriptor(proto,'value');if(descriptor?.set)descriptor.set.call(el,value);else el.value=value;}
     try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:value}));}catch{el.dispatchEvent(new Event('input',{bubbles:true}));} el.dispatchEvent(new Event('change',{bubbles:true}));
     return {ok:true,selectorId,characters:value.length,value:boundedEditText(el.value),semantic:false,verified:String(el.value??'')===value};
@@ -294,7 +436,7 @@
   }
   function focusAction(payload={}) { const el=resolveSelector(String(payload.selectorId||'')); el.scrollIntoView?.({block:'center',inline:'center'});el.focus?.();return{ok:true,focused:true}; }
   function hoverAction(payload={}) { const el=resolveSelector(String(payload.selectorId||''));el.scrollIntoView?.({block:'center',inline:'center'});for(const type of ['mouseover','mouseenter','mousemove'])el.dispatchEvent(new MouseEvent(type,{bubbles:true,view:window}));return{ok:true,hovered:true}; }
-  function selectAction(payload={}) { const selectorId=String(payload.selectorId||''),wanted=String(payload.value??''),el=resolveSelector(selectorId); if(String(el.tagName||'').toLowerCase()!=='select')throw new Error('Select action requires a native select control.'); const options=[...el.options],match=options.find(o=>o.value===wanted)||options.find(o=>String(o.textContent||'').trim()===wanted); if(!match)throw new Error('Requested select option was not found.'); el.value=match.value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return{ok:true,selectorId,value:el.value,selectedText:String(match.textContent||'').trim().slice(0,500)}; }
+  async function selectAction(payload={}) { const selectorId=String(payload.selectorId||''),wanted=String(payload.value??''),el=resolveSelector(selectorId); if(String(el.tagName||'').toLowerCase()!=='select'){ const root=isCustomSelect(el)?el:(customSelectRoot(el)||(el.getAttribute?.('role')==='combobox'?el:null)); if(!root)throw new Error('Select action requires a native select or a dropdown (combobox) control.'); recordTransient(4000); return await chooseCustom({...payload,selectorId},root); } const options=[...el.options],match=options.find(o=>o.value===wanted)||options.find(o=>String(o.textContent||'').trim()===wanted)||options.find(o=>fold(o.textContent)===fold(wanted)); if(!match)throw new Error('option_not_found: "'+safeText(wanted,100)+'". Options: '+options.map(o=>safeText(o.textContent,80)).slice(0,40).join(' | ')); el.value=match.value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return{ok:true,selectorId,value:el.value,selectedText:String(match.textContent||'').trim().slice(0,500)}; }
   function focusTraversal(reverse=false){const nodes=deepQueryAll('a[href],button,input,textarea,select,[contenteditable="true"],[tabindex]').filter(el=>visible(el)&&!el.disabled&&Number(el.getAttribute?.('tabindex')||0)>=0);if(!nodes.length)return;const idx=nodes.indexOf(document.activeElement),next=reverse?(idx<=0?nodes.length-1:idx-1):(idx<0||idx===nodes.length-1?0:idx+1);nodes[next]?.focus?.();}
   // Plan real input in the isolated world, retaining the exact live elements.
   // The server classifies every control on the hit path before any real click.
@@ -423,7 +565,7 @@
   function pressAction(payload={}) { const key=String(payload.key||'').toUpperCase(),selectorId=String(payload.selectorId||''),el=selectorId?resolveSelector(selectorId):document.activeElement; const map={ESCAPE:'Escape',ENTER:'Enter',TAB:'Tab',SHIFT_TAB:'Tab',ARROW_UP:'ArrowUp',ARROW_DOWN:'ArrowDown',ARROW_LEFT:'ArrowLeft',ARROW_RIGHT:'ArrowRight',PAGE_UP:'PageUp',PAGE_DOWN:'PageDown',HOME:'Home',END:'End',SPACE:' '}; const domKey=map[key];if(!domKey)throw new Error(`Unsupported key ${key}`); if(key==='TAB'||key==='SHIFT_TAB'){focusTraversal(key==='SHIFT_TAB');return{ok:true,key,focusedTag:String(document.activeElement?.tagName||'').toLowerCase()};} if(key==='PAGE_DOWN'||key==='PAGE_UP')return{...scrollAction({selectorId,deltaY:(key==='PAGE_UP'?-1:1)*Math.max(200,innerHeight*.8)}),key}; if((key==='HOME'||key==='END')&&!selectorId)return{...scrollAction({deltaY:key==='HOME'?-1e7:1e7}),key}; if(!el)throw new Error('No focused/selected element for key action.'); el.focus?.(); const tag=String(el.tagName||'').toLowerCase(),type=String(el.type||'').toLowerCase(); if(key==='ENTER'&&(tag==='button'||tag==='a'))el.click(); else if(key==='ENTER'&&tag==='input'&&el.form)el.form.requestSubmit?.(); else if(key==='SPACE'&&(tag==='button'||type==='checkbox'||type==='radio'))el.click(); else {el.dispatchEvent(new KeyboardEvent('keydown',{key:domKey,bubbles:true,shiftKey:key==='SHIFT_TAB'}));el.dispatchEvent(new KeyboardEvent('keyup',{key:domKey,bubbles:true,shiftKey:key==='SHIFT_TAB'}));} return{ok:true,key,selectorId:selectorId||null,page:pageInfo()}; }
   function conditionMatches(condition={}) { const kind=String(condition.kind||''); if(kind==='url'){return(!condition.equals||location.href===condition.equals)&&(!condition.contains||location.href.includes(condition.contains));} if(kind==='title'){return(!condition.equals||document.title===condition.equals)&&(!condition.contains||document.title.includes(condition.contains));} if(kind==='text'){const needle=String(condition.contains||'');return openRoots().docs.some(doc=>String(doc.body?.innerText||'').includes(needle));} if(kind==='value'){const el=resolveSelector(String(condition.selectorId||''));return String(el.value??el.innerText??el.textContent??'')===String(condition.equals??'');} if(kind==='ready')return condition.state==='interactive'?(document.readyState==='interactive'||document.readyState==='complete'):document.readyState==='complete'; if(kind==='no-navigation')return location.href===String(condition.url||''); throw new Error(`Unsupported wait condition: ${kind}`); }
   async function waitFor(payload={}) { const condition=payload.condition||{},timeoutMs=Math.max(100,Math.min(Number(payload.timeoutMs||5000),15000)),started=Date.now();let lastError='';while(Date.now()-started<=timeoutMs){try{if(conditionMatches(condition))return{ok:true,condition,page:pageInfo(),waitedMs:Date.now()-started};}catch(error){lastError=String(error?.message||error);}await sleep(100);}throw new Error(`Condition not met within ${timeoutMs} ms${lastError?`: ${lastError}`:''}`); }
-  async function execute(command){try{let result;if(command.type==='inspect')result=inspect(command.payload);else if(command.type==='click')result=click(command.payload);else if(command.type==='fill')result=await fill(command.payload);else if(command.type==='edit_text')result=await editText(command.payload);else if(command.type==='image_target')result=imageTarget(command.payload);else if(command.type==='image_target_cleanup')result=cleanupImageTarget(command.payload);else if(command.type==='upload_file')throw new Error('upload_requires_main_world');else if(command.type==='page_info')result=pageInfo();else if(command.type==='snapshot')result=snapshot(command.payload);else if(command.type==='scroll')result=scrollAction(command.payload);else if(command.type==='focus')result=focusAction(command.payload);else if(command.type==='hover')result=hoverAction(command.payload);else if(command.type==='select')result=selectAction(command.payload);else if(command.type==='press')result=pressAction(command.payload);else if(command.type==='real_target')result=realTarget(command.payload);else if(command.type==='wait_for')result=await waitFor(command.payload);else throw new Error(`Unsupported Cốc Cốc bridge command: ${command.type}`);if(result?.ok===false)return {id:command.id,ok:false,error:result.error||'DOM edit failed',result};return {id:command.id,ok:true,result};}catch(error){return {id:command.id,ok:false,error:String(error?.message||error)};}}
+  async function execute(command){try{let result;if(command.type==='inspect')result=inspect(command.payload);else if(command.type==='click')result=await click(command.payload);else if(command.type==='fill')result=await fill(command.payload);else if(command.type==='edit_text')result=await editText(command.payload);else if(command.type==='image_target')result=imageTarget(command.payload);else if(command.type==='image_target_cleanup')result=cleanupImageTarget(command.payload);else if(command.type==='upload_file')throw new Error('upload_requires_main_world');else if(command.type==='page_info')result=pageInfo();else if(command.type==='snapshot')result=snapshot(command.payload);else if(command.type==='scroll')result=scrollAction(command.payload);else if(command.type==='focus')result=focusAction(command.payload);else if(command.type==='hover')result=hoverAction(command.payload);else if(command.type==='select')result=await selectAction(command.payload);else if(command.type==='press')result=pressAction(command.payload);else if(command.type==='real_target')result=realTarget(command.payload);else if(command.type==='wait_for')result=await waitFor(command.payload);else throw new Error(`Unsupported Cốc Cốc bridge command: ${command.type}`);if(result?.ok===false)return {id:command.id,ok:false,error:result.error||'DOM edit failed',result};return {id:command.id,ok:true,result};}catch(error){return {id:command.id,ok:false,error:String(error?.message||error)};}}
   const executed = new Map();
   function executeOnce(command) {
     if (!command || typeof command.id !== 'string') return Promise.resolve({id:command?.id,ok:false,error:'bridge_missing: invalid command'});

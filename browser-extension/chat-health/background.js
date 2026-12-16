@@ -1102,7 +1102,16 @@ async function executeBackgroundCommand(command) {
       if ((await chrome.tabs.get(target.id)).url !== target.url) throw new Error('url_changed: the tab navigated during capture.');
       return { dataUrl, tab: tabMeta(target), page: { title: target.title || '', url: target.url || '' } };
     }
-    const dataUrl = await chrome.tabs.captureVisibleTab(target.windowId, { format: 'jpeg', quality: 72 });
+    // 0.5.29: a visible tab in a window behind other apps can refuse captureVisibleTab (activeTab/<all_urls>);
+    // read it through the debugger like a background tab instead of failing.
+    let dataUrl;
+    try { dataUrl = await chrome.tabs.captureVisibleTab(target.windowId, { format: 'jpeg', quality: 72 }); }
+    catch (visibleError) {
+      try { dataUrl = await captureBackgroundTab(target); }
+      catch (error) { throw new Error(inactiveError + ', hoặc save_image để lấy ảnh. (' + String(visibleError?.message || visibleError).slice(0, 120) + ' / ' + String(error?.message || error).slice(0, 120) + ')'); }
+      if ((await chrome.tabs.get(target.id)).url !== target.url) throw new Error('url_changed: the tab navigated during capture.');
+      return { dataUrl, tab: tabMeta(target), page: { title: target.title || '', url: target.url || '' } };
+    }
     const after = await chrome.tabs.get(target.id);
     if (!after.active || after.windowId !== target.windowId || after.url !== target.url) throw new Error(inactiveError);
     return { dataUrl, tab: tabMeta(target), page: { title: target.title || '', url: target.url || '' } };

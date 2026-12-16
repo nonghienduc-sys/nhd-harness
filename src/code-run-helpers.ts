@@ -160,9 +160,9 @@ const NOTES: Record<string, string> = {
   coc_coc_browsers: "Returns {browsers:[{browserId,browser,label,profile:{name,account},preferred}]}. browser is the real browser (chrome/coccoc). chromeId() picks the one Google Chrome, or the preferred profile when several.",
   coc_coc_tab: "list returns {tabs:[{tabId,browserId,url,title}]}; open returns {tab_id,da_noi}. da_noi:false = wait and reuse tab_id, never open again. Use active:false, agent_window:true. close keeps a tab with unsent text (unsaved_changes) unless accept_dialog:true, which drops that text. A tab belongs to the task that opened it (list shows chu, cua_minh); other tasks get tab_cua_viec_khac on click/type/navigate/close. Closing a tab outside the agent window that the harness did not open needs allow_user_tab:true. Prefer withTab().",
   coc_coc_inspect: "inspect returns {controls:[{selectorId,tag,role,name,text,value,href}]}, cut silently at limit; snapshot returns {text,totalChars,from}; from reads on past max_chars (100000). In withTab, t.read() is the first 20000 chars: t.read(n,{from}) or t.readAll() for long pages. Needs tab_id and browser. selectorId expires on redraw: inspect again. Background tabs cannot take screenshots.",
-  coc_coc_click: "Do not click again when clicked is true or unknown; inspect first.",
-  coc_coc_action: "press needs key; type is ASCII only; x_ratio needs selector_id, plus key when action is press. Do not repeat when the result is unknown.",
-  coc_coc_fill: "Facebook/Draft.js editors: mode:paste, clear_first:true, then read the text back.",
+  coc_coc_click: "Do not click again when clicked is true or unknown; inspect first. A button click waits up to 0.9 s and returns thong_bao:[{text,kind:loi|thanh_cong|canh_bao|thong_bao}] for toasts that vanish quickly, and loi_form {loi,o_khong_hop_le,o_moi_bi_loi,mau} when the click made fields invalid (Save that did nothing).",
+  coc_coc_action: "select: value is the option TEXT (accents/case ignored) for a native select or a dropdown control (inspect shows role combobox, type custom-select: nz-select, ng-select, mat-select, Select2...); it opens the list, scrolls/searches it, clicks the option and returns {chosen,displayed,verified}; option_not_found lists the options. press needs key; type is ASCII only; x_ratio needs selector_id, plus key when action is press. Do not repeat when the result is unknown.",
+  coc_coc_fill: "Facebook/Draft.js editors: mode:paste, clear_first:true, then read the text back. Date pickers (inspect type date-picker): give the date in the format the field shows; fill types it, presses Enter, closes the panel and checks the value stayed (persisted:true); not_persisted means the picker refused it.",
   coc_coc_edit_text: "Facebook/Draft.js editors: mode:paste, clear_first:true, then read the text back.",
   coc_coc_upload_file: "Business Suite: method:debugger without selector.",
   web_search: "Returns {source,results:[{title,url,snippet}],note?}. Takes 1-10 s. Use it instead of opening Google in a tab, then web_read the pages you need. Snippets can be old or wrong: read the page before quoting a number.",
@@ -224,12 +224,26 @@ export function compactToolHelp(tool: { name: string; description?: string; inpu
   return `${signature.length > room ? signature.slice(0, room - 16) + "… tool_describe)" : signature}${note ? " — " + note : ""}`;
 }
 
+/** v0.33.0: script helpers are not tools, but help() is where people look for them. */
+export const HELPER_DOCS: Record<string, string> = {
+  withTab: "withTab(url, async t => {...}, {browser?, waitText?, waitMs?}) opens a background Chrome tab, runs the function, then closes the tab. Without browser it uses chromeId(). t has: tabId, browser, read(maxChars=20000,{from}), readAll(), controls(query, limit=200) = coc_coc_inspect, scroll(dy=800,{selectorId,dx,times,delay}), waitText(text, ms=15000), inspect(args).",
+  useTab: "useTab(tabId, browser) gives the same t object as withTab for a tab that is already open; it does not close it.",
+  chromeId: "await chromeId() returns the browserId of the one Google Chrome, or of the preferred profile when several are connected.",
+  retry: "await retry(name, args, {times=4, delay=700}) repeats a READ tool after a transient error (bridge_missing, page_slow, timeout). Refuses writes.",
+  wait: "await wait(ms) pauses up to 60000 ms; it cannot wait past the code_run time left.",
+  scripts: "await scripts.list('keyword') lists saved scripts; await scripts.ten_script(args) runs one; await scripts.save(ten, source, evidence) saves one.",
+  job: "await job(async (args) => {...}, {args}) runs a long script in the background (code_job); then code_job_wait({job_id}).",
+  help: "await help('tool_name', ...) returns usage for tools or helpers. Always await it: without await the script returns {}. Facade tools list their op values (e.g. help('coc_coc_inspect')).",
+};
+
 /** Closest names first, so a wrong name costs no extra round trip. */
 export function describeTools(tools: any[], names: string[]): string[] {
   const list = names.length ? names.slice(0, 12) : Object.keys(NOTES);
   return list.map(name => {
     const tool = tools.find(t => t.name === name);
     if (tool) return compactToolHelp(tool);
+    const helper = HELPER_DOCS[name] ?? (/^t\./.test(name) ? HELPER_DOCS.withTab : undefined);
+    if (helper) return helper;
     const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 1);
     const near = tools.map(t => ({ name: String(t.name), hit: words.filter(w => String(t.name).includes(w)).length }))
       .filter(t => t.hit > 0).sort((a, b) => b.hit - a.hit).slice(0, 8).map(t => t.name);
