@@ -9,6 +9,9 @@ import { SoKeToan } from "../ke-toan/so-cai.js";
 import { isReleaseProtectedPath, isSystemProtectedPath } from "../files.js";
 import { searchTools } from "../tool-search.js";
 import { listSavedScripts } from "../code-run-scripts.js";
+import { readFile } from "node:fs/promises";
+import ExcelJS from "exceljs";
+import { So, tinhBieuThuc, phanBo, vat, lai, khauHao, tachCsv, thongKeBang, docSoTuDo, CHE_DO_LAM_TRON } from "../tinh-toan.js";
 import { failure, readOnly, destructive, result, type ToolRegistryContext } from "./shared.js";
 
 const OPS_GHI = new Set(["tao_so", "danh_muc_them", "ghi", "dieu_chinh", "ket_chuyen_ghi", "khoa_ky", "mo_lai_ky", "kiem_tra", "xuat_excel"]);
@@ -118,6 +121,84 @@ export function registerKeToanTools(ctx: ToolRegistryContext) {
       throw new Error(`op không hỗ trợ: ${op}`);
     } catch (e) { return failure(e); } finally { so?.close(); }
   });
+
+  // 0.37.0: máy tính số thập phân chính xác; AI không phải tự viết mã hay tính nhẩm (sai số dấu phẩy động).
+  const num = z.union([z.number(), z.string()]);
+  const soBat = (v: unknown, ten: string) => { const r = docSoTuDo(v as any); if (!r.so) throw new Error(`Thiếu hoặc sai ${ten}`); return r.so; };
+  server.registerTool("tinh_toan", {
+    description: "Exact decimal calculator (BigInt, no float error) for money/VND. op bieu_thuc (default): bieu_thuc string or lines ['a = 1250000*12', 'a*8%', 'lam_tron(a/7, -3)'], + - * / ^ % ( ), functions lam_tron(x,n) lam_tron_len lam_tron_xuong cat lam_tron_chan abs min max tong tb can phan_tram(a,b) tang_giam(cu,moi); bien {ten: '1.234.567,5'}; chu_so, lam_tron mode. op phan_bo (tong, ty_le {ten:ty_le}) splits so parts sum exactly. op vat (so_tien, thue_suat %, loai chua_thue|da_thue). op lai (goc, lai_suat_nam %, so_thang, cach don|kep|tra_gop_deu|du_no_giam_dan) with schedule. op khau_hao (nguyen_gia, so_nam, cach duong_thang|so_du_giam_dan TT45, theo nam|thang, bat_dau YYYY-MM). op cot (path .xlsx/.csv, cot letter or header, sheet, dong_tieu_de, hang_tu, hang_den): count, sum, avg, min, max, skipped cells. Results: ket_qua plain string + hien_thi 1.234.567,5.",
+    inputSchema: {
+      op: z.enum(["bieu_thuc", "phan_bo", "vat", "lai", "khau_hao", "cot"]).optional(),
+      bieu_thuc: z.union([z.string().max(2000), z.array(z.string().max(2000)).max(200)]).optional(),
+      bien: z.record(z.string(), num).optional(),
+      chu_so: z.number().int().min(-9).max(20).optional(),
+      lam_tron: z.enum(CHE_DO_LAM_TRON as [string, ...string[]]).optional(),
+      kieu_so: z.enum(["tu_dong", "vn", "en"]).optional(),
+      tong: num.optional(), ty_le: z.union([z.record(z.string(), num), z.array(num).max(1000)]).optional(),
+      so_tien: num.optional(), thue_suat: num.optional(), loai: z.enum(["chua_thue", "da_thue"]).optional(),
+      goc: num.optional(), lai_suat_nam: num.optional(), so_thang: z.number().int().optional(), cach: z.string().optional(), ghep_lai_moi_thang: z.number().int().optional(), lich: z.boolean().optional(),
+      nguyen_gia: num.optional(), so_nam: z.number().int().optional(), gia_tri_thu_hoi: num.optional(), theo: z.enum(["nam", "thang"]).optional(), bat_dau: z.string().optional(), he_so: num.optional(),
+      path: z.string().optional(), cot: z.union([z.string(), z.array(z.string()).max(30)]).optional(), sheet: z.union([z.string(), z.number().int()]).optional(),
+      dong_tieu_de: z.number().int().min(0).optional(), hang_tu: z.number().int().min(1).optional(), hang_den: z.number().int().min(1).optional(),
+    },
+    annotations: readOnly,
+  }, async (a: any) => {
+    try {
+      const op = a.op ?? (a.path ? "cot" : "bieu_thuc");
+      switch (op) {
+        case "bieu_thuc": {
+          if (!a.bieu_thuc) throw new Error("Cần bieu_thuc: một chuỗi hoặc mảng dòng");
+          const dong = Array.isArray(a.bieu_thuc) ? a.bieu_thuc : String(a.bieu_thuc).split(/\r?\n/);
+          return result(tinhBieuThuc(dong, { bien: a.bien, chu_so: a.chu_so, lam_tron: a.lam_tron, kieu_so: a.kieu_so }));
+        }
+        case "phan_bo": {
+          if (a.ty_le === undefined) throw new Error("Cần ty_le: {ten: ty_le} hoặc mảng");
+          const ds = Array.isArray(a.ty_le) ? a.ty_le.map((v: unknown, i: number) => ({ ten: String(i + 1), ty_le: soBat(v, `ty_le[${i}]`) }))
+            : Object.entries(a.ty_le).map(([ten, v]) => ({ ten, ty_le: soBat(v, `ty_le.${ten}`) }));
+          return result(phanBo(soBat(a.tong, "tong"), ds, a.chu_so ?? 0));
+        }
+        case "vat": return result(vat(soBat(a.so_tien, "so_tien"), soBat(a.thue_suat, "thue_suat (%)"), a.loai ?? "chua_thue", a.chu_so ?? 0));
+        case "lai": {
+          const cach = a.cach ?? "don";
+          if (!["don", "kep", "tra_gop_deu", "du_no_giam_dan"].includes(cach)) throw new Error("cach lãi: don | kep | tra_gop_deu | du_no_giam_dan");
+          return result(lai({ goc: soBat(a.goc, "goc"), lai_suat_nam_pt: soBat(a.lai_suat_nam, "lai_suat_nam (%/năm)"), so_thang: a.so_thang, cach, ghep_lai_moi_thang: a.ghep_lai_moi_thang, chu_so: a.chu_so, lich: a.lich }));
+        }
+        case "khau_hao": {
+          const cach = a.cach ?? "duong_thang";
+          if (!["duong_thang", "so_du_giam_dan"].includes(cach)) throw new Error("cach khấu hao: duong_thang | so_du_giam_dan");
+          return result(khauHao({ nguyen_gia: soBat(a.nguyen_gia, "nguyen_gia"), so_nam: a.so_nam, cach, gia_tri_thu_hoi: a.gia_tri_thu_hoi === undefined ? undefined : soBat(a.gia_tri_thu_hoi, "gia_tri_thu_hoi"), theo: a.theo, bat_dau: a.bat_dau, he_so: a.he_so === undefined ? undefined : soBat(a.he_so, "he_so"), chu_so: a.chu_so }));
+        }
+        case "cot": {
+          if (!a.path || !a.cot) throw new Error("op cot cần path (.xlsx/.csv) và cot (chữ cột hoặc tiêu đề)");
+          const p = files.resolvePath(a.path);
+          const duoi = extname(p).toLowerCase();
+          let rows: unknown[][]; let sheet: string | undefined;
+          if (duoi === ".csv" || duoi === ".txt" || duoi === ".tsv") rows = tachCsv(await readFile(p, "utf8"));
+          else if (duoi === ".xlsx" || duoi === ".xlsm") {
+            const wb = new ExcelJS.Workbook(); await wb.xlsx.readFile(p);
+            const ws = a.sheet === undefined ? wb.worksheets[0] : typeof a.sheet === "number" ? wb.worksheets[a.sheet - 1] : wb.getWorksheet(String(a.sheet));
+            if (!ws) throw new Error(`Không thấy sheet "${a.sheet}". Có: ${wb.worksheets.map(w => w.name).join(", ")}`);
+            sheet = ws.name; rows = [];
+            const soHang = Math.min(ws.rowCount, 200_000), soCot = Math.min(ws.columnCount, 200);
+            for (let r = 1; r <= soHang; r++) {
+              const row = ws.getRow(r); const vals: unknown[] = [];
+              for (let c = 1; c <= soCot; c++) {
+                let v: any = row.getCell(c).value;
+                if (v && typeof v === "object" && !(v instanceof Date)) v = "result" in v ? v.result : "richText" in v ? v.richText.map((t: any) => t.text).join("") : "text" in v ? v.text : String(v);
+                if (v instanceof Date) v = v.toISOString().slice(0, 10);
+                vals.push(v);
+              }
+              rows.push(vals);
+            }
+          } else throw new Error(`op cot đọc .xlsx, .xlsm, .csv, .tsv; tệp này là ${duoi || "không đuôi"} (.xls cũ: lưu lại thành .xlsx)`);
+          const cots = Array.isArray(a.cot) ? a.cot : [a.cot];
+          return result({ tep: p, ...(sheet ? { sheet } : {}), so_hang: rows.length, cot: thongKeBang(rows, cots, { dong_tieu_de: a.dong_tieu_de, hang_tu: a.hang_tu, hang_den: a.hang_den, kieu_so: a.kieu_so, chu_so: a.chu_so }) });
+        }
+      }
+      throw new Error(`op không hỗ trợ: ${op}`);
+    } catch (e) { return failure(e); }
+  });
+  void So;
 
   server.registerTool("tool_search", {
     description: "Find the right tool or saved script for a job, in Vietnamese (accents optional) or English. Returns the top matches with a one-line description and a short call example. Use when brain_start gives no workflow.",

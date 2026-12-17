@@ -10,7 +10,7 @@ export const MAX_WAIT_MS = 60_000;
 /** Tools that only read. retry() refuses anything else, because repeating a write can send twice. */
 export const RETRYABLE_TOOLS = [
   "coc_coc_browsers", "coc_coc_status", "coc_coc_inspect", "browser_status", "browser_inspect",
-  "fs_list", "fs_stat", "fs_read", "fs_search", "fs_grep", "office_read", "pdf_pages_view", "pdf_contact_sheet", "office_word_job_status", "fs_inbox_list", "web_search", "web_read", "luat_tim", "luat_doc", "luat_trich", "dia_danh", "co_quan", "luat_kho_trang_thai",
+  "fs_list", "fs_stat", "fs_read", "fs_search", "fs_grep", "office_read", "pdf_pages_view", "pdf_contact_sheet", "office_word_job_status", "fs_inbox_list", "web_search", "web_read", "luat_tim", "luat_doc", "luat_trich", "dia_danh", "co_quan", "luat_kho_trang_thai", "tinh_toan",
 ] as const;
 
 /**
@@ -154,6 +154,7 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
 
 /** What tools return and the traps a schema does not show. Parameters come from the live schema. */
 const NOTES: Record<string, string> = {
+  tinh_toan: "Exact decimals, never JS floats for money: tinh_toan({bieu_thuc:['a = 1250000*12','a*8%','lam_tron(a/7,-3)']}) -> {ket_qua:[{bieu_thuc,ten?,ket_qua:'1200000',hien_thi:'1.200.000',gan_dung?,loi?}],so_loi}; numbers like '1.234.567,5' go in bien:{gia:'1.234.567,5'}; % is /100; lam_tron(x,n) half-up, n<0 rounds to tens/thousands. op:'vat' {so_tien,thue_suat:8,loai:'da_thue'}; op:'phan_bo' {tong,ty_le:{A:2,B:1}} parts sum exactly; op:'lai' {goc,lai_suat_nam:12,so_thang:12,cach:'tra_gop_deu'|'du_no_giam_dan'|'don'|'kep'}; op:'khau_hao' {nguyen_gia,so_nam,cach:'duong_thang'|'so_du_giam_dan',theo:'thang',bat_dau:'2026-01'}; op:'cot' {path,cot:'Thành tiền'|'F',sheet?} -> dem,tong,tb,min,max,bo_qua,mo_ho (check samples).",
   tool_search: "Returns {ket_qua:[{loai:'tool'|'script',ten,mo_ta,goi}]}, top 5. Vietnamese with or without accents. Object.keys(tools) lists every tool name.",
   ke_toan_doc_chung_tu: "Returns {loai,trang_thai,nghi_ngo,ly_do,bang:[{ngay,so_ct,ky_hieu,mst_ban,tien_truoc_thue,tien_thue,tong_tien,thu,chi,so_du,nghi_ngo}],hoa_don?,tom_tat?,sha256}. trang_thai can_nhap_tay or nghi_ngo: show the user, do not post blindly.",
   ke_toan_so: "ghi: but_toan {ngay:'YYYY-MM-DD', dien_giai, chung_tu:{loai:'hoa_don_vao',so,ky_hieu,mst_ban,tep}, dong:[{tk:'1561',no:1000000,vat_tu,so_luong},{tk:'1331',no:100000},{tk:'331',co:1100000,doi_tuong}]}. Amounts are integer dong. Wrong entry: dieu_chinh {tham_chieu,dao:true,ly_do}. Before any report: kiem_tra {tu,den,kiem_ke_quy,sao_ke_tep}; dat:false means list khac_biet, never call it done.",
