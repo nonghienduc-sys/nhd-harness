@@ -184,7 +184,7 @@ export function registerKeToanTools(ctx: ToolRegistryContext) {
               const row = ws.getRow(r); const vals: unknown[] = [];
               for (let c = 1; c <= soCot; c++) {
                 let v: any = row.getCell(c).value;
-                if (v && typeof v === "object" && !(v instanceof Date)) v = "result" in v ? v.result : "richText" in v ? v.richText.map((t: any) => t.text).join("") : "text" in v ? v.text : String(v);
+                if (v && typeof v === "object" && !(v instanceof Date)) v = "result" in v ? v.result : "formula" in v || "sharedFormula" in v ? `=${v.formula ?? v.sharedFormula} (công thức chưa có kết quả lưu: mở Excel, lưu lại)` : "richText" in v ? v.richText.map((t: any) => t.text).join("") : "text" in v ? v.text : String(v);
                 if (v instanceof Date) v = v.toISOString().slice(0, 10);
                 vals.push(v);
               }
