@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.37.1",
+  "version": "0.38.0",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
@@ -1802,7 +1802,7 @@
         "office"
       ],
       "annotation": "preview",
-      "description": "Preview a DOCX/PPTX text replacement or XLSX cell edit."
+      "description": "Preview a DOCX/PPTX text replacement or XLSX cell edit. Works while the file is open in Word/Excel: apply then edits that open window directly (no need to close). save: auto (default, save unless the user has unsaved typing), always, never."
     },
     {
       "name": "office_preview_export_pdf",

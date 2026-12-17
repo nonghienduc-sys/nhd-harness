@@ -8,6 +8,7 @@ import { Store } from "./db.js";
 import { FileService } from "./files.js";
 import { canonicalizeFilePathResource, createEphemeralOwnerId, resolveTaskRunId } from "./resource-guard.js";
 import { assertNoIntroducedRedaction, nowIso, randomToken, sha256 } from "./security.js";
+import { applyEditInOpenOffice, describeOpenEditResult, isFileLockedForWrite, type OpenEditSave } from "./office-open-edit.js";
 
 // v0.24.14: keys whose string values describe text that already exists in the target.
 const LIVE_ORIGINAL_TEXT_KEYS = new Set(["find", "search", "match", "target", "oldText", "old_text", "expectedText", "expected_text"]);
@@ -333,7 +334,7 @@ export class OfficeService {
     throw new Error("Supported Office formats: DOCX, XLSX, XLSM, PPTX.");
   }
 
-  previewEdit(pathInput: string, operation: OfficeOperation, taskRunId?: string) {
+  previewEdit(pathInput: string, operation: OfficeOperation, taskRunId?: string, save?: OpenEditSave) {
     if (this.config.emergencyStop || !this.config.writeEnabled) throw new Error("Office writes are disabled.");
     const path = this.files.resolvePath(pathInput);
     if (operation.type === "replace_text") assertNoIntroducedRedaction(String(operation.replace ?? ""), String(operation.find ?? ""), "office_preview_edit");
@@ -354,6 +355,7 @@ export class OfficeService {
       {
         path,
         operation,
+        ...(save ? { save } : {}),
         ...(effectiveTaskRunId ? { taskRunId: effectiveTaskRunId } : {}),
         ...(ephemeralOwnerId ? { ephemeralOwnerId } : {}),
       },
@@ -361,8 +363,9 @@ export class OfficeService {
       300,
       actionId,
     );
+    const dangMo = isFileLockedForWrite(path);
     this.store.audit("office_preview_edit", "pending", { path, operation: operation.type, actionId: pending.id, taskRunId: effectiveTaskRunId ?? ephemeralOwnerId ?? null });
-    return { actionId: pending.id, confirmationToken: pending.confirmationToken, expiresAt: pending.expiresAt, expectedHash, path, operation };
+    return { actionId: pending.id, confirmationToken: pending.confirmationToken, expiresAt: pending.expiresAt, expectedHash, path, operation, ...(dangMo ? { dang_mo: true, ghi_chu: "Tệp đang mở trong Office: office_apply_edit sẽ sửa thẳng trong cửa sổ đang mở (không cần đóng). save=auto: lưu nếu Đức không có phần gõ dở chưa lưu." } : {}) };
   }
 
   async applyEdit(actionId: string, confirmationToken: string, taskRunId?: string) {
@@ -396,6 +399,14 @@ export class OfficeService {
       mkdirSync(dirname(backup), { recursive: true });
       copyFileSync(path, backup);
       const ext = extname(path).toLowerCase();
+      // v0.38.0: tệp đang mở trong Word/Excel (bị khóa) thì sửa thẳng trong Office đang chạy, không bắt đóng.
+      if ([".docx", ".docm", ".xlsx", ".xlsm"].includes(ext) && isFileLockedForWrite(path)) {
+        const save = (["auto", "always", "never"].includes(String(pending.payload.save)) ? pending.payload.save : "auto") as OpenEditSave;
+        const open = await applyEditInOpenOffice(path, operation, { save });
+        this.store.audit("office_apply_edit", open.ok ? "success" : "failure", { path, operation: operation.type, backup, actionId, via: "office_dang_mo", saved: open.saved ?? false, error: open.error_code ?? null, taskRunId: effectiveTaskRunId ?? recordedEphemeralOwnerId ?? null });
+        if (!open.ok) throw new Error(`${open.error_code ?? "OFFICE_DANG_MO"}: ${open.error_message ?? "không sửa được trong Office đang mở"}`);
+        return { applied: true, path, operation: operation.type, backup, at: nowIso(), via: "office_dang_mo", app: open.app, replacements: open.replacements, remaining: open.remaining, cell_value: open.cell_value, saved: open.saved, had_unsaved_changes: open.had_unsaved_changes, message: describeOpenEditResult(open) };
+      }
       if (operation.type === "set_cell") {
         if (ext !== ".xlsx" && ext !== ".xlsm") throw new Error("set_cell requires XLSX or XLSM.");
         const workbook = new ExcelJS.Workbook();
