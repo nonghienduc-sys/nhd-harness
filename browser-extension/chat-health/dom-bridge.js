@@ -1,7 +1,7 @@
 (() => {
   // Retain the legacy pulse protocol version; the script revision is separate.
   const BRIDGE_VERSION = '0.4.1';
-  const SCRIPT_VERSION = '0.4.13';
+  const SCRIPT_VERSION = '0.4.16';
   if ((location.hostname === '127.0.0.1' || location.hostname === 'localhost') && location.port === '39100') return;
   const root = document.documentElement;
   if (!root || globalThis.__nhdCocCocDomBridgeVersion === SCRIPT_VERSION) return;
@@ -481,7 +481,7 @@
     const m=controlMeta(el,'');
     const hints=[el.getAttribute?.('name'),el.getAttribute?.('id'),el.getAttribute?.('autocomplete'),el.getAttribute?.('aria-label'),el.getAttribute?.('placeholder'),...Array.from(el.labels||[],l=>l.innerText)].filter(Boolean).join(' ');
     m.name=safeText([m.name,hints].join(' '),1500);
-    if(el===document.body||el===document.documentElement||el.isContentEditable||m.role==='textbox')m.text='';
+    if(el===el.ownerDocument?.body||el===el.ownerDocument?.documentElement||el.isContentEditable||m.role==='textbox')m.text='';
     if(REAL_BLOCKED.test([m.type,m.name,m.text,hints].join(' '))||m.type==='file')throw new Error('real_keys_sensitive_field');
     m.value='';
     return m;
@@ -501,7 +501,7 @@
   // submit button, link, or sensitive control.
   function realInteractiveAncestors(target) {
     const found=[];
-    for(let node=target.parentElement;node&&node!==document.body;node=node.parentElement){
+    for(let node=target.parentElement;node&&node!==target.ownerDocument.body;node=node.parentElement){
       if(node.matches('a[href],button,input,textarea,select,[contenteditable],[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="switch"],[role="menuitem"],[role="tab"],[role="option"],[role="spinbutton"],[role="textbox"],[tabindex]'))found.push(node);
     }
     return found;
@@ -534,28 +534,101 @@
     if(shapes.length!==plan.ancestorShapes.length||shapes.some((p,i)=>p!==plan.ancestorShapes[i]))fail();
     plan.target=cand;plan.hit=cand;plan.path=[cand,...ancestors];plan.fingerprints=[plan.targetFingerprint,...ancestors.map(realFingerprint)];
   }
-  function realTarget(payload={}) {
-    if(window!==top)throw new Error('real_keys_frame_unsupported');
-    if(location.href!==payload.expectedUrl)throw new Error('real_keys_target_changed:url_changed');
+  // v0.4.14: real input inside frames. Same-origin frames are walked from here (frameElement chain);
+  // a frame from another origin plans its own target and learns its place on the page from its
+  // parents (postMessage, answered by this script in each parent). The top frame keeps the plan id
+  // the harness sees and checks the iframe element under the point; the frame checks its own target.
+  const realFrameMode = { on: false };
+  let realLastMove = null;
+  document.addEventListener('mousemove', e => { if (e.isTrusted) realLastMove = { target: e.target, t: Date.now() }; }, true);
+  function frameContentOffset(fe) {
+    const r=fe.getBoundingClientRect(), cs=(fe.ownerDocument.defaultView||window).getComputedStyle(fe);
+    return { x: r.left+fe.clientLeft+(parseFloat(cs.paddingLeft)||0), y: r.top+fe.clientTop+(parseFloat(cs.paddingTop)||0) };
+  }
+  // Iframe elements from this document down to doc (same origin only).
+  function frameChain(doc) {
+    const chain=[]; let d=doc;
+    while(d&&d!==document){ let fe=null; try{fe=d.defaultView?.frameElement;}catch{} if(!fe)throw new Error('real_keys_frame_unsupported:frame_not_reachable'); chain.unshift(fe); d=fe.ownerDocument; }
+    return chain;
+  }
+  // An iframe inside an open shadow root (web components) is under the point only from that root.
+  function deepElementFromPoint(doc,x,y) {
+    let el=doc.elementFromPoint(x,y);
+    for(let i=0;i<16&&el?.shadowRoot;i++){ const inner=el.shadowRoot.elementFromPoint(x,y); if(!inner||inner===el)break; el=inner; }
+    return el;
+  }
+  function chainOffset(chain) { let x=0,y=0; for(const fe of chain){ const o=frameContentOffset(fe); x+=o.x; y+=o.y; } return {x,y}; }
+  const offsetWaiters=new Map(), offsetGiven=new Map();
+  function askParentOffset(token) {
+    return new Promise(resolve => {
+      offsetWaiters.set(token,resolve);
+      setTimeout(()=>{ if(offsetWaiters.delete(token))resolve(null); },1500);
+      try { window.parent.postMessage({ __nhdRealOffsetReq:true, token },'*'); } catch { offsetWaiters.delete(token); resolve(null); }
+    });
+  }
+  window.addEventListener('message', e => {
+    const d=e.data; if(!d||typeof d!=='object'||typeof d.token!=='string'||!/^[a-f0-9]{24}$/.test(d.token))return;
+    if(d.__nhdRealOffsetReq===true){
+      let fe=null; for(const f of deepQueryAll('iframe,frame')){ try{ if(f.contentWindow===e.source){fe=f;break;} }catch{} }
+      if(!fe)return;
+      const o=chainOffset([...frameChain(fe.ownerDocument),fe]);
+      for(const [k,v] of offsetGiven)if(v.t<Date.now()-60000)offsetGiven.delete(k);
+      offsetGiven.set(d.token,{iframe:fe,x:o.x,y:o.y,t:Date.now()});
+      const reply=(x,y)=>{ try{ e.source.postMessage({ __nhdRealOffsetRes:true, token:d.token, x, y },'*'); }catch{} };
+      if(IS_TOP)reply(o.x,o.y); else askParentOffset(d.token).then(p=>{ if(p)reply(o.x+p.x,o.y+p.y); });
+      return;
+    }
+    if(d.__nhdRealOffsetRes===true&&e.source===window.parent&&Number.isFinite(d.x)&&Number.isFinite(d.y)){
+      const w=offsetWaiters.get(d.token); if(w){ offsetWaiters.delete(d.token); w({x:d.x,y:d.y}); }
+    }
+  });
+  function deepActive(doc) {
+    let el=doc.activeElement;
+    for(let i=0;i<8&&el&&['IFRAME','FRAME'].includes(el.tagName);i++){ let inner=null; try{inner=el.contentDocument;}catch{} if(!inner)break; el=inner.activeElement; }
+    return el;
+  }
+  // Same facts as background realKeysAfter(), read from the focused control of the plan's document.
+  function realAfterInfo(el, limit=80) {
+    if(!el||['IFRAME','FRAME'].includes(el.tagName))return null;
+    const tag=String(el.tagName||'').toLowerCase(),role=String(el.getAttribute('role')||'').slice(0,100);
+    const hints=[el.type,el.name,el.id,el.getAttribute('autocomplete'),el.getAttribute('aria-label'),el.getAttribute('placeholder'),...Array.from(el.labels||[],l=>l.innerText)].join(' ');
+    if(/\b(password|passcode|otp|cvv|cvc|card|bank|routing|secret|token|one-time-code|cc-number|cc-csc|current-password|new-password|file)\b/i.test(hints))return {tag,role,redacted:true};
+    const bounded=value=>String(value??'').slice(0,Math.min(limit,5000));
+    return {tag,role,type:String(el.type||'').toLowerCase(),contentEditable:Boolean(el.isContentEditable),'aria-valuenow':bounded(el.getAttribute('aria-valuenow')),'aria-valuetext':bounded(el.getAttribute('aria-valuetext')),
+      ...('value' in el?{value:bounded(el.value)}:{}),innerText:['body','html'].includes(tag)?'':bounded(el.innerText),inFrame:true};
+  }
+  async function realTarget(payload={}) {
+    const frameMode=payload.frameMode===true&&!IS_TOP;
+    if(!IS_TOP&&!frameMode)throw new Error('real_keys_frame_unsupported');
+    if(!frameMode&&location.href!==payload.expectedUrl)throw new Error('real_keys_target_changed:url_changed');
     const now=Date.now();
-    for(const [id,plan] of realPlans)if(plan.expiresAt<=now||!plan.target.isConnected&&!plan.widget)realPlans.delete(id);
+    for(const [id,plan] of realPlans)if(plan.expiresAt<=now||(!plan.remote&&!plan.target.isConnected&&!plan.widget))realPlans.delete(id);
     const phase=payload.phase||'prepare';
+    const remoteFrame=IS_TOP&&phase==='prepare'?FRAME_SELECTOR.exec(String(payload.selectorId||'')):null;
+    if(remoteFrame)return realPrepareRemote(payload,Number(remoteFrame[1]));
     if(phase==='prepare'){
-      const focused=payload.selectorId?null:document.activeElement;
+      const focused=payload.selectorId?null:deepActive(document);
       // A focused segment of a time widget (transparent spinbutton input) stands for its visible widget.
       const segmentWidget=focused?.matches?.('input[role="spinbutton"]')?focused.closest('[role="application"]'):null;
-      if(FRAME_SELECTOR.test(String(payload.selectorId||'')))throw new Error('real_keys_frame_unsupported: this control is inside a frame; use coc_coc_click / coc_coc_fill / coc_coc_action select.');
       const target=payload.selectorId?resolveSelector(String(payload.selectorId)):(segmentWidget||focused);
-      if(!target||target.ownerDocument!==document||target.getRootNode()!==document||['IFRAME','FRAME'].includes(target.tagName))throw new Error('real_keys_frame_unsupported');
-      if(payload.selectorId)target.scrollIntoView?.({block:'center',inline:'center',behavior:'auto'});
-      const r=target.getBoundingClientRect(),rect={left:r.left,top:r.top,width:r.width,height:r.height};
+      if(!target||['IFRAME','FRAME'].includes(target.tagName))throw new Error('real_keys_frame_unsupported');
+      const doc=target.ownerDocument;
+      if(target.getRootNode()!==doc)throw new Error('real_keys_frame_unsupported:shadow_root');
+      const chain=frameChain(doc);
+      if(payload.selectorId)target.scrollIntoView?.({block:'center',inline:'center',behavior:(chain.length||frameMode)?'instant':'auto'});
+      const off=chainOffset(chain),view=doc.defaultView||window;
+      const r=target.getBoundingClientRect(),local={left:r.left,top:r.top,width:r.width,height:r.height};
+      const rect={left:r.left+off.x,top:r.top+off.y,width:r.width,height:r.height};
       if(!visible(target))throw new Error('real_keys_target_changed:target_not_visible');
-      let point=null,hit=target;
+      let point=null,localPoint=null,hit=target;
       if(payload.xRatio!=null){
         if(typeof payload.xRatio!=='number'||!Number.isFinite(payload.xRatio)||payload.xRatio<0||payload.xRatio>1)throw new Error('real_keys_target_changed:x_ratio_invalid');
-        point={x:r.left+r.width*payload.xRatio,y:r.top+r.height/2};
-        if(point.x<0||point.y<0||point.x>=innerWidth||point.y>=innerHeight)throw new Error('real_keys_target_changed:point_outside_viewport');
-        hit=document.elementFromPoint(point.x,point.y);
+        localPoint={x:local.left+local.width*payload.xRatio,y:local.top+local.height/2};
+        point={x:rect.left+rect.width*payload.xRatio,y:rect.top+rect.height/2};
+        if(localPoint.x<0||localPoint.y<0||localPoint.x>=view.innerWidth||localPoint.y>=view.innerHeight||(frameMode&&(point.x<0||point.y<0||point.x>=innerWidth||point.y>=innerHeight)))throw new Error('real_keys_target_changed:point_outside_viewport');
+        if(!frameMode&&(point.x<0||point.y<0||point.x>=innerWidth||point.y>=innerHeight))throw new Error('real_keys_target_changed:point_outside_viewport');
+        if(chain.length&&!realChainHits(chain,point))throw new Error('real_keys_target_changed:point_covered_by_other_element');
+        hit=doc.elementFromPoint(localPoint.x,localPoint.y);
         if(!hit||!target.contains(hit)||['IFRAME','FRAME'].includes(hit.tagName))throw new Error('real_keys_target_changed:point_covered_by_other_element');
       }
       const path=[];
@@ -572,29 +645,130 @@
       const controls=path.map(realMeta);
       if(controls.some(m=>m.disabled))throw new Error('real_keys_target_changed:control_disabled');
       const planId=randomSelectorId(),fingerprints=path.map(realFingerprint);
-      const widget=target.getAttribute?.('role')==='application';
-      realPlans.set(planId,{target,hit,path,fingerprints,point,expiresAt:now+30000,editableOnly:payload.editableOnly===true,explicitSelector:Boolean(payload.selectorId),widget,rect,targetFingerprint:realFingerprint(target),ancestorShapes:ancestors.map(realShape)});
-      return {ok:true,planId,url:location.href,rect,point,controls};
+      const widget=!chain.length&&!frameMode&&target.getAttribute?.('role')==='application';
+      // In a frame without x_ratio the frame keeps a centre point too, in case focus() alone does not reach it.
+      const focusPoint=frameMode&&!point?{x:rect.left+rect.width/2,y:rect.top+rect.height/2}:null;
+      realPlans.set(planId,{target,hit,path,fingerprints,point,localPoint,focusPoint,doc,chain,offset:off,created:now,expiresAt:now+30000,editableOnly:payload.editableOnly===true,explicitSelector:Boolean(payload.selectorId),widget,rect,targetFingerprint:realFingerprint(target),ancestorShapes:ancestors.map(realShape)});
+      if(frameMode){
+        const token=randomSelectorId().slice(-24);
+        const parentOffset=await askParentOffset(token);
+        if(!parentOffset)throw new Error('real_keys_frame_unsupported:frame_position_unknown');
+        let parentIsTop=false; try{parentIsTop=window.parent===window.top;}catch{}
+        return {ok:true,planId,url:location.href,rect,point,focusPoint,controls,token,parentOffset,parentIsTop};
+      }
+      return {ok:true,planId,url:location.href,rect,point,controls,...(chain.length?{frame:true}:{})};
     }
     const plan=realPlans.get(String(payload.planId||''));
     if(!plan||plan.expiresAt<=now)throw new Error('real_keys_target_changed:plan_expired_or_target_removed');
+    if(plan.remote)return realRemotePhase(plan,phase,payload);
+    if(phase==='after')return {ok:true,frame:true,after:realAfterInfo(plan.doc.activeElement,Number(payload.limit)||80)};
     if(plan.widget&&phase!=='point'&&plan.path.some((el,i)=>!el.isConnected||realFingerprint(el)!==plan.fingerprints[i]))realReanchorWidget(plan);
     if(plan.path.some(el=>!el.isConnected))throw new Error('real_keys_target_changed:target_removed');
     if(plan.path.some((el,i)=>realFingerprint(el)!==plan.fingerprints[i]))throw new Error('real_keys_target_changed:target_label_changed');
+    const doc=plan.doc||document,inFrame=Boolean(plan.chain?.length)||frameMode,tag=inFrame?{frame:true}:{};
     if(phase==='point'){
       const p=plan.point;
-      if(!p||p.x!==payload.point?.x||p.y!==payload.point?.y)throw new Error('real_keys_target_changed:point_mismatch');
-      if(document.elementFromPoint(p.x,p.y)!==plan.hit)throw new Error('real_keys_target_changed:element_under_point_changed');
-      return {ok:true};
+      if(!frameMode&&(!p||p.x!==payload.point?.x||p.y!==payload.point?.y))throw new Error('real_keys_target_changed:point_mismatch');
+      if(!p)throw new Error('real_keys_target_changed:point_mismatch');
+      if(plan.chain?.length){
+        const off=chainOffset(plan.chain);
+        if(Math.abs(off.x-plan.offset.x)>0.5||Math.abs(off.y-plan.offset.y)>0.5)throw new Error('real_keys_target_changed:frame_moved');
+        if(!realChainHits(plan.chain,p))throw new Error('real_keys_target_changed:element_under_point_changed');
+      }
+      const lp=plan.localPoint||p;
+      if(doc.elementFromPoint(lp.x,lp.y)!==plan.hit)throw new Error('real_keys_target_changed:element_under_point_changed');
+      // The pointer the browser moved must have landed on this target (frames only: proves the page offset).
+      if(inFrame&&realLastMove&&realLastMove.t>=plan.created&&!plan.target.contains(realLastMove.target))throw new Error('real_keys_target_changed:pointer_landed_elsewhere');
+      return {ok:true,...tag};
     }
     if(phase==='focus'&&plan.explicitSelector&&!plan.point)plan.target.focus?.();
     if(phase==='focus'||phase==='active'){
-      const active=document.activeElement;
+      if(plan.chain?.length){
+        let ok=realActiveIs(plan.chain[0]);
+        for(let i=1;ok&&i<plan.chain.length;i++)ok=plan.chain[i-1].contentDocument?.activeElement===plan.chain[i];
+        if(!ok)throw new Error('real_keys_target_changed:keyboard_focus_elsewhere');
+      }
+      if(frameMode&&!doc.hasFocus()&&phase==='focus'&&plan.focusPoint)return {ok:true,frame:true,needsClick:true};
+      const active=doc.activeElement;
       const segment=plan.widget&&plan.target.contains(active)&&active?.matches?.('input[role="spinbutton"]');
-      if(!active||active.ownerDocument!==document||active.getRootNode()!==document||!plan.path.includes(active)&&!segment||!plan.target.contains(active)||['IFRAME','FRAME'].includes(active.tagName))throw new Error('real_keys_target_changed:keyboard_focus_elsewhere');
+      if(!active||active.ownerDocument!==doc||active.getRootNode()!==doc||!plan.path.includes(active)&&!segment||!plan.target.contains(active)||['IFRAME','FRAME'].includes(active.tagName)){
+        if(frameMode&&phase==='focus'&&plan.focusPoint)return {ok:true,frame:true,needsClick:true};
+        throw new Error('real_keys_target_changed:keyboard_focus_elsewhere');
+      }
       realMeta(active);
       if(plan.editableOnly&&!realEditable(active))throw new Error('real_keys_target_changed:focused_element_not_editable');
-      return {ok:true};
+      return {ok:true,...tag};
+    }
+    throw new Error('real_keys_target_changed:unknown_phase');
+  }
+  // Each document on the way down must have the next iframe under the point.
+  function realActiveIs(el) {
+    let a=document.activeElement;
+    for(let i=0;i<16&&a&&a!==el&&a.shadowRoot?.activeElement;i++)a=a.shadowRoot.activeElement;
+    return a===el;
+  }
+  function realChainHits(chain,point) {
+    let x=point.x,y=point.y,doc=document;
+    for(const fe of chain){
+      if(deepElementFromPoint(doc,x,y)!==fe)return false;
+      const o=frameContentOffset(fe); x-=o.x; y-=o.y; doc=fe.contentDocument;
+      if(!doc)return false;
+    }
+    return true;
+  }
+  async function realFrameAsk(frameId,payload) {
+    const [r]=await frameRelay({id:'rt-'+randomSelectorId(),type:'real_target',payload:{...payload,frameMode:true}},frameId);
+    const v=r?.value;
+    if(!v)throw new Error('frame_gone: the frame of this selector is gone or did not answer; inspect again.');
+    if(!v.ok)throw new Error(v.error||'real_keys_target_changed:frame_check_failed');
+    return v.result||{};
+  }
+  async function realPrepareRemote(payload,frameId) {
+    let fr=null,given=null;
+    for(let attempt=0;attempt<2;attempt++){
+      fr=await realFrameAsk(frameId,{phase:'prepare',selectorId:payload.selectorId,xRatio:payload.xRatio,editableOnly:payload.editableOnly});
+      given=offsetGiven.get(String(fr.token||''));
+      if(!given)throw new Error('real_keys_frame_unsupported:frame_position_unknown');
+      const o=fr.parentOffset;
+      // A direct child: the offset it was told must be the one this script measured.
+      if(fr.parentIsTop&&(Math.abs(o.x-given.x)>0.5||Math.abs(o.y-given.y)>0.5))throw new Error('real_keys_target_changed:frame_position_spoofed');
+      const p=fr.point||fr.focusPoint;
+      const top={x:(p?p.x:fr.rect.left)+o.x,y:(p?p.y:fr.rect.top)+o.y};
+      if(top.x>=0&&top.y>=0&&top.x<innerWidth&&top.y<innerHeight)break;
+      if(attempt)throw new Error('real_keys_target_changed:point_outside_viewport');
+      given.iframe.scrollIntoView?.({block:'center',inline:'center',behavior:'instant'});
+      await sleep(120);
+    }
+    const o=fr.parentOffset,lr=fr.rect;
+    const rect={left:lr.left+o.x,top:lr.top+o.y,width:lr.width,height:lr.height};
+    let point=null;
+    if(payload.xRatio!=null){
+      point={x:rect.left+rect.width*payload.xRatio,y:rect.top+rect.height/2};
+      if(deepElementFromPoint(document,point.x,point.y)!==given.iframe)throw new Error('real_keys_target_changed:point_covered_by_other_element');
+    }
+    const focusPoint=fr.focusPoint?{x:fr.focusPoint.x+o.x,y:fr.focusPoint.y+o.y}:null;
+    const planId=randomSelectorId(),now=Date.now();
+    realPlans.set(planId,{remote:{frameId,planId:fr.planId},iframe:given.iframe,offset:{x:given.x,y:given.y},parentIsTop:fr.parentIsTop,point,focusPoint,created:now,expiresAt:now+30000});
+    return {ok:true,planId,url:location.href,rect,point,controls:fr.controls,frame:true};
+  }
+  async function realRemotePhase(plan,phase,payload) {
+    if(!plan.iframe.isConnected)throw new Error('real_keys_target_changed:frame_removed');
+    if(plan.parentIsTop){ const o=frameContentOffset(plan.iframe); if(Math.abs(o.x-plan.offset.x)>0.5||Math.abs(o.y-plan.offset.y)>0.5)throw new Error('real_keys_target_changed:frame_moved'); }
+    const ask=extra=>realFrameAsk(plan.remote.frameId,{phase,planId:plan.remote.planId,limit:payload.limit,...extra});
+    if(phase==='point'||phase==='focus_point'){
+      const p=phase==='point'?plan.point:plan.focusPoint;
+      if(!p||p.x!==payload.point?.x||p.y!==payload.point?.y)throw new Error('real_keys_target_changed:point_mismatch');
+      if(deepElementFromPoint(document,p.x,p.y)!==plan.iframe)throw new Error('real_keys_target_changed:element_under_point_changed');
+      if(phase==='focus_point')return {ok:true,frame:true};
+      await ask();
+      return {ok:true,frame:true};
+    }
+    if(phase==='after'){ const r=await ask(); return {ok:true,frame:true,after:r.after??null}; }
+    if(phase==='focus'||phase==='active'){
+      const r=await ask();
+      if(r.needsClick&&plan.focusPoint)return {ok:true,frame:true,needsClick:true,clickPoint:plan.focusPoint};
+      if(!realActiveIs(plan.iframe))throw new Error('real_keys_target_changed:keyboard_focus_elsewhere');
+      return {ok:true,frame:true};
     }
     throw new Error('real_keys_target_changed:unknown_phase');
   }
@@ -606,7 +780,7 @@
     if(routed){ const [r]=await frameRelay({id:command.id,type:command.type,payload:command.payload},Number(routed[1])); const v=r?.value; if(!v)throw new Error('frame_gone: the frame of this selector is gone or did not answer; inspect again.'); if(v.ok)return {id:command.id,ok:true,result:{...(v.result||{}),frame:{frameId:r.frameId,url:safeText(r.url,300)}}}; return {id:command.id,ok:false,error:v.error||'Frame command failed.',result:v.result}; }
     if(command.type==='frame_text'){ if(reachableFromParent())return {id:command.id,ok:true,result:{skip:true}}; const text=openRoots().docs.map(doc=>{try{return String(doc.body?.innerText||'');}catch{return '';}}).join('\n\n').replace(/\n{3,}/g,'\n\n').trim().slice(0,30000); return {id:command.id,ok:true,result:{text}}; }
     if(command.type==='inspect'&&!IS_TOP&&reachableFromParent())return {id:command.id,ok:true,result:{skip:true}};
-    if(command.type==='inspect')result=await inspectAll(command.payload);else if(command.type==='click')result=await click(command.payload);else if(command.type==='fill')result=await fill(command.payload);else if(command.type==='edit_text')result=await editText(command.payload);else if(command.type==='image_target')result=imageTarget(command.payload);else if(command.type==='image_target_cleanup')result=cleanupImageTarget(command.payload);else if(command.type==='upload_file')throw new Error('upload_requires_main_world');else if(command.type==='page_info')result=pageInfo();else if(command.type==='snapshot')result=snapshot({...command.payload,extraChunks:await frameTextChunks()});else if(command.type==='scroll')result=scrollAction(command.payload);else if(command.type==='focus')result=focusAction(command.payload);else if(command.type==='hover')result=hoverAction(command.payload);else if(command.type==='select')result=await selectAction(command.payload);else if(command.type==='press')result=pressAction(command.payload);else if(command.type==='real_target')result=realTarget(command.payload);else if(command.type==='wait_for')result=await waitFor(command.payload);else throw new Error(`Unsupported Cốc Cốc bridge command: ${command.type}`);if(result?.ok===false)return {id:command.id,ok:false,error:result.error||'DOM edit failed',result};return {id:command.id,ok:true,result};}catch(error){return {id:command.id,ok:false,error:String(error?.message||error)};}}
+    if(command.type==='inspect')result=await inspectAll(command.payload);else if(command.type==='click')result=await click(command.payload);else if(command.type==='fill')result=await fill(command.payload);else if(command.type==='edit_text')result=await editText(command.payload);else if(command.type==='image_target')result=imageTarget(command.payload);else if(command.type==='image_target_cleanup')result=cleanupImageTarget(command.payload);else if(command.type==='upload_file')throw new Error('upload_requires_main_world');else if(command.type==='page_info')result=pageInfo();else if(command.type==='snapshot')result=snapshot({...command.payload,extraChunks:await frameTextChunks()});else if(command.type==='scroll')result=scrollAction(command.payload);else if(command.type==='focus')result=focusAction(command.payload);else if(command.type==='hover')result=hoverAction(command.payload);else if(command.type==='select')result=await selectAction(command.payload);else if(command.type==='press')result=pressAction(command.payload);else if(command.type==='real_target')result=await realTarget(command.payload);else if(command.type==='wait_for')result=await waitFor(command.payload);else throw new Error(`Unsupported Cốc Cốc bridge command: ${command.type}`);if(result?.ok===false)return {id:command.id,ok:false,error:result.error||'DOM edit failed',result};return {id:command.id,ok:true,result};}catch(error){return {id:command.id,ok:false,error:String(error?.message||error)};}}
   const executed = new Map();
   function executeOnce(command) {
     if (!command || typeof command.id !== 'string') return Promise.resolve({id:command?.id,ok:false,error:'bridge_missing: invalid command'});

@@ -643,7 +643,7 @@ function realKeysAfter(expectedUrl,limit=80){
 }
 async function executeRealKeys(command,tabId){
   const p=command.payload||{},target={tabId};
-  let attached=false,focusEmulated=false,release=null,sequence=0,why='',typed=false;
+  let attached=false,focusEmulated=false,release=null,sequence=0,why='',typed=false,frameMode=false,lastGuard=null;
   // The bare code stays the prefix; the suffix says which check failed. typed: did text or a key reach the page.
   const fail=error=>({ok:false,typed,error:error==='real_keys_target_changed'&&why?error+':'+why:error});
   try{
@@ -673,9 +673,16 @@ async function executeRealKeys(command,tabId){
       if(!await fresh()){why='tab_url_changed_or_command_expired';return false;}
       const id=command.id+'-real-'+(++sequence);
       const response=await chrome.tabs.sendMessage(tabId,{type:'NHD_COC_COC_DOM_EXEC',command:{id,type:'real_target',expiresAt:command.expiresAt,payload:{phase,expectedUrl:p.expectedUrl,planId:p.planId,point}}},{frameId:0});
-      if(response?.id===id&&response.ok===true&&response.result?.ok===true)return fresh();
+      if(response?.id===id&&response.ok===true&&response.result?.ok===true){lastGuard=response.result;if(lastGuard.frame===true)frameMode=true;return fresh();}
       why=String(response?.error||'').replace(/^real_keys_target_changed:?/,'');
       return false;
+    };
+    // 0.5.35: a control inside a frame. The browser routes the mouse and keys to the frame;
+    // the page reports what the frame saw (phase 'after'), not Runtime.evaluate on the top page.
+    const frameAfter=async limit=>{
+      const id=command.id+'-real-'+(++sequence);
+      const response=await chrome.tabs.sendMessage(tabId,{type:'NHD_COC_COC_DOM_EXEC',command:{id,type:'real_target',expiresAt:command.expiresAt,payload:{phase:'after',expectedUrl:p.expectedUrl,planId:p.planId,limit}}},{frameId:0});
+      return response?.id===id&&response.ok===true&&response.result?.ok===true?response.result.after??null:null;
     };
     if(p.point){
       const {x,y}=p.point;
@@ -685,7 +692,20 @@ async function executeRealKeys(command,tabId){
       await chrome.debugger.sendCommand(target,'Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',buttons:1,clickCount:1});
       await chrome.debugger.sendCommand(target,'Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',buttons:0,clickCount:1});
       if(!await guard('active')){if(why)why='clicked_then_'+why;return fail('real_keys_target_changed');}
-    }else if(!await guard(p.continue===true?'active':'focus'))return fail('real_keys_target_changed');
+    }else{
+      if(!await guard(p.continue===true?'active':'focus'))return fail('real_keys_target_changed');
+      // A frame from another origin may refuse focus() from script: one trusted click on the control's centre.
+      if(lastGuard?.needsClick===true){
+        const cp=lastGuard.clickPoint;
+        if(!cp||!Number.isFinite(cp.x)||!Number.isFinite(cp.y)||!await guard('focus_point',cp))return fail('real_keys_target_changed');
+        await chrome.debugger.sendCommand(target,'Input.dispatchMouseEvent',{type:'mouseMoved',x:cp.x,y:cp.y,button:'none'});
+        if(!await guard('focus_point',cp))return fail('real_keys_target_changed');
+        await chrome.debugger.sendCommand(target,'Input.dispatchMouseEvent',{type:'mousePressed',x:cp.x,y:cp.y,button:'left',buttons:1,clickCount:1});
+        await chrome.debugger.sendCommand(target,'Input.dispatchMouseEvent',{type:'mouseReleased',x:cp.x,y:cp.y,button:'left',buttons:0,clickCount:1});
+        if(!await guard('active')){if(why)why='clicked_then_'+why;return fail('real_keys_target_changed');}
+      }
+    }
+    if(native&&frameMode)return fail('native_text_frame_unsupported');
     if(native){
       if(!await guard('active'))return fail('real_keys_target_changed');
       const expression='('+realKeysAfter.toString()+')('+JSON.stringify(p.expectedUrl)+',5000)';
@@ -733,6 +753,12 @@ async function executeRealKeys(command,tabId){
       if(i+1<events.length)await sleep(30);
     }
     if(!await fresh())return fail('real_keys_target_changed');
+    if(frameMode){
+      await sleep(150);
+      const seen=await frameAfter(80);
+      if(!seen||!await fresh())return fail('real_keys_target_changed');
+      return {ok:true,after:seen,keysSent:keys.length,frame:true};
+    }
     const after=await chrome.debugger.sendCommand(target,'Runtime.evaluate',{expression:'('+realKeysAfter.toString()+')('+JSON.stringify(p.expectedUrl)+')',returnByValue:true});
     if(after.exceptionDetails||!after.result?.value||!await fresh())return fail('real_keys_target_changed');
     return {ok:true,after:after.result.value,keysSent:keys.length};
