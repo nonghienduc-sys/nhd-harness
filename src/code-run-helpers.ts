@@ -202,7 +202,7 @@ const NOTES: Record<string, string> = {
   fs_grep: "For files too long for fs_read. Returns {hitCount,returned,passages:[{from,to,hits,text}]}; each line of text starts with its number.",
   video_queue: "xem returns {videos:[{phim,trang_thai,percent,eta,loi}]}; them/bo need ten = film folder; han_dang gio_dang:[{ten,luc:'2026-12-14T19:30'}] returns {canh_bao}. Films take hours: never wait for one.",
   code_job_wait: "Returns {done,ket_qua:{ok,value}} when finished, else {done:false,so_lenh,dang_lam,logs}. One call per code_run, at most 45 s.",
-  code_job: "Work known to take minutes: const {job_id} = await job(async (args) => {…}, {task, args}); later tools.code_job_wait({job_id}), or code_job({op:'status'|'cancel', job_id}). Same helpers inside; outside variables only through args. Max 2 at once, 2 h.",
+  code_job: "Work known to take minutes: const {job_id} = await job(async (args) => {…}, {task, args}); later tools.code_job_wait({job_id}), or code_job({op:'status'|'cancel', job_id}). Same helpers inside; outside variables only through args. Max 2 at once, 2 h. Minutes-long: code_job({op:'bao', job_id}) once, then end the turn; harness posts '[Harness báo] ...' into the ChatGPT web chat that is answering (kenh:'claude', url:'https://claude.ai/...' for Claude) when it ends. A script that runs its own process: code_job({op:'bao', tep, khi_co:'^Trạng thái: *(xong|loi)', doc:'how to read', task}). bao_ds lists, bao_huy {ma}.",
 };
 
 const scalar = (s: any): string => {

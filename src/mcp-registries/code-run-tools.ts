@@ -2,7 +2,8 @@ import { codeRunMonitor, codeRunSession } from "../code-run-monitor.js";
 import { isOpenAccess, credentialGuardActive } from "../access-mode.js";
 import { join } from "node:path";
 import { z } from "zod";
-import { CODE_RUN_LIMITS, answerWithinMs, codeRunToolAllowed, runCodeScript, type CodeRunEvent, type CodeRunOptions } from "../code-run.js";
+import { CODE_RUN_LIMITS, answerWithinMs, codeRunToolAllowed, runCodeScript, toolOutputValue, type CodeRunEvent, type CodeRunOptions } from "../code-run.js";
+import { baoKhiXong, type BaoCall } from "../bao-khi-xong.js";
 import { CODE_JOB_LIMITS, cancelCodeJob, codeJobResult, codeJobImages, codeJobStatus, listCodeJobs, runInsideJob, runOrDetach, startCodeJob, waitCodeJob } from "../code-job.js";
 import { describeTools, saveLongResult } from "../code-run-helpers.js";
 import { listSavedScripts, readSavedScript, savedScriptNames, saveScript } from "../code-run-scripts.js";
@@ -140,7 +141,7 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
       const ended = await runOrDetach({ dataDir: config.dataDir, task: input.task ?? "code_run", afterMs: answerWithinMs(), signal: extra?.signal, onDetach: () => { connected = false; },
         run: ({ signal, onEvent }) => execute(input, { ...quiet, signal }, { signal, onEvent, detachable: true }) });
       if ("job" in ended) return result({ ok: true, done: false, status: "running", ...ended.job,
-        note: `Script vẫn đang chạy, KHÔNG chạy lại. Lượt sau: return await tools.code_job_wait({job_id:"${ended.job.job_id}"}). Dừng: tools.code_job({op:"cancel",job_id}).` });
+        note: `Script vẫn đang chạy, KHÔNG chạy lại. ${BAO_HINT(ended.job.job_id)} Dừng: tools.code_job({op:"cancel",job_id}).` });
       const { run, images = [], imageCount = 0 } = ended.output;
       const output = result(imageCount > images.length ? { ...run, imagesDropped: imageCount - images.length } : run);
       const content = [...output.content, ...images as any[]];
@@ -149,26 +150,57 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
   });
 }
 
+/** 0.39.0: việc dài thì đăng ký báo khi xong thay vì hỏi lại mỗi 45 giây. */
+const BAO_HINT = (id: string) => `Việc dài (vài phút trở lên): gọi MỘT lần tools.code_job({op:"bao",job_id:"${id}"}) rồi kết thúc lượt, harness tự dán tin "[Harness báo]" vào chat ChatGPT web (hoặc kenh:"claude",url) khi xong. Việc ngắn: return await tools.code_job_wait({job_id:"${id}"}).`;
+
+/** Đường gọi tool cho bộ báo khi xong: như script gọi, không gắn với lượt gọi đã đóng. */
+function baoCall(wiring: CodeRunWiring, extra: any): BaoCall {
+  const { signal: _signal, sendNotification: _notify, sendRequest: _request, ...rest } = extra ?? {};
+  return async (name, args) => {
+    const out = toolOutputValue(await runWithTabOwner(tabOwnerLabel(undefined, "Báo khi xong"), () => wiring.innerCall(name, args, rest)));
+    if (!out.ok) throw new Error(out.error);
+    return out.value;
+  };
+}
+
 /** Same sandbox and gates as code_run, detached from the request that started it. */
 export function registerCodeJobTool(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
   const { config, open, execute } = createRunner(ctx, wiring);
   const { timeoutMs, maxCalls } = CODE_JOB_LIMITS;
+  // Sổ báo khi xong sống qua lần khởi động lại: tạo ngay để các lệnh báo còn chờ chạy tiếp.
+  if (config.dataDir) baoKhiXong(config.dataDir, baoCall(wiring, {}));
   ctx.server.registerTool("code_job", {
-    description: `Run a code_run script in the background, for work over 60 s. start returns job_id at once; then status, result, cancel, list. Max ${CODE_JOB_LIMITS.maxRunning} at once. Not resumed after a restart.`,
+    description: `Run a code_run script in the background, for work over 60 s. start returns job_id at once; then status, result, cancel, list. Max ${CODE_JOB_LIMITS.maxRunning} at once. Not resumed after a restart. op bao: no polling, harness posts into the chat when it ends (help('code_job')).`,
     inputSchema: {
-      op: z.enum(["start", "status", "result", "cancel", "list"]),
+      op: z.enum(["start", "status", "result", "cancel", "list", "bao", "bao_ds", "bao_huy"]),
       job_id: z.string().max(64).optional(),
       code: z.string().min(1).max(CODE_RUN_LIMITS.maxCodeChars).optional(),
       task: z.string().trim().min(1).max(200).optional(),
       timeout_ms: z.number().int().min(timeoutMs.min).max(timeoutMs.max).optional(),
       max_calls: z.number().int().min(maxCalls.min).max(maxCalls.max).optional(),
       task_run_id: z.string().max(256).optional(),
+      tep: z.string().max(400).optional(),
+      khi_co: z.string().max(300).optional(),
+      kenh: z.enum(["chatgpt", "claude"]).optional(),
+      url: z.string().max(400).optional(),
+      doc: z.string().max(300).optional(),
+      het_gio_phut: z.number().int().min(1).max(720).optional(),
+      loi_nhan: z.string().max(500).optional(),
+      ma: z.string().max(40).optional(),
     },
     annotations: { readOnlyHint: false, destructiveHint: open, openWorldHint: open },
   }, async ({ op, job_id, ...input }: any, extra: any) => {
     try {
       const dataDir = config.dataDir;
       if (op === "list") return result(await listCodeJobs(dataDir));
+      if (op === "bao" || op === "bao_ds" || op === "bao_huy") {
+        const bao = baoKhiXong(dataDir, baoCall(wiring, extra));
+        if (op === "bao_ds") return result(bao.list());
+        if (op === "bao_huy") { if (!input.ma) throw new Error("bao_huy cần ma."); return result(bao.cancel(input.ma)); }
+        if (!open || config.emergencyStop) throw new Error("Báo khi xong cần chế độ mở và harness không dừng khẩn cấp.");
+        return result(await bao.register({ job_id, tep: input.tep, khi_co: input.khi_co, kenh: input.kenh, url: input.url, doc: input.doc,
+          task: input.task, het_gio_phut: input.het_gio_phut, loi_nhan: input.loi_nhan }));
+      }
       if (op === "start") {
         if (config.emergencyStop) throw new Error("Harness đang dừng khẩn cấp.");
         if (!input.code || !input.task) throw new Error("start cần code và task (tên việc tiếng Việt).");
@@ -183,7 +215,7 @@ export function registerCodeJobTool(ctx: ToolRegistryContext, wiring: CodeRunWir
   });
 
   ctx.server.registerTool("code_job_wait", {
-    description: "Wait up to 45 s for a background job. Returns done:true with ket_qua, or done:false with progress: call again in the next code_run.",
+    description: "Wait up to 45 s for a background job. Returns done:true with ket_qua, or done:false with progress. Minutes-long: code_job op bao instead of calling again.",
     inputSchema: {
       job_id: z.string().max(64),
       max_s: z.number().min(0).max(3_600).optional(),
@@ -195,7 +227,8 @@ export function registerCodeJobTool(ctx: ToolRegistryContext, wiring: CodeRunWir
       const asked = max_s ?? MAX_WAIT_S;
       const value = await waitCodeJob(config.dataDir, job_id, Math.min(MAX_WAIT_S, asked));
       const ignored = [asked > MAX_WAIT_S ? `max_s=${asked}` : "", timeout_ms > MAX_WAIT_S * 1000 ? `timeout_ms=${timeout_ms}` : ""].filter(Boolean);
-      const output = result(ignored.length ? { ...value, note: `Bỏ qua ${ignored.join(", ")}: mỗi lượt chờ tối đa ${MAX_WAIT_S} giây.` } : value);
+      const notes = [ignored.length ? `Bỏ qua ${ignored.join(", ")}: mỗi lượt chờ tối đa ${MAX_WAIT_S} giây.` : "", value.done ? "" : BAO_HINT(job_id)].filter(Boolean);
+      const output = result(notes.length ? { ...value, note: notes.join(" ") } : value);
       return value.done ? { ...output, content: [...output.content, ...codeJobImages(job_id) as any[]] } : output;
     } catch (e) { return failure(e); }
   });
