@@ -217,7 +217,7 @@ export class BaoKhiXong {
       if (typeof opened !== "number") throw new Error("Không mở được tab chat.");
       tab = { tabId: opened };
       try { await call("coc_coc_inspect", { op: "wait_for", tab_id: opened, condition: { kind: "ready", state: "complete" }, timeout_ms: 15_000 }); } catch { /* trang SPA */ }
-      await this.wait(4_000);
+      await this.wait(6_000);
     }
     const tabId: number = tab.tabId;
     try {
@@ -233,15 +233,25 @@ export class BaoKhiXong {
       if (!box) throw new Error("Không thấy ô soạn tin trong tab chat.");
       if (String(box.text ?? box.value ?? "").trim()) throw new Error("Ô soạn tin đang có chữ chưa gửi (có thể là nháp của anh Đức): không ghi đè, không gửi.");
       await call("coc_coc_edit_text", { selector_id: box.selectorId, text: w.tin, mode: "paste" });
-      await this.wait(800);
+      // 0.39.1: thử thật trên chat dự án Claude, bấm Gửi sau 0,8 s thì trang chưa nhận chữ dán, tin nằm lại trong ô.
+      await this.wait(1_500);
       const cx = (box.bounds?.x ?? 0) + (box.bounds?.width ?? 0) / 2;
       const sends = (await this.controls(tabId, "button")).filter(c => SEND.test(label(c)) && !c.disabled)
         .sort((a, b) => Math.abs((a.bounds?.x ?? 0) - cx) - Math.abs((b.bounds?.x ?? 0) - cx));
       if (!sends.length) throw new Error("Đã dán tin nhưng không thấy nút Gửi: tin còn nằm trong ô soạn.");
+      const stillTyped = async () => {
+        const left = (await this.controls(tabId, "textbox")).filter(c => c.role === "textbox").sort((a, b) => (a.bounds?.x ?? 0) - (b.bounds?.x ?? 0))[0];
+        return Boolean(left && String(left.text ?? "").includes("[Harness báo]"));
+      };
       await call("coc_coc_click", { selector_id: sends[0].selectorId });
       await this.wait(3_000);
-      const after = (await this.controls(tabId, "textbox")).find(c => c.selectorId === box.selectorId) ?? (await this.controls(tabId, "textbox"))[0];
-      if (after && String(after.text ?? "").includes("[Harness báo]")) throw new Error("Đã bấm Gửi nhưng tin vẫn nằm trong ô soạn.");
+      if (await stillTyped()) {
+        // Chữ còn nằm trong ô nghĩa là chưa gửi: bấm lại một lần (nhấn hai lần không gửi trùng vì ô đã trống sau lần gửi được).
+        const again = (await this.controls(tabId, "button")).filter(c => SEND.test(label(c)) && !c.disabled)
+          .sort((a, b) => Math.abs((a.bounds?.x ?? 0) - cx) - Math.abs((b.bounds?.x ?? 0) - cx))[0];
+        if (again) { await call("coc_coc_click", { selector_id: again.selectorId }); await this.wait(3_000); }
+        if (await stillTyped()) throw new Error("Đã bấm Gửi hai lần nhưng tin vẫn nằm trong ô soạn.");
+      }
     } finally {
       if (opened !== undefined) { try { await call("coc_coc_tab", { action: "close", tab_id: opened }); } catch { /* đóng sau */ } }
     }
