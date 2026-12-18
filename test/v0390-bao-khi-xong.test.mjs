@@ -19,7 +19,7 @@ function fakeBrowser({ tabs, draft = '', streamingRounds = 0 } = {}) {
       return { controls: [{ selectorId: 'box', role: 'textbox', text: draft || typed, bounds: { x: 400, width: 600 } }] };
     if (name === 'coc_coc_inspect' && args.query === 'button') {
       if (streaming > 0) { streaming--; return { controls: [{ selectorId: 'stop', name: 'Stop streaming', bounds: { x: 950 } }] }; }
-      return { controls: [{ selectorId: 'side', name: 'Hide sidebar', bounds: { x: 10 } }, ...(typed ? [{ selectorId: 'send', name: 'Send prompt', bounds: { x: 950 } }] : [])] };
+      return { controls: [{ selectorId: 'side', name: 'Hide sidebar', bounds: { x: 10 } }, { selectorId: 'feedback', name: 'Gửi phản hồi', bounds: { x: 700 } }, { selectorId: 'old', name: 'Hiển thị hành động tin nhắn: gửi tin báo', bounds: { x: 700 } }, ...(typed ? [{ selectorId: 'send', name: 'Send prompt', bounds: { x: 950 } }] : [])] };
     }
     if (name === 'coc_coc_edit_text') { typed = args.text; return { ok: true }; }
     if (name === 'coc_coc_click') { assert.equal(args.selector_id, 'send'); sent = typed; typed = ''; return { ok: true }; }

@@ -29,7 +29,8 @@ export const BAO_LIMITS = { tickMs: 10_000, waitIdleMs: 10 * 60_000, defaultHour
 const CHATGPT_CHAT = /^https:\/\/chatgpt\.com\/(?:g\/[^/]+\/)?c\/[\w-]+/;
 const CLAUDE = /^https:\/\/claude\.ai\//;
 const STOP = /^(stop|dừng)\b|stop (streaming|generating|response)|dừng (tạo|trả lời)/i;
-const SEND = /^(send|gửi)\b|send (prompt|message)|gửi (tin|câu)/i;
+// 0.39.2: chỉ nhận đúng tên nút Gửi; "Gửi phản hồi" (góp ý) và nút có chữ "gửi tin" trong nội dung tin cũ đã bị bấm nhầm.
+const SEND = /^(send|send prompt|send message|gửi|gửi tin nhắn)$/i;
 const sleep = (ms: number) => new Promise(done => setTimeout(done, ms));
 const plainUrl = (url: string) => url.replace(/[?#].*$/, "").replace(/\/$/, "");
 const label = (c: any) => String(c?.name || c?.text || "").trim();
@@ -236,8 +237,14 @@ export class BaoKhiXong {
       // 0.39.1: thử thật trên chat dự án Claude, bấm Gửi sau 0,8 s thì trang chưa nhận chữ dán, tin nằm lại trong ô.
       await this.wait(1_500);
       const cx = (box.bounds?.x ?? 0) + (box.bounds?.width ?? 0) / 2;
-      const sends = (await this.controls(tabId, "button")).filter(c => SEND.test(label(c)) && !c.disabled)
-        .sort((a, b) => Math.abs((a.bounds?.x ?? 0) - cx) - Math.abs((b.bounds?.x ?? 0) - cx));
+      // Nút Gửi nằm cạnh ô soạn: gần nhất theo cả ngang lẫn dọc, cách ô không quá 150 px theo chiều dọc.
+      const top = box.bounds?.y, bottom = top === undefined ? undefined : top + (box.bounds?.height ?? 0);
+      const dy = (c: any) => top === undefined || c.bounds?.y === undefined ? 0 : c.bounds.y < top ? top - c.bounds.y : c.bounds.y > bottom! ? c.bounds.y - bottom! : 0;
+      const near = (c: any) => Math.abs((c.bounds?.x ?? 0) - cx) + 3 * dy(c);
+      const pickSend = async () => (await this.controls(tabId, "button"))
+        .filter(c => SEND.test(label(c)) && !c.disabled && dy(c) <= 150)
+        .sort((a, b) => near(a) - near(b));
+      const sends = await pickSend();
       if (!sends.length) throw new Error("Đã dán tin nhưng không thấy nút Gửi: tin còn nằm trong ô soạn.");
       const stillTyped = async () => {
         const left = (await this.controls(tabId, "textbox")).filter(c => c.role === "textbox").sort((a, b) => (a.bounds?.x ?? 0) - (b.bounds?.x ?? 0))[0];
@@ -247,8 +254,7 @@ export class BaoKhiXong {
       await this.wait(3_000);
       if (await stillTyped()) {
         // Chữ còn nằm trong ô nghĩa là chưa gửi: bấm lại một lần (nhấn hai lần không gửi trùng vì ô đã trống sau lần gửi được).
-        const again = (await this.controls(tabId, "button")).filter(c => SEND.test(label(c)) && !c.disabled)
-          .sort((a, b) => Math.abs((a.bounds?.x ?? 0) - cx) - Math.abs((b.bounds?.x ?? 0) - cx))[0];
+        const again = (await pickSend())[0];
         if (again) { await call("coc_coc_click", { selector_id: again.selectorId }); await this.wait(3_000); }
         if (await stillTyped()) throw new Error("Đã bấm Gửi hai lần nhưng tin vẫn nằm trong ô soạn.");
       }

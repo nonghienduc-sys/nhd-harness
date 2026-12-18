@@ -1,3 +1,7 @@
+## 0.39.2
+
+- bao_khi_xong, second real run on the Claude project chat: it pressed "Gửi phản hồi" (the feedback button at the top of the page) instead of the composer's "Gửi", because the Send pattern matched any label starting with "gửi" and also the "message actions" button of an old message whose text contained "gửi tin". Send is now only a button named exactly Send / Send prompt / Send message / Gửi / Gửi tin nhắn, within 150 px vertically of the composer, nearest first. Checked on the page: the composer's Gửi (x 781, y 453) is the one picked.
+
 ## 0.39.1
 
 - bao_khi_xong, first real run on the Claude project chat: the message was pasted but Send was pressed 0.8 s later, before the page took the pasted text, so it stayed in the composer (reported loi_bao). Now it waits 1.5 s after pasting (6 s after reopening a tab), checks the left-most composer, and presses Send once more if the text is still there. Tried by hand on the same page: paste, 1.5 s, Send, composer empty and message posted.
