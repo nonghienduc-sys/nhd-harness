@@ -95,6 +95,8 @@ type CocCocControl = {
   bounds: { x: number; y: number; width: number; height: number } | null;
 };
 
+export type CocCocPointInput = { op: "shot" | "click" | "double_click" | "right_click" | "drag" | "move" | "wheel" | "type" | "key"; tabId: number; browser?: string; shotId?: string; x?: number; y?: number; toX?: number; toY?: number; text?: string; key?: string; repeat?: number; deltaX?: number; deltaY?: number; modifiers?: Array<"shift" | "ctrl" | "alt" | "meta">; grid?: number; compare?: boolean; mark?: boolean; waitMs?: number; taskRunId?: string };
+
 type SelectorCache = {
   tabId: number;
   expiresAt: number;
@@ -1437,6 +1439,109 @@ export class CocCocBridgeService {
       this.store.audit("coc_coc_action", "success", { tabId: tab.tabId, action: input.action, selectorId: input.selectorId ?? null, risk, taskRunId: effectiveTaskRunId ?? null, taskAuthorizationId: authorization?.id ?? null });
       return { ...(response.result && typeof response.result === "object" ? response.result as Record<string, unknown> : { ok: true }), risk };
     } finally {
+      tabGuard.releaseEphemeral();
+    }
+  }
+
+  // ---- v0.40.0 coordinate input on a screenshot (Canva and other canvas apps) ----------------
+  // The screenshot is drawn at CSS size, so its pixels are the tab's CSS pixels. A shot_id ties
+  // the coordinates to that picture: a changed URL or viewport refuses the action before any input.
+  private readonly pointShots = new Map<string, { tabId: number; url: string; vw: number; vh: number; at: number }>();
+
+  async point(input: CocCocPointInput) {
+    const tab = this.chooseSpecificTab(input.tabId, input.browser);
+    if (input.op === "shot") return this.pointNow(tab, input);
+    return this.inInputLane(tab.tabId, "point_" + input.op, input.taskRunId, () => this.pointNow(tab, input));
+  }
+
+  private pointOutcome(response: BridgeResult, what: string) {
+    const out = response.result as Record<string, unknown> | undefined;
+    if (!response.ok || !out || out.ok !== true) {
+      const reason = String(out?.error || response.error || "point_failed");
+      if (/unsupported|Unknown background|point_input/i.test(reason) && !/^point_/.test(reason)) throw new Error("extension_update_required: tải lại tiện ích NHD (0.5.44 trở lên) để dùng coc_coc_point. Chưa bấm gì.");
+      const sent = out?.da_gui === "khong_ro" ? "da_gui=khong_ro: có thể đã bấm/gõ, chụp lại để xem, đừng lặp mù." : "da_gui=false: chưa bấm/gõ gì.";
+      throw new Error(`${reason}${out?.detail ? ` (${String(out.detail)})` : ""} [${what}] ${sent}`);
+    }
+    return out;
+  }
+
+  private savePointShot(tabId: number, url: string, vw: number, vh: number) {
+    const now = Date.now();
+    for (const [id, shot] of this.pointShots) if (now - shot.at > 30 * 60_000) this.pointShots.delete(id);
+    while (this.pointShots.size >= 60) this.pointShots.delete(this.pointShots.keys().next().value as string);
+    const id = `shot-${randomBytes(6).toString("hex")}`;
+    this.pointShots.set(id, { tabId, url, vw, vh, at: now });
+    return id;
+  }
+
+  private async pointNow(tab: CocCocTabReport, input: CocCocPointInput) {
+    const op = input.op;
+    const expectedUrl = tab.url;
+    const base = { action: "point_input", tabId: tab.nativeTabId, expectedUrl };
+    const grid = input.grid === undefined ? undefined : Math.max(0, Math.min(400, Math.round(Number(input.grid) || 0)));
+    if (op === "shot") {
+      const out = this.pointOutcome(await this.issue(tab.tabId, "browser_command", { ...base, op: "shot", grid }, 20_000), "shot");
+      const vw = Number(out.vw), vh = Number(out.vh);
+      const shotId = this.savePointShot(tab.tabId, expectedUrl, vw, vh);
+      return { meta: { ok: true, op, shot_id: shotId, tab_id: input.tabId, url: expectedUrl, rong: vw, cao: vh, dpr: out.dpr ?? null, ghi_chu: "Tọa độ x,y tính theo điểm ảnh của ảnh này (góc trên trái là 0,0)." }, image: String(out.data || "") };
+    }
+    if (!input.shotId) throw new Error("point_requires_shot_id: chụp bằng op=shot trước, rồi dùng shot_id đó. Chưa bấm gì.");
+    const shot = this.pointShots.get(input.shotId);
+    if (!shot || shot.tabId !== tab.tabId) throw new Error("point_shot_unknown: shot_id không thuộc tab này hoặc đã hết hạn; chụp lại. Chưa bấm gì.");
+    if (Date.now() - shot.at > 15 * 60_000) throw new Error("point_shot_stale: ảnh quá 15 phút; chụp lại. Chưa bấm gì.");
+    if (shot.url !== expectedUrl) throw new Error("point_shot_stale: trang đã đổi địa chỉ từ lúc chụp; chụp lại. Chưa bấm gì.");
+    const points: Array<{ x: number; y: number }> = [];
+    const addPoint = (x?: number, y?: number) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`point_invalid: ${op} cần x,y. Chưa bấm gì.`);
+      if (x! < 0 || y! < 0 || x! >= shot.vw || y! >= shot.vh) throw new Error(`point_out_of_image: (${x},${y}) nằm ngoài ảnh ${shot.vw}x${shot.vh}. Chưa bấm gì.`);
+      points.push({ x: Math.round(x! * 10) / 10, y: Math.round(y! * 10) / 10 });
+    };
+    const pointOptional = op === "type" || op === "key";
+    if (!pointOptional || input.x !== undefined || input.y !== undefined) addPoint(input.x, input.y);
+    if (op === "drag") addPoint(input.toX, input.toY);
+    if (op === "type" && (typeof input.text !== "string" || !input.text.length || input.text.length > 2000)) throw new Error("point_invalid: type cần text 1-2000 ký tự. Chưa gõ gì.");
+    if (op === "key" && !/^(?:(?:CTRL|SHIFT|ALT|META)\+){0,3}(?:[A-Z0-9]|F[1-9]|F1[0-2]|ESCAPE|ENTER|TAB|SHIFT_TAB|ARROW_UP|ARROW_DOWN|ARROW_LEFT|ARROW_RIGHT|PAGE_UP|PAGE_DOWN|HOME|END|SPACE|BACKSPACE|DELETE)$/.test(String(input.key ?? "").toUpperCase())) throw new Error("point_key_invalid: key như ENTER, DELETE, ESCAPE, CTRL+Z, CTRL+A, SHIFT+ARROW_RIGHT. Chưa bấm gì.");
+    assertPaymentAction(expectedUrl);
+    const task = resolveTaskRunId(input.taskRunId);
+    const tabGuard = this.guardTabMutation(tab.tabId, task, "coc_coc_point_" + op);
+    let success = false;
+    let risk: CocCocClickRisk = { level: "low", category: "safe_navigation", reason: "Coordinate input on a screenshot.", taskAuthorizationRequired: false };
+    try {
+      const probe = this.pointOutcome(await this.issue(tab.tabId, "browser_command", { ...base, op: "probe", points }, 10_000), "probe");
+      if (Number(probe.vw) !== shot.vw || Number(probe.vh) !== shot.vh) throw new Error(`point_shot_stale: khung trang đổi từ ${shot.vw}x${shot.vh} thành ${probe.vw}x${probe.vh} (đổi cỡ cửa sổ hoặc phóng to); chụp lại. Chưa bấm gì.`);
+      const targets = Array.isArray(probe.targets) ? probe.targets as Array<Record<string, unknown>> : [];
+      if (targets.length !== points.length) throw new Error("point_probe_invalid. Chưa bấm gì.");
+      const levels: Record<CocCocClickRiskLevel, number> = { low: 0, moderate: 1, high: 2, critical: 3 };
+      for (const t of targets) {
+        if (typeof t.frameHost === "string" && t.frameHost) assertPaymentAction(`https://${t.frameHost}/`);
+        const meta = { tag: String(t.tag ?? ""), role: String(t.role ?? ""), name: String(t.name ?? ""), text: String(t.text ?? ""), type: String(t.type ?? ""), href: String(t.href ?? ""), value: "",
+          disabled: t.disabled === true, formAssociated: t.formAssociated === true, download: t.download === true, contentEditable: t.contentEditable === true, bounds: null };
+        const description = [meta.type, meta.name, meta.text, meta.href, String(t.autocomplete ?? "")].join(" ");
+        if (op === "type" || op === "key") this.assertFieldAllowed(meta, description);
+        else if (meta.type === "password" || /one-time-code|cc-number|cc-csc/i.test(String(t.autocomplete ?? ""))) this.assertFieldAllowed(meta, description);
+        const next = this.assessClickMeta(meta);
+        if (levels[next.level] > levels[risk.level]) risk = next;
+      }
+      if (op === "key" && /(?:^|\+)ENTER$/i.test(String(input.key))) {
+        const enter: CocCocClickRisk = { level: "moderate", category: "ordinary_commit", reason: "Enter can submit the focused form.", taskAuthorizationRequired: true };
+        if (levels[enter.level] > levels[risk.level]) risk = enter;
+      }
+      const authorization = this.requireAuthorization(risk, task);
+      const act = this.pointOutcome(await this.issue(tab.tabId, "browser_command", { ...base, op, points, targets, vw: shot.vw, vh: shot.vh,
+        ...(op === "type" ? { text: input.text } : {}), ...(op === "key" ? { key: String(input.key).toUpperCase(), repeat: input.repeat } : {}),
+        ...(op === "wheel" ? { deltaX: input.deltaX ?? 0, deltaY: input.deltaY ?? 0 } : {}),
+        modifiers: input.modifiers, grid, compare: input.compare, mark: input.mark, waitMs: input.waitMs }, 30_000), op);
+      success = true;
+      const vw = Number(act.vw), vh = Number(act.vh), url = String(act.url || expectedUrl);
+      const shotId = this.savePointShot(tab.tabId, url, vw, vh);
+      this.clearTabSelectors(tab.tabId);
+      try { this.store.audit("coc_coc_point", "success", { tabId: tab.tabId, op, points, risk: risk.category, taskRunId: task ?? null, taskAuthorizationId: authorization?.id ?? null }); } catch {}
+      const diff = act.so_sanh as { doi?: boolean; gan_diem?: boolean[] } | null;
+      const hint = diff && diff.doi === false ? "Ảnh trước và sau không khác: có thể bấm trượt hoặc trang chưa kịp vẽ. Xem ảnh, đừng lặp mù." :
+        diff && Array.isArray(diff.gan_diem) && diff.gan_diem.some(v => !v) ? "Trang đổi nhưng không đổi gần điểm bấm: kiểm ảnh xem trúng chưa." : undefined;
+      return { meta: { ok: true, op, da_gui: true, shot_id: shotId, url, rong: vw, cao: vh, so_sanh: act.so_sanh ?? null, ...(hint ? { goi_y: hint } : {}), risk: risk.category }, image: String(act.data || "") };
+    } finally {
+      if (!success) { try { this.store.audit("coc_coc_point", "failure", { tabId: tab.tabId, op, points, taskRunId: task ?? null }); } catch {} }
       tabGuard.releaseEphemeral();
     }
   }

@@ -1,3 +1,8 @@
+## 0.40.0 (19/12/2026)
+
+- coc_coc_point mới (tiện ích 0.5.44): chụp tab rồi bấm, nháy đúp, chuột phải, kéo thả, lăn chuột, gõ chữ Unicode hoặc phím (CTRL+Z, DELETE...) đúng tọa độ trên ảnh, cho Canva và trang vẽ trên canvas. Ảnh được thu về đúng cỡ CSS của trang nên tỉ lệ phóng to/Windows scaling không làm lệch điểm; mỗi tọa độ gắn shot_id, trang đổi địa chỉ hay đổi khung thì từ chối trước khi bấm. Chạy qua debugger của tab, không đụng chuột/bàn phím thật. Sau mỗi lần làm trả ảnh sau, shot_id mới và so_sanh (có đổi không, % đổi, vùng đổi, có đổi gần điểm bấm không). Thứ nằm dưới điểm bấm vẫn qua đủ luật chặn cũ; gõ vào ô nhạy cảm hoặc ô trong khung khác nguồn bị từ chối. grid:100 vẽ lưới có số để chọn tọa độ.
+- Gộp luôn các sửa tiện ích 0.5.38–0.5.43 (dom-bridge.js) trước đây chưa commit.
+
 ## 0.39.4 (19/12/2026)
 
 - Luật chặn thanh toán bớt bắt nhầm (19/12 không sửa được ô chữ Canva chỉ vì ô có chữ "Alipay"). Giờ chỉ chặn theo việc control làm: bấm nút/link thanh toán, đặt mua, chuyển tiền, xác nhận giao dịch; link tới cổng thanh toán; gõ vào ô số thẻ, CVV, số tài khoản, số tiền chuyển; ô mật khẩu/OTP như cũ. Chữ trong ô soạn, ô văn bản, thiết kế Canva (Alipay, WeChat Pay, MoMo, "thanh toán"...) không còn bị chặn. Tên cổng thanh toán trong lệnh terminal chỉ chặn khi lệnh gọi mạng, mở địa chỉ hay chạy chương trình (tìm chữ trong mã nguồn không còn bị chặn).

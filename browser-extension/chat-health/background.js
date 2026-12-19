@@ -837,6 +837,193 @@ async function executeRealClick(command,tabId){
   }
 }
 
+// 0.5.44: input by screenshot coordinates (Canva and other canvas apps). The image the AI sees is
+// resized to the tab's CSS viewport, so one image pixel is one CSS pixel whatever the page zoom or
+// Windows scaling. Mouse and keys go through the tab's debugger: no OS pointer, no focus change.
+const POINT_MOD_BITS={ALT:1,CTRL:2,META:4,SHIFT:8};
+const POINT_COMMANDS={'CTRL+Z':'undo','CTRL+Y':'redo','CTRL+SHIFT+Z':'redo','CTRL+A':'selectAll','CTRL+C':'copy','CTRL+X':'cut','CTRL+V':'paste'};
+function pointKeyEvents(combo){
+  const parts=String(combo||'').toUpperCase().split('+').map(s=>s.trim()).filter(Boolean);
+  const base=parts.pop();let modifiers=0;
+  for(const m of parts){if(!POINT_MOD_BITS[m])throw new Error('point_key_invalid');modifiers|=POINT_MOD_BITS[m];}
+  let spec;
+  if(Object.hasOwn(REAL_KEY_MAP,base))spec=REAL_KEY_MAP[base];
+  else if(/^[A-Z]$/.test(base))spec=[base.toLowerCase(),'Key'+base,base.charCodeAt(0)];
+  else if(/^[0-9]$/.test(base))spec=REAL_KEY_MAP['DIGIT_'+base];
+  else if(/^F([1-9]|1[0-2])$/.test(base))spec=[base,base,111+Number(base.slice(1))];
+  if(!spec)throw new Error('point_key_invalid');
+  const [domKey,code,vk,extra=0]=spec;modifiers|=extra;
+  const common={key:modifiers&8&&domKey.length===1?domKey.toUpperCase():domKey,code,windowsVirtualKeyCode:vk,nativeVirtualKeyCode:vk,modifiers};
+  const plain=(modifiers&~8)===0;
+  const text=domKey==='Enter'?'\r':plain&&domKey.length===1?common.key:'';
+  const command=POINT_COMMANDS[parts.concat(base).join('+')];
+  return [{...common,type:text?'keyDown':'rawKeyDown',...(text?{text,unmodifiedText:text}:{}),...(command?{commands:[command]}:{})},{...common,type:'keyUp'}];
+}
+// What sits under a point, in the page. Same-origin frames are entered; another origin is reported as such.
+function pointProbe(points){
+  const meta=el=>{
+    const pick=el.closest?.('a,button,input,textarea,select,label,[role],[contenteditable="true"],[tabindex]')||el;
+    const tag=String(pick.tagName||'').toLowerCase(),text=String(pick.innerText||pick.value||'').replace(/\s+/g,' ').trim();
+    return {tag,role:String(pick.getAttribute?.('role')||''),name:String(pick.getAttribute?.('aria-label')||pick.getAttribute?.('name')||pick.getAttribute?.('title')||pick.getAttribute?.('placeholder')||'').slice(0,200),
+      text:['body','html'].includes(tag)?'':text.slice(0,200),type:String(pick.type||'').toLowerCase().slice(0,40),href:String(pick.href||'').slice(0,500),value:'',
+      disabled:Boolean(pick.disabled),formAssociated:Boolean(pick.form),download:Boolean(pick.hasAttribute?.('download')),contentEditable:Boolean(pick.isContentEditable),
+      autocomplete:String(pick.getAttribute?.('autocomplete')||'').slice(0,60)};
+  };
+  const at=(doc,x,y,depth)=>{
+    let el=doc.elementFromPoint(x,y);
+    while(el&&el.shadowRoot&&depth<8){const inner=el.shadowRoot.elementFromPoint(x,y);if(!inner||inner===el)break;el=inner;depth++;}
+    if(!el)return {tag:'',role:'',name:'',text:'',type:'',href:'',value:'',disabled:false,formAssociated:false,download:false,contentEditable:false,autocomplete:'',empty:true};
+    if(/^(IFRAME|FRAME)$/.test(el.tagName)&&depth<4){
+      const r=el.getBoundingClientRect();
+      try{const d=el.contentDocument;if(d)return {...at(d,x-r.left-el.clientLeft,y-r.top-el.clientTop,depth+1),frame:true};}catch{}
+      let host='';try{host=new URL(el.src,location.href).host;}catch{}
+      return {...meta(el),frame:true,crossOrigin:true,frameHost:host};
+    }
+    return meta(el);
+  };
+  return {vw:innerWidth,vh:innerHeight,dpr:devicePixelRatio,url:location.href,targets:points.map(p=>at(document,p.x,p.y,0))};
+}
+// The focused field after a click, for the type guard. Another-origin frame: unknown, so refused.
+function pointFocus(){
+  let el=document.activeElement,depth=0;
+  while(el&&/^(IFRAME|FRAME)$/.test(el.tagName)&&depth<4){try{const d=el.contentDocument;if(!d)return {frame:true};el=d.activeElement;depth++;}catch{return {frame:true};}}
+  while(el&&el.shadowRoot&&el.shadowRoot.activeElement&&depth<12){el=el.shadowRoot.activeElement;depth++;}
+  if(!el)return {none:true};
+  const hints=[el.type,el.name,el.id,el.getAttribute?.('autocomplete'),el.getAttribute?.('aria-label'),el.getAttribute?.('placeholder')].join(' ');
+  return {tag:String(el.tagName||'').toLowerCase(),editable:Boolean(el.isContentEditable||/^(INPUT|TEXTAREA)$/.test(el.tagName)),
+    sensitive:/password|passcode|otp|cvv|cvc|card|bank|routing|secret|one-time-code|cc-number|cc-csc|cc-exp|file/i.test(hints)};
+}
+async function pointBlobBase64(blob){
+  const bytes=new Uint8Array(await blob.arrayBuffer());let s='';
+  for(let i=0;i<bytes.length;i+=0x8000)s+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000));
+  return btoa(s);
+}
+// One capture of the viewport, resized to CSS pixels.
+async function pointCapture(send,bounded){
+  const v=await bounded(send('Runtime.evaluate',{expression:'[innerWidth,innerHeight,devicePixelRatio,location.href]',returnByValue:true}));
+  const [vw,vh,dpr,url]=v?.result?.value||[];
+  if(!(vw>0&&vh>0))throw new Error('point_viewport_unreadable');
+  const shot=await bounded(send('Page.captureScreenshot',{format:'png'}),8000);
+  if(!shot?.data)throw new Error('point_capture_empty');
+  const bmp=await createImageBitmap(await (await fetch('data:image/png;base64,'+shot.data)).blob());
+  return {bmp,vw,vh,dpr,url,deviceW:bmp.width,deviceH:bmp.height};
+}
+function pointGray(cap,w,h){
+  const c=new OffscreenCanvas(w,h),g=c.getContext('2d',{willReadFrequently:true});
+  g.drawImage(cap.bmp,0,0,w,h);const d=g.getImageData(0,0,w,h).data,out=new Uint8Array(w*h);
+  for(let i=0;i<w*h;i++)out[i]=(d[i*4]*3+d[i*4+1]*6+d[i*4+2])/10;
+  return out;
+}
+// Where the page changed between two captures, in CSS pixels.
+function pointDiff(a,b,points){
+  const w=Math.max(16,Math.min(320,Math.round(a.vw/4))),h=Math.max(16,Math.round(w*a.vh/a.vw)),sx=a.vw/w,sy=a.vh/h;
+  const ga=pointGray(a,w,h),gb=pointGray(b,w,h);
+  let n=0,x0=w,y0=h,x1=-1,y1=-1;const near=points.map(()=>0);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    if(Math.abs(ga[y*w+x]-gb[y*w+x])<=18)continue;
+    n++;if(x<x0)x0=x;if(y<y0)y0=y;if(x>x1)x1=x;if(y>y1)y1=y;
+    points.forEach((p,i)=>{if(Math.hypot(x*sx-p.x,y*sy-p.y)<=60)near[i]++;});
+  }
+  return {thay_doi_pct:Math.round(n*10000/(w*h))/100,vung:n?{x:Math.round(x0*sx),y:Math.round(y0*sy),w:Math.round((x1-x0+1)*sx),h:Math.round((y1-y0+1)*sy)}:null,
+    gan_diem:near.map(c=>c>0),doi:n>0};
+}
+// Draw the capture at CSS size, with an optional labelled grid and the points that were used.
+async function pointImage(cap,grid,marks){
+  const c=new OffscreenCanvas(cap.vw,cap.vh),g=c.getContext('2d');
+  g.drawImage(cap.bmp,0,0,cap.vw,cap.vh);
+  if(grid>=20){
+    g.lineWidth=1;g.font='bold 11px sans-serif';
+    for(let x=grid;x<cap.vw;x+=grid){g.strokeStyle='rgba(255,0,170,0.45)';g.beginPath();g.moveTo(x+0.5,0);g.lineTo(x+0.5,cap.vh);g.stroke();}
+    for(let y=grid;y<cap.vh;y+=grid){g.strokeStyle='rgba(255,0,170,0.45)';g.beginPath();g.moveTo(0,y+0.5);g.lineTo(cap.vw,y+0.5);g.stroke();}
+    const label=(t,x,y)=>{const w=g.measureText(t).width+4;g.fillStyle='rgba(255,255,255,0.85)';g.fillRect(x,y,w,13);g.fillStyle='#c00080';g.fillText(t,x+2,y+11);};
+    for(let x=grid;x<cap.vw;x+=grid)label(String(x),x+2,1);
+    for(let y=grid;y<cap.vh;y+=grid)label(String(y),1,y+2);
+  }
+  for(const p of marks||[]){
+    g.strokeStyle='#ff2020';g.lineWidth=2;g.beginPath();g.arc(p.x,p.y,7,0,Math.PI*2);g.moveTo(p.x-12,p.y);g.lineTo(p.x+12,p.y);g.moveTo(p.x,p.y-12);g.lineTo(p.x,p.y+12);g.stroke();
+  }
+  return pointBlobBase64(await c.convertToBlob({type:'image/jpeg',quality:0.8}));
+}
+async function executePointInput(command,tabId){
+  const p=command.payload||{},target={tabId};
+  let attached=false,focusEmulated=false,release=null,sent=false;
+  const fail=(error,detail)=>({ok:false,error,da_gui:sent?'khong_ro':false,...(detail?{detail:String(detail).slice(0,300)}:{})});
+  const bounded=(promise,ms=3000)=>Promise.race([promise,sleep(ms).then(()=>{throw new Error('page_not_responding');})]);
+  const send=(method,args)=>chrome.debugger.sendCommand(target,method,args);
+  const evaluate=async expr=>{const r=await bounded(send('Runtime.evaluate',{expression:expr,returnByValue:true}));if(r.exceptionDetails)throw new Error('point_eval_failed');return r.result?.value;};
+  try{
+    const op=String(p.op||'');
+    if(typeof p.expectedUrl!=='string'||!/^https?:\/\//i.test(p.expectedUrl))return fail('point_invalid');
+    const points=Array.isArray(p.points)?p.points:[];
+    if(points.length>2||!points.every(q=>Number.isFinite(q?.x)&&Number.isFinite(q?.y)))return fail('point_invalid');
+    const fresh=async()=>{const t=await chrome.tabs.get(tabId);return !t.discarded&&t.url===p.expectedUrl&&Number(command.expiresAt)>Date.now();};
+    if(!await fresh())return fail('point_not_sent:url_changed_or_expired');
+    release=await protectTab(await chrome.tabs.get(tabId));
+    await ensureAgentVisibleIfOwned(tabId);
+    try{attached=await sharedDebuggerAttach(target);}
+    catch(error){return fail(/already attached|another debugger|being debugged/i.test(String(error?.message||error))?'debugger_busy':'debugger_unavailable');}
+    await send('Emulation.setFocusEmulationEnabled',{enabled:true});focusEmulated=true;
+    if(op==='probe')return {ok:true,...await evaluate('('+pointProbe.toString()+')('+JSON.stringify(points)+')')};
+    const grid=Number.isFinite(p.grid)?Math.max(0,Math.min(400,Math.round(p.grid))):0;
+    if(op==='shot'){
+      const cap=await pointCapture(send,bounded);
+      if(cap.url!==p.expectedUrl)return fail('point_not_sent:url_changed');
+      return {ok:true,vw:cap.vw,vh:cap.vh,dpr:cap.dpr,deviceW:cap.deviceW,deviceH:cap.deviceH,data:await pointImage(cap,grid,[])};
+    }
+    // Same targets as the probe the server approved, and the same viewport as the screenshot.
+    const now=await evaluate('('+pointProbe.toString()+')('+JSON.stringify(points)+')');
+    if(now.vw!==p.vw||now.vh!==p.vh)return fail('point_not_sent:viewport_changed','chụp lại ảnh rồi chọn tọa độ mới');
+    if(JSON.stringify(now.targets)!==JSON.stringify(p.targets))return fail('point_not_sent:target_changed','thứ dưới điểm bấm đã đổi; chụp lại');
+    if(!await fresh())return fail('point_not_sent:url_changed_or_expired');
+    const before=p.compare===false?null:await pointCapture(send,bounded);
+    const mods=Array.isArray(p.modifiers)?p.modifiers.reduce((a,m)=>a|(POINT_MOD_BITS[String(m).toUpperCase()]||0),0):0;
+    const mouse=(type,q,extra={})=>bounded(send('Input.dispatchMouseEvent',{type,x:q.x,y:q.y,modifiers:mods,...extra}));
+    const click=async(q,button='left',count=1)=>{
+      const bit=button==='right'?2:1;
+      await mouse('mouseMoved',q,{button:'none'});
+      for(let c=1;c<=count;c++){sent=true;await mouse('mousePressed',q,{button,buttons:bit,clickCount:c});await mouse('mouseReleased',q,{button,buttons:0,clickCount:c});}
+    };
+    if(op==='click')await click(points[0]);
+    else if(op==='double_click')await click(points[0],'left',2);
+    else if(op==='right_click')await click(points[0],'right');
+    else if(op==='move'){sent=true;await mouse('mouseMoved',points[0],{button:'none'});}
+    else if(op==='wheel'){sent=true;await mouse('mouseWheel',points[0],{deltaX:Number(p.deltaX)||0,deltaY:Number(p.deltaY)||0});}
+    else if(op==='drag'){
+      const [a,b]=points;if(!b)return fail('point_invalid');
+      const steps=Math.max(4,Math.min(40,Math.round(Math.hypot(b.x-a.x,b.y-a.y)/12)));
+      await mouse('mouseMoved',a,{button:'none'});sent=true;
+      await mouse('mousePressed',a,{button:'left',buttons:1,clickCount:1});
+      await sleep(60);
+      for(let i=1;i<=steps;i++){await mouse('mouseMoved',{x:a.x+(b.x-a.x)*i/steps,y:a.y+(b.y-a.y)*i/steps},{button:'left',buttons:1});await sleep(12);}
+      await sleep(60);
+      await mouse('mouseReleased',b,{button:'left',buttons:0,clickCount:1});
+    }else if(op==='type'||op==='key'){
+      if(points[0]){await click(points[0]);await sleep(150);}
+      const focus=await evaluate('('+pointFocus.toString()+')()');
+      if(focus?.frame||focus?.sensitive)return fail('point_type_refused:'+(focus.frame?'frame_khac_nguon':'truong_nhay_cam'));
+      if(op==='type'){
+        const text=String(p.text||'');
+        if(!text||text.length>2000||/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(text))return fail('point_invalid');
+        if(!focus?.editable)return fail('point_type_refused:khong_co_o_nhap','bấm (hoặc nháy đúp) vào ô chữ trước');
+        sent=true;await bounded(send('Input.insertText',{text}),8000);
+      }else{
+        const events=pointKeyEvents(p.key),repeat=Math.max(1,Math.min(50,Number(p.repeat)||1));
+        for(let i=0;i<repeat;i++)for(const ev of events){sent=true;await bounded(send('Input.dispatchKeyEvent',ev));}
+      }
+    }else return fail('point_invalid');
+    await sleep(Math.max(100,Math.min(5000,Number(p.waitMs)||600)));
+    const after=await pointCapture(send,bounded);
+    const marks=op==='drag'?points:points.slice(0,1);
+    return {ok:true,da_gui:true,url:after.url,vw:after.vw,vh:after.vh,dpr:after.dpr,
+      so_sanh:before?pointDiff(before,after,marks):null,data:await pointImage(after,grid,p.mark===false?[]:marks)};
+  }catch(error){return fail(sent?'point_outcome_unknown':'point_failed',error?.message||error);}
+  finally{
+    if(focusEmulated&&!visibilityHolds.has(tabId))await bounded(send('Emulation.setFocusEmulationEnabled',{enabled:false})).catch(()=>{});
+    await sharedDebuggerDetach(target,attached);
+    if(release)await release().catch(()=>{});
+  }
+}
+
 // A native dialog is browser UI, not a DOM control. Never activate its tab.
 function dialogMissing(error) {
   return /no (?:javascript )?dialog(?: is)? (?:showing|open)|no dialog/i.test(String(error?.message || error));
@@ -1159,6 +1346,7 @@ async function executeBackgroundCommand(command) {
   if (action === 'save_image') return executeSaveImage(command, tabId);
   if (action === 'real_keys') return executeRealKeys(command, tabId);
   if (action === 'real_click') return executeRealClick(command, tabId);
+  if (action === 'point_input') return executePointInput(command, tabId);
   if (action === 'handle_dialog') return executeHandleDialog(command, tabId);
   // Check current browser state immediately before any background mutation;
   // cached server state cannot authorize a moved or newly active host tab.

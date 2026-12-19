@@ -1,7 +1,7 @@
 (() => {
   // Retain the legacy pulse protocol version; the script revision is separate.
   const BRIDGE_VERSION = '0.4.1';
-  const SCRIPT_VERSION = '0.4.16';
+  const SCRIPT_VERSION = '0.4.22';
   if ((location.hostname === '127.0.0.1' || location.hostname === 'localhost') && location.port === '39100') return;
   const root = document.documentElement;
   if (!root || globalThis.__nhdCocCocDomBridgeVersion === SCRIPT_VERSION) return;
@@ -27,7 +27,12 @@
     return { roots, docs };
   }
   function deepQueryAll(selector) { const seen = new Set(), found = []; for (const current of openRoots().roots) { let nodes=[]; try { nodes=[...current.querySelectorAll(selector)]; } catch {} for (const node of nodes) if (!seen.has(node)) { seen.add(node); found.push(node); } } return found; }
-  function visible(el) { try { const style=getComputedStyle(el), rect=el.getBoundingClientRect(); return style.display!=='none' && style.visibility!=='hidden' && Number(style.opacity||1)>0 && rect.width>0 && rect.height>0; } catch { return false; } }
+  // v0.4.17: a background tab in a minimized/hidden window has a 0x0 viewport, so block-level controls
+  // (ng-zorro nz-select, ng-select, ...) lay out with width 0 and were dropped as invisible; only inputs
+  // with an intrinsic width survived. With a collapsed viewport, a rendered element (it has client rects
+  // and no hidden ancestor) counts as visible.
+  function viewportCollapsed() { try { return (window.innerWidth||0)<2 || (window.innerHeight||0)<2; } catch { return false; } }
+  function visible(el) { try { const style=getComputedStyle(el); if(style.display==='none'||style.visibility==='hidden'||Number(style.opacity||1)<=0)return false; const rect=el.getBoundingClientRect(); if(rect.width>0&&rect.height>0)return true; if(!viewportCollapsed()||!el.getClientRects().length)return false; for(let n=el.parentElement;n&&n!==document.body;n=n.parentElement){ const ps=getComputedStyle(n); if(ps.display==='none'||ps.visibility==='hidden'||Number(ps.opacity||1)<=0&&!/cdk-overlay|ant-select-dropdown|dropdown/i.test(String(n.className||'')))return false; } return true; } catch { return false; } }
   // v0.4.13: frames. The top frame is the only one the harness talks to; a frame from another
   // origin answers through the background (frameId), and its selector ids carry that frame: cocsel-f<id>-.
   const IS_TOP = (() => { try { return !window.top || window === window.top; } catch { return true; } })();
@@ -68,17 +73,18 @@
   function controlMeta(el, selectorId) {
     const rect=el.getBoundingClientRect(), tag=String(el.tagName||'').toLowerCase(), type=String(('type' in el ? el.type : el.getAttribute?.('type'))||'').toLowerCase(), role=safeText(el.getAttribute?.('role'),100), name=safeText(el.getAttribute?.('aria-label')||el.getAttribute?.('alt')||el.getAttribute?.('title')||el.getAttribute?.('name')||el.getAttribute?.('placeholder'),300), text=safeText(el.innerText||el.textContent,500), href=safeText(el.href||'',5000);
     const sensitive=type==='password'||type==='file'||/\b(password|passcode|otp|cvv|cvc|card|bank|routing|secret|token)\b/i.test(`${name} ${text}`); const value=sensitive?'':safeText(('value' in el ? el.value : ''),500);
-    const custom=isCustomSelect(el), picker=!custom&&tag==='input'&&datePickerOf(el);
-    return { selectorId,tag,role:custom&&!role?'combobox':role,name:(custom||picker)&&!name?fieldLabel(el,false):name,text,type:custom&&!type?'custom-select':(picker&&(!type||type==='text')?'date-picker':type),href,value:custom?displayedChoice(el):value,disabled:Boolean(el.disabled||el.getAttribute?.('aria-disabled')==='true'||(custom&&customDisabled(el))),formAssociated:Boolean('form' in el&&el.form),download:Boolean(el.hasAttribute?.('download')),contentEditable:Boolean(el.isContentEditable),bounds:{x:rect.x,y:rect.y,width:rect.width,height:rect.height} };
+    const custom=isCustomSelect(el), picker=!custom&&tag==='input'&&datePickerOf(el), toggle=(type==='checkbox'||type==='radio')?toggleWrapper(el):null;
+    return { selectorId,tag,role:custom&&!role?'combobox':role,name:(custom||picker)?(fieldLabel(el,false)||name):(toggle&&!name?safeText(toggle.innerText||toggle.textContent,300):name),text,type:custom&&!type?'custom-select':(picker&&(!type||type==='text')?'date-picker':type),href,value:custom?displayedChoice(el):((type==='checkbox'||type==='radio')?(el.checked?'checked':'unchecked'):value),disabled:Boolean(el.disabled||el.getAttribute?.('aria-disabled')==='true'||(custom&&customDisabled(el))),formAssociated:Boolean('form' in el&&el.form),download:Boolean(el.hasAttribute?.('download')),contentEditable:Boolean(el.isContentEditable),bounds:{x:rect.x,y:rect.y,width:rect.width,height:rect.height} };
   }
 
+  // v0.4.18: VNPT Invoice uses an ng-zorro fork (vnpt-select / .oneui-select-*), added to the lists below.
   // v0.4.12: custom dropdowns (ng-zorro/AntD/ng-select/Material/Select2/Kendo/Element/PrimeNG), date pickers,
   // and toasts that vanish before anyone reads them.
   const fold = value => String(value||'').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[đĐ]/g,'d').toLowerCase().replace(/\s+/g,' ').trim();
-  const CUSTOM_SELECT_ROOTS = 'nz-select,.ant-select,ng-select,.ng-select,mat-select,.mat-mdc-select,.mat-select,.select2-container,.k-dropdown,.k-dropdownlist,.k-combobox,.el-select,.v-select,.p-dropdown,.p-select,.choices';
-  const CUSTOM_SELECT_TRIGGER = '.ant-select-selector,.ng-select-container,.mat-mdc-select-trigger,.mat-select-trigger,.select2-selection,.k-input-inner,.k-input,.el-select__wrapper,.el-input__inner,.p-dropdown-label,.p-select-label,.vs__dropdown-toggle,.choices__inner';
-  const SELECTED_ITEM = '.ant-select-selection-item,.ng-value,.mat-mdc-select-value-text,.mat-select-value-text,.select2-selection__rendered,.k-input-value-text,.el-select__selected-item,.el-select__placeholder:not(.is-transparent),.p-dropdown-label:not(.p-placeholder),.p-select-label:not(.p-placeholder),.vs__selected,.choices__item--selectable';
-  const OPTION_SELECTOR = '[role="option"],.ant-select-item-option,nz-option-item,.ng-option,mat-option,.mat-mdc-option,.select2-results__option,.k-list-item,.el-select-dropdown__item,.p-dropdown-item,.p-select-option,.choices__item--choice,.vs__dropdown-option';
+  const CUSTOM_SELECT_ROOTS = 'nz-select,.ant-select,vnpt-select,.oneui-select,ng-select,.ng-select,mat-select,.mat-mdc-select,.mat-select,.select2-container,.k-dropdown,.k-dropdownlist,.k-combobox,.el-select,.v-select,.p-dropdown,.p-select,.choices';
+  const CUSTOM_SELECT_TRIGGER = '.ant-select-selector,.oneui-select-selector,.ng-select-container,.mat-mdc-select-trigger,.mat-select-trigger,.select2-selection,.k-input-inner,.k-input,.el-select__wrapper,.el-input__inner,.p-dropdown-label,.p-select-label,.vs__dropdown-toggle,.choices__inner';
+  const SELECTED_ITEM = '.ant-select-selection-item,.oneui-select-selection-item,.ng-value,.mat-mdc-select-value-text,.mat-select-value-text,.select2-selection__rendered,.k-input-value-text,.el-select__selected-item,.el-select__placeholder:not(.is-transparent),.p-dropdown-label:not(.p-placeholder),.p-select-label:not(.p-placeholder),.vs__selected,.choices__item--selectable';
+  const OPTION_SELECTOR = '[role="option"],.ant-select-item-option,nz-option-item,.oneui-select-item-option,vnpt-option-item,.ng-option,mat-option,.mat-mdc-option,.select2-results__option,.k-list-item,.el-select-dropdown__item,.p-dropdown-item,.p-select-option,.choices__item--choice,.vs__dropdown-option';
   const DATE_ROOTS = '.ant-picker,nz-date-picker,nz-range-picker,nz-time-picker,nz-month-picker,nz-year-picker,.k-datepicker,.k-dateinput,.k-datetimepicker,.el-date-editor,.react-datepicker__input-container,.p-calendar,.p-datepicker,.mat-datepicker-input,[class*="datepicker"],[class*="date-picker"]';
   const TOAST_SELECTOR = '.ant-message-notice,.ant-notification-notice,.ngx-toastr,.toast,.toast-message,#toast-container>div,[role="alert"],[role="status"],[aria-live="assertive"],.el-message,.el-notification,.swal2-popup,.Toastify__toast,.mat-mdc-snack-bar-container,.mat-snack-bar-container,.p-toast-message,.notyf__toast,.noty_bar,.iziToast,.jq-toast-single,.k-notification';
   const FORM_ERROR_SELECTOR = '.ant-form-item-explain-error,.invalid-feedback,.mat-mdc-form-field-error,.mat-error,.el-form-item__error,.field-validation-error,.p-error,.error-message,.text-danger,[class*="error-msg"]';
@@ -128,8 +134,13 @@
     if(!options.length){ mouseSeq(trigger,['click']); options=await waitOptions(root,700,before); }
     const input=root.querySelector('input:not([type="hidden"])');
     if(!options.length){ (input||trigger).focus?.(); keySeq(input||trigger,'ArrowDown',['keydown','keyup']); options=await waitOptions(root,700,before); }
-    if(!options.length)throw new Error('dropdown_not_opened: the list did not open; inspect again and retry once, or ask the user.');
-    let found=matchOption(options,wanted);
+    if(!options.length){
+      // v0.4.20: an open list with no options (ng-zorro/oneui "Trống", ng-select "No items found") is not a click failure.
+      const empty=deepQueryAll('.ant-select-item-empty,.oneui-select-item-empty,nz-embed-empty,vnpt-embed-empty,.ng-dropdown-panel .ng-option-disabled,.select2-results__message,.el-select-dropdown__empty,.p-dropdown-empty-message,.k-nodata,.vs__no-options').find(visible);
+      if(empty||isOpen(root)){ closeDropdown(root,input,trigger); throw new Error('dropdown_empty: the list opened but has no options'+(empty?' ("'+safeText(empty.innerText,80)+'")':'')+'; the site has nothing to choose here yet.'); }
+      throw new Error('dropdown_not_opened: the list did not open; inspect again and retry once, or ask the user.');
+    }
+    let found=matchOption(options,wanted); const initialTexts=options.map(optionText).filter(Boolean);
     if(!found.match&&!found.ambiguous&&input&&!input.readOnly&&visible(input)!==false){ input.focus?.(); setNativeValue(input,wanted); try{input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:wanted}));}catch{input.dispatchEvent(new Event('input',{bubbles:true}));} await sleep(450); options=freshOptions(root,before); found=matchOption(options,wanted); }
     if(!found.match&&!found.ambiguous&&options.length){
       // Virtual lists render only what is on screen: scroll the list and look again.
@@ -138,7 +149,7 @@
       for(let i=0;box&&i<30&&!found.match&&!found.ambiguous;i+=1){ const top=box.scrollTop; box.scrollTop=top+Math.max(80,box.clientHeight-20); box.dispatchEvent(new Event('scroll',{bubbles:true})); await sleep(90); options=freshOptions(root,before); options.forEach(o=>seen.add(optionText(o))); found=matchOption(options,wanted); if(box.scrollTop===top)break; }
       if(!found.match&&!found.ambiguous)options=[...seen].map(text=>({text}));
     }
-    if(!found.match){ const list=found.ambiguous||options.map(o=>o.text||optionText(o)).filter(Boolean).slice(0,40); closeDropdown(root,input,trigger); throw new Error((found.ambiguous?'option_ambiguous':'option_not_found')+': "'+safeText(wanted,100)+'". Options: '+list.join(' | ')); }
+    if(!found.match){ const typed=options.map(o=>o.text||optionText(o)).filter(Boolean); const list=found.ambiguous||(typed.length?typed:initialTexts).slice(0,40); closeDropdown(root,input,trigger); throw new Error((found.ambiguous?'option_ambiguous':'option_not_found')+': "'+safeText(wanted,100)+'". Options: '+list.join(' | ')); }
     const chosen=optionText(found.match);
     found.match.scrollIntoView?.({block:'nearest'});
     mouseSeq(found.match,['pointerover','mouseover','mouseenter','mousemove','pointerdown','mousedown','pointerup','mouseup','click']);
@@ -186,9 +197,12 @@
   function recentMessages(since) { return transientMessages.filter(t=>t.at>=since).map(t=>({text:t.text,kind:t.kind,ms:t.at-since})); }
   // A field's label: its own attributes, its form label, or the header of its table column.
   function fieldLabel(e, fallbackText=true) {
-    const own=e.getAttribute?.('aria-label')||e.getAttribute?.('placeholder')||e.querySelector?.('input[placeholder]')?.getAttribute('placeholder')||e.getAttribute?.('formcontrolname')||e.getAttribute?.('name');
+    const own=e.getAttribute?.('aria-label')||e.getAttribute?.('placeholder')||e.querySelector?.('input[placeholder]')?.getAttribute('placeholder');
     if(own)return safeText(own,120);
-    try { const item=e.closest('.ant-form-item,.form-group,.mat-mdc-form-field,.el-form-item,.p-field'); const label=item?.querySelector('label,.ant-form-item-label'); if(label&&safeText(label.innerText,120))return safeText(label.innerText,120); } catch {}
+    // v0.4.20: the visible form label beats formcontrolname/name (VNPT: "Loại hóa đơn" instead of "type").
+    try { const item=e.closest('.ant-form-item,.oneui-form-item,.form-group,.mat-mdc-form-field,.el-form-item,.p-field'); const label=item?.querySelector('label,.ant-form-item-label,.oneui-form-item-label,.label-text'); if(label&&!label.contains(e)&&safeText(label.innerText,120))return safeText(label.innerText,120).replace(/\s*\*$/,''); } catch {}
+    const key=e.getAttribute?.('formcontrolname')||e.getAttribute?.('name');
+    if(key)return safeText(key,120);
     try { const cell=e.closest('td,[role="gridcell"],[role="cell"]'), table=cell?.closest('table,[role="grid"],[role="table"]'); if(cell&&table){ const row=cell.parentElement; const index=[...row.children].indexOf(cell); const head=table.querySelector('thead tr:last-child')||table.querySelector('[role="row"]'); const th=head?.children?.[index]; if(th&&th!==cell)return safeText('cột '+th.innerText,120); } } catch {}
     return fallbackText?safeText(e.innerText,80):'';
   }
@@ -200,8 +214,24 @@
     const sample=[...now.invalid].slice(0,10).map(e=>{ const r=e.getBoundingClientRect(); return {tag:String(e.tagName||'').toLowerCase(),name:fieldLabel(e),x:Math.round(r.x),y:Math.round(r.y)}; });
     return {loi:errors,o_khong_hop_le:now.invalid.size,o_moi_bi_loi:added.length,mau:sample};
   }
+  // v0.4.17: read-only DOM outline for diagnosing unknown widgets: inspect query "@dom <visible text>" returns
+  // the tag/class/role skeleton around the deepest element containing that text (chunks in href).
+  function domOutline(payload={}) {
+    const wanted=fold(String(payload.query||'').slice(4)), up=Math.max(0,Math.min(Number(payload.limit)||3,8));
+    const hits=deepQueryAll('body *').filter(el=>!['SCRIPT','STYLE'].includes(el.tagName)&&fold(el.textContent).includes(wanted));
+    const deepest=hits.filter(el=>![...el.children].some(c=>hits.includes(c))).slice(0,3);
+    const line=(el,d)=>{ const cls=String(el.className?.baseVal??el.className??'').trim().replace(/\s+/g,'.'); const attrs=['role','aria-expanded','aria-haspopup','formcontrolname','placeholder','title','type','tabindex'].map(a=>el.getAttribute?.(a)!=null?`${a}=${safeText(el.getAttribute(a),40)}`:'').filter(Boolean).join(' '); const own=[...el.childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent).join(' '); return '  '.repeat(d)+el.tagName.toLowerCase()+(cls?'.'+cls.slice(0,120):'')+(attrs?` [${attrs}]`:'')+(safeText(own,60)?` "${safeText(own,60)}"`:''); };
+    const walk=(el,d,out)=>{ if(out.length>400||d>12)return; out.push(line(el,d)); for(const c of el.children)if(!['SCRIPT','STYLE','svg'].includes(c.tagName))walk(c,d+1,out); };
+    const controls=[];
+    for(const hit of deepest){ let top=hit; for(let i=0;i<up&&top.parentElement&&top.parentElement!==document.body;i+=1)top=top.parentElement; const out=[]; walk(top,0,out); const text=out.join('\n'); for(let i=0;i<text.length&&controls.length<20;i+=4900){ const selectorId=randomSelectorId(); selectors.set(selectorId,{element:top,expiresAt:Date.now()+SELECTOR_TTL_MS,identity:{tag:'dom-outline',type:'',name:'',href:''}}); controls.push({selectorId,tag:'dom-outline',role:'',name:safeText(hit.tagName,60),text:'',type:'',href:text.slice(i,i+4900),value:'',disabled:true,formAssociated:false,download:false,contentEditable:false,bounds:null}); } }
+    return {page:pageInfo(),controls,total:controls.length,truncated:false};
+  }
+  // v0.4.22: styled checkboxes/radios (ant/oneui/Material): the real input is transparent or 0-size and
+  // the visible part is its wrapper. Keep the input as the control, named by the wrapper text.
+  function toggleWrapper(el) { try { if(String(el.tagName).toLowerCase()!=='input'||!/^(checkbox|radio)$/i.test(el.type||''))return null; const w=el.closest('label,.ant-checkbox-wrapper,.oneui-checkbox-wrapper,.ant-radio-wrapper,.oneui-radio-wrapper,.mat-mdc-checkbox,.mat-checkbox,.el-checkbox,.p-checkbox,[role="checkbox"]'); return w&&visible(w)?w:null; } catch { return null; } }
   function inspect(payload={}) {
-    pruneSelectors(); const query=safeText(payload.query,500).toLowerCase(), limit=Math.max(1,Math.min(Number(payload.limit||200),500)); const nodes=deepQueryAll('a,button,input,textarea,select,[role],[contenteditable="true"],[tabindex],img,[aria-haspopup],'+CUSTOM_SELECT_ROOTS).filter(el=>el.getAttribute('role')!=='scrollbar'&&visible(el)).slice(0,2500); const matches=[], fq=fold(query);
+    if(String(payload.query||'').startsWith('@dom '))return domOutline(payload);
+    pruneSelectors(); const query=safeText(payload.query,500).toLowerCase(), limit=Math.max(1,Math.min(Number(payload.limit||200),500)); const nodes=deepQueryAll('a,button,input,textarea,select,[role],[contenteditable="true"],[tabindex],img,[aria-haspopup],'+CUSTOM_SELECT_ROOTS).filter(el=>el.getAttribute('role')!=='scrollbar'&&(visible(el)||toggleWrapper(el))).slice(0,2500); const matches=[], fq=fold(query);
     for (const el of nodes) { const selectorId=randomSelectorId(), meta=controlMeta(el,selectorId), searchable=`${meta.tag} ${meta.role} ${meta.name} ${meta.text} ${meta.type} ${meta.href} ${meta.value}`.toLowerCase(); if (query&&!searchable.includes(query)&&!fold(searchable).includes(fq)) continue; selectors.set(selectorId,{element:el,expiresAt:Date.now()+SELECTOR_TTL_MS,identity:{tag:meta.tag,type:meta.type,name:meta.name,href:meta.href,imageSrc:meta.tag==='img'?String(el.currentSrc||el.src||''):undefined}}); matches.push(meta); if(matches.length>=limit)break; }
     return { page:pageInfo(),controls:matches,total:query?matches.length:nodes.length,truncated:query?false:nodes.length>matches.length };
   }
@@ -444,7 +474,7 @@
     try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:value}));}catch{el.dispatchEvent(new Event('input',{bubbles:true}));} el.dispatchEvent(new Event('change',{bubbles:true}));
     return {ok:true,selectorId,characters:value.length,value:boundedEditText(el.value),semantic:false,verified:String(el.value??'')===value};
   }
-  function pageInfo(){return{title:document.title,url:location.href,readyState:document.readyState,visibilityState:document.visibilityState,focused:document.hasFocus(),viewport:{width:innerWidth,height:innerHeight},scroll:{x:scrollX,y:scrollY,maxY:Math.max(0,document.documentElement.scrollHeight-innerHeight)}};}
+  function pageInfo(){return{title:document.title,url:location.href,readyState:document.readyState,visibilityState:document.visibilityState,viewportCollapsed:viewportCollapsed(),focused:document.hasFocus(),viewport:{width:innerWidth,height:innerHeight},scroll:{x:scrollX,y:scrollY,maxY:Math.max(0,document.documentElement.scrollHeight-innerHeight)}};}
   function snapshot(payload={}) { const maxChars=Math.max(1000,Math.min(Number(payload.maxChars||50000),100000)), opened=openRoots(); const chunks=[]; for(const [i,doc] of opened.docs.entries()){try{const text=String(doc.body?.innerText||'').replace(/\n{3,}/g,'\n\n').trim(); if(text)chunks.push(`${i?`[frame ${i}]\n`:''}${text}`);}catch{}} for(const extra of Array.isArray(payload.extraChunks)?payload.extraChunks:[])if(extra)chunks.push(String(extra)); const all=chunks.join('\n\n'), from=Math.max(0,Math.floor(Number(payload.from)||0)), joined=all.slice(from,from+maxChars); const headings=deepQueryAll('h1,h2,h3,h4,h5,h6').filter(visible).slice(0,200).map(el=>({level:String(el.tagName||'').toLowerCase(),text:safeText(el.innerText||el.textContent,1000)})); const links=deepQueryAll('a[href]').filter(visible).slice(0,300).map(el=>({text:safeText(el.innerText||el.textContent,500),href:safeText(el.href,5000)})); return{page:pageInfo(),text:joined,textChars:joined.length,totalChars:all.length,from,headings,links,documents:opened.docs.length}; }
   // Runs in the page, so nothing on the host moves. Without a selector the page scrolls; an open
   // modal or an app shell whose page cannot move hands over to its largest scrollable area.

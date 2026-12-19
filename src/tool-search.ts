@@ -37,6 +37,7 @@ export const VI_HINTS: Record<string, string> = {
   brain_start: "bắt đầu việc, chọn quy trình, quy trình làm việc",
   coc_coc_browsers: "trình duyệt đã đăng nhập, chrome của người dùng",
   tool_search: "tìm công cụ, công cụ nào làm được",
+  coc_coc_point: "bấm theo tọa độ, bấm theo ảnh chụp, tọa độ ảnh, canva, canvas, kéo thả, nháy đúp, nhấp đúp, chuột phải, gõ chữ vào thiết kế, sửa thiết kế canva, lưới tọa độ, so ảnh trước sau, click coordinates, drag and drop, double click",
   tinh_toan: "tính toán, máy tính, tính tiền, cộng trừ nhân chia, phần trăm, làm tròn, tính lãi, lãi vay, trả góp, khấu hao tài sản cố định, thuế gtgt, vat, tách thuế, phân bổ chi phí, chia tiền theo tỷ lệ, tổng cột excel, cộng cột, trung bình, calculator, calculate, sum column",
 };
 
@@ -107,6 +108,7 @@ const SAMPLE_CALL: Record<string, string> = {
   ke_toan_so: "await tools.ke_toan_so({op: 'ghi', db: 'D:/HTX/so_htx.sqlite', but_toan: {ngay, dien_giai, chung_tu, dong}})",
   fs_recent: "await tools.fs_recent({query: 'hoa don', days: 3})",
   tool_search: "await tools.tool_search({query: 'đọc hóa đơn'})",
+  coc_coc_point: "await tools.coc_coc_point({op: 'shot', tab_id, browser, grid: 100})",
   tinh_toan: "await tools.tinh_toan({bieu_thuc: ['a = 1250000*12', 'a*8%']})",
 };
 
