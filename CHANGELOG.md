@@ -1,3 +1,7 @@
+## 0.39.3 (19/12/2026)
+
+- coc_coc_tab: chế độ nền không còn chặn đóng/chuyển trang tab do chính harness mở trong phiên này khi tab đó lỡ thành tab đang hiện của cửa sổ thường (19/12 Claude mở tab Business Suite bằng action=open, tab thành active và không đóng được). Tab mình bỏ quên từ phiên trước: close kèm allow_user_tab=true. Tab của người dùng vẫn được bảo vệ như cũ.
+
 ## 0.39.2
 
 - bao_khi_xong, second real run on the Claude project chat: it pressed "Gửi phản hồi" (the feedback button at the top of the page) instead of the composer's "Gửi", because the Send pattern matched any label starting with "gửi" and also the "message actions" button of an old message whose text contained "gửi tin". Send is now only a button named exactly Send / Send prompt / Send message / Gửi / Gửi tin nhắn, within 150 px vertically of the composer, nearest first. Checked on the page: the composer's Gửi (x 781, y 453) is the one picked.
