@@ -1,5 +1,5 @@
 import { assertPaymentAction, isPaymentAction, normalizePaymentText, paymentBlockedMessage } from "./payment-policy.js";
-import { assertOpenControl, openControlDenial, paymentControlMessage, isCredentialControl, resolveAccessMode, type AccessModeSettings } from "./access-mode.js";
+import { assertOpenControl, openControlDenial, paymentControlMessage, isCredentialControl, resolveAccessMode, paymentControlMetaMatch, openControlMetaDenial, assertOpenControlMeta, type AccessModeSettings, type ControlMeta } from "./access-mode.js";
 import { randomBytes, createHash } from "node:crypto";
 import { realpath, stat, open, lstat, mkdir, rename, link, unlink } from "node:fs/promises";
 import path from "node:path";
@@ -912,8 +912,7 @@ export class CocCocBridgeService {
     if (text.length > fillLimit) throw new Error(`Cốc Cốc fill text is limited to ${fillLimit} characters.`);
     const cached = this.resolveSelector(selectorId);
     const description = `${cached.meta.type} ${cached.meta.name} ${cached.meta.text}`;
-    assertPaymentAction(description);
-    this.assertFieldAllowed(cached.meta.type, description);
+    this.assertFieldAllowed(cached.meta, description);
     const tabUrl = this.tabs.get(cached.tabId)?.url ?? "";
     const canvaSemanticText = /^https:\/\/(?:[^/]+\.)?canva\.com\//i.test(tabUrl) && cached.meta.role === "group" && Boolean(cached.meta.text || cached.meta.name);
     const semanticText = cached.meta.contentEditable || canvaSemanticText;
@@ -981,7 +980,7 @@ export class CocCocBridgeService {
     const editLimit = this.openMode() ? 20_000 : 5000;
     if (text.length > editLimit) throw new Error(`Cốc Cốc semantic text edit is limited to ${editLimit} characters.`);
     const cached = this.resolveSelector(selectorId);
-    if (this.openMode()) this.assertFieldAllowed(cached.meta.type, `${cached.meta.type} ${cached.meta.name} ${cached.meta.text}`);
+    if (this.openMode()) this.assertFieldAllowed(cached.meta, `${cached.meta.type} ${cached.meta.name} ${cached.meta.text}`);
     const tabUrl = this.tabs.get(cached.tabId)?.url ?? "";
     const allowed = cached.meta.contentEditable || (/^https:\/\/(?:[^/]+\.)?canva\.com\//i.test(tabUrl) && cached.meta.role === "group" && Boolean(cached.meta.text || cached.meta.name));
     if (!allowed) throw new Error("Semantic text edit requires a contenteditable control or a semantic Canva text element." + (["input", "textarea"].includes(cached.meta.tag) ? " This control is an input field: use coc_coc_fill with mode=replace." : ""));
@@ -1132,7 +1131,7 @@ export class CocCocBridgeService {
         if (!cached) return fail("image_not_found","selector_expired");
         if (cached.tabId !== tabId) return fail("image_not_found","target_missing");
         if (cached.meta.tag !== "img") return fail("image_not_found","not_img");
-        assertPaymentAction(cached.meta.name + " " + cached.meta.text);
+        { const pay = paymentControlMetaMatch(cached.meta); if (pay) throw new Error(paymentBlockedMessage(pay)); }
       }
       this.consumeTabCapabilityIfApplicable(tabId, risk, effectiveTaskRunId);
       const validated = await validateSaveImagePath(filePath, overwrite);
@@ -1275,8 +1274,7 @@ export class CocCocBridgeService {
     const levels: Record<CocCocClickRiskLevel, number> = { low: 0, moderate: 1, high: 2, critical: 3 };
     const classify = (meta: Omit<CocCocControl, "selectorId">) => {
       const description = [meta.type, meta.name, meta.text, meta.href].join(" ");
-      assertPaymentAction(description);
-      this.assertFieldAllowed(meta.type, description);
+      this.assertFieldAllowed(meta, description);
       if (meta.disabled) throw new Error("Cốc Cốc control is disabled.");
       const next = this.assessClickMeta(meta);
       const auth = this.requireAuthorization(next, task);
@@ -1405,7 +1403,7 @@ export class CocCocBridgeService {
     const selector = input.selectorId ? this.resolveSelector(input.selectorId) : null;
     const tab = selector ? this.chooseSpecificTab(selector.tabId, input.browser) : this.chooseSpecificTab(input.tabId, input.browser);
     if (selector && input.tabId !== undefined && this.resolveTarget(input.tabId, input.browser).global !== selector.tabId) throw new Error("Cốc Cốc selector belongs to a different tab.");
-    if (selector) assertPaymentAction(`${selector.meta.type} ${selector.meta.name} ${selector.meta.text} ${selector.meta.href}`);
+    if (selector) { const pay = paymentControlMetaMatch(selector.meta); if (pay) throw new Error(paymentBlockedMessage(pay)); }
     if (selector && selector.tabId !== tab.tabId) throw new Error("Cốc Cốc selector belongs to a different tab.");
     if (input.action === "focus" || input.action === "hover") {
       if (!selector) throw new Error(`selector_id is required for ${input.action}.`);
@@ -1413,7 +1411,7 @@ export class CocCocBridgeService {
     if (input.action === "select") {
       if (!selector) throw new Error("selector_id is required for select.");
       const description = `${selector.meta.type} ${selector.meta.name} ${selector.meta.text}`;
-      if (this.openMode()) this.assertFieldAllowed(selector.meta.type, description);
+      if (this.openMode()) this.assertFieldAllowed(selector.meta, description);
       else if (BLOCKED_FIELD_PATTERN.test(description)) throw new Error("Sensitive Cốc Cốc field is blocked.");
       if (selector.meta.tag !== "select" && selector.meta.role !== "combobox") throw new Error("Cốc Cốc select requires a select/combobox control.");
     }
@@ -1702,15 +1700,16 @@ export class CocCocBridgeService {
     const fields = [...this.selectors.values()].filter(item => item.tabId === tabId && ["input", "textarea"].includes(item.meta.tag)).map(item => `${item.meta.name} ${item.meta.text}`);
     const otp = fields.find(label => isCredentialControl(label) && /\botp\b|ma xac (?:thuc|nhan)|one time code/.test(normalizePaymentText(label)));
     if (!otp) return;
-    if (/giao dich|transaction/.test(normalizePaymentText(otp)) || fields.some(label => isPaymentAction(label))) throw new Error(paymentBlockedMessage({ rule_id: "fin.transaction-otp", matched: otp.trim().slice(0, 80) }));
+    if (/giao dich|transaction/.test(normalizePaymentText(otp)) || fields.some(label => isPaymentAction(label, "control"))) throw new Error(paymentBlockedMessage({ rule_id: "fin.transaction-otp", matched: otp.trim().slice(0, 80) }));
   }
 
   private assessClickMeta(meta: Omit<CocCocControl, "selectorId">): CocCocClickRisk {
     const description = `${meta.role} ${meta.name} ${meta.text} ${meta.href}`;
-    if (isPaymentAction(description)) return { level: "high", category: "payment", reason: paymentControlMessage(description), taskAuthorizationRequired: true, hardDenied: true };
+    const pay = paymentControlMetaMatch(meta);
+    if (pay) return { level: "high", category: "payment", reason: paymentBlockedMessage(pay), taskAuthorizationRequired: true, hardDenied: true };
     const access = resolveAccessMode(this.accessModeSettings());
     if (access.mode === "open") {
-      const denial = openControlDenial(description, meta.type === "password", access.credentialGuard);
+      const denial = openControlMetaDenial(meta, access.credentialGuard);
       if (denial) return { level: "high", category: denial, reason: denial === "payment" ? paymentControlMessage(description) : "Password/OTP controls stay blocked in open mode.", taskAuthorizationRequired: true, hardDenied: true };
     }
     if (/^javascript:/i.test(meta.href)) return { level: "critical", category: "script_protocol", reason: "Script-protocol navigation is never allowed.", taskAuthorizationRequired: true, hardDenied: true };
@@ -1757,11 +1756,14 @@ export class CocCocBridgeService {
 
   private openMode() { return resolveAccessMode(this.accessModeSettings()).mode === "open"; }
 
-  private assertFieldAllowed(type: string, description: string) {
+  private assertFieldAllowed(meta: ControlMeta, description: string) {
+    const type = meta.type ?? "";
+    const pay = paymentControlMetaMatch(meta);
+    if (pay) throw new Error(paymentBlockedMessage(pay));
     const access = resolveAccessMode(this.accessModeSettings());
     if (access.mode === "open") {
       if (type === "file") throw new Error("A file input cannot be filled as text; use coc_coc_upload_file.");
-      assertOpenControl(description, type === "password", access.credentialGuard);
+      assertOpenControlMeta(meta, access.credentialGuard);
       return;
     }
     if (type === "password" || type === "file" || BLOCKED_FIELD_PATTERN.test(description)) throw new Error("Sensitive Cốc Cốc field is blocked.");

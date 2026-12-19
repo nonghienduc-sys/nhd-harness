@@ -1,3 +1,7 @@
+## 0.39.4 (19/12/2026)
+
+- Luật chặn thanh toán bớt bắt nhầm (19/12 không sửa được ô chữ Canva chỉ vì ô có chữ "Alipay"). Giờ chỉ chặn theo việc control làm: bấm nút/link thanh toán, đặt mua, chuyển tiền, xác nhận giao dịch; link tới cổng thanh toán; gõ vào ô số thẻ, CVV, số tài khoản, số tiền chuyển; ô mật khẩu/OTP như cũ. Chữ trong ô soạn, ô văn bản, thiết kế Canva (Alipay, WeChat Pay, MoMo, "thanh toán"...) không còn bị chặn. Tên cổng thanh toán trong lệnh terminal chỉ chặn khi lệnh gọi mạng, mở địa chỉ hay chạy chương trình (tìm chữ trong mã nguồn không còn bị chặn).
+
 ## 0.39.3 (19/12/2026)
 
 - coc_coc_tab: chế độ nền không còn chặn đóng/chuyển trang tab do chính harness mở trong phiên này khi tab đó lỡ thành tab đang hiện của cửa sổ thường (19/12 Claude mở tab Business Suite bằng action=open, tab thành active và không đóng được). Tab mình bỏ quên từ phiên trước: close kèm allow_user_tab=true. Tab của người dùng vẫn được bảo vệ như cũ.

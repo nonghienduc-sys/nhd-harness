@@ -16,7 +16,8 @@ const actionTerms = [
 ];
 const gatewayTerms = [
   "stripe", "vnpay", "vn pay", "momo", "mo mo", "zalopay", "zalo pay", "paypal", "pay pal",
-  "revolut", "venmo", "cash app", "alipay", "wechat pay"
+  "revolut", "venmo", "cash app", "alipay", "ali pay", "wechat pay", "we chat pay", "apple pay", "google pay",
+  "shopeepay", "shopee pay", "viettelpay", "viettel pay"
 ];
 // A bank is an organisation, not an action. Its name in a path, in code, in the text of a
 // file or on a page blocks nothing. It blocks when the command calls the bank over the
@@ -35,10 +36,16 @@ const transferFieldTerms = [
 ];
 const words = (list: string[]) => new RegExp("(?:^| )(" + list.join("|") + ")(?= |$)", "u");
 const actionPattern = words(actionTerms), gatewayPattern = words(gatewayTerms);
+const gatewayStrip = new RegExp("(?:^| )(?:" + gatewayTerms.join("|") + ")(?= |$)", "gu");
+/** Normalized text without gateway names, so "WeChat Pay" is not read as a "pay" button. */
+export function stripGatewayNames(normalized: string): string { return normalized.replace(gatewayStrip, " ").replace(/ {2,}/g, " ").trim(); }
 const bankPattern = words([...bankTerms, ...onlineBankingTerms]);
 const confirmPattern = words(confirmTerms), transferFieldPattern = words(transferFieldTerms);
 
 export type PaymentMatch = { rule_id: string; matched: string };
+/** action: an address, a tool name, an action. command: a terminal command or code.
+ *  control: the name of a button or link. field: the name of a field text is typed into. */
+export type PaymentContext = "action" | "command" | "control" | "field";
 /** The same first words as always: callers and scripts look for them. */
 export function paymentBlockedMessage(match: PaymentMatch): string {
   return `${PAYMENT_BLOCKED}: payment action is platform-hard-denied. rule_id=${match.rule_id} matched="${match.matched}"`;
@@ -72,6 +79,8 @@ function urlMatch(text: string): PaymentMatch | null {
 
 // A request or a driven browser can move money; opening a page for the user to read cannot.
 const networkCall = /(?:^|[^\w-])(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|fetch|axios|requests|httpx|aiohttp|urllib\d?|urlopen|http\.client|WebClient|HttpClient|XMLHTTP|playwright|puppeteer|selenium)(?:\.exe)?(?![\w-])/i;
+// A gateway's name in a command matters only when the command calls a network, opens an address or runs a program.
+const gatewayCommand = (text: string) => networkCall.test(text) || /:\/\/|\.(?:exe|lnk|msi)(?![\w.-])/i.test(text);
 function bankCommandMatch(text: string): PaymentMatch | null {
   if (networkCall.test(text)) {
     for (const match of text.matchAll(/(?:[a-z0-9-]+\.)+[a-z]{2,}/gi)) {
@@ -146,7 +155,7 @@ function commandMatchText(text: string): string {
 // in the same command is still matched.
 const policyIdentifiers = new RegExp([
   "PAYMENT_BLOCKED",
-  "\\b(?:isPaymentAction|paymentActionMatch|paymentControlMatch|paymentBlockedMessage|assertPaymentAction|assertPaymentTool|normalizePaymentText)\\b",
+  "\\b(?:isPaymentAction|isPaymentControl|paymentActionMatch|paymentControlMatch|paymentControlMessage|paymentControlMetaMatch|openControlMetaDenial|assertOpenControlMeta|paymentBlockedMessage|assertPaymentAction|assertPaymentTool|normalizePaymentText)\\b",
   "\\bpayment-policy(?:\\.(?:js|ts|test\\.mjs))?\\b",
   "payment action is platform-hard-denied"
 ].join("|"), "g");
@@ -159,7 +168,7 @@ function stripPolicyIdentifiers(text: string): string {
 const SEARCH_PAGE = /https?:\/\/(?:www\.)?(?:google\.[a-z.]+\/search|bing\.com\/search|duckduckgo\.com\/(?:html\/)?|coccoc\.com\/search|search\.yahoo\.com\/search)\?[^\s"'<>]*/gi;
 
 /** What blocks this text and which rule says so, or null. */
-export function paymentActionMatch(value: unknown, context: "action" | "command" = "action"): PaymentMatch | null {
+export function paymentActionMatch(value: unknown, context: PaymentContext = "action"): PaymentMatch | null {
   if (typeof value !== "string") return null;
   let text = value.normalize("NFKC");
   text = text.replace(SEARCH_PAGE, (url) => url.split("?")[0]);
@@ -174,23 +183,37 @@ export function paymentActionMatch(value: unknown, context: "action" | "command"
     if (bank) return bank;
     text = commandMatchText(text);
   }
-  const normalized = normalizePaymentText(text);
-  const rules: Array<[string, RegExp]> = [["fin.action", actionPattern], ["fin.gateway", gatewayPattern]];
-  if (context === "action") rules.push(["fin.confirm", confirmPattern], ["fin.transfer-field", transferFieldPattern]);
+  let normalized = normalizePaymentText(text);
+  // v0.39.4: a gateway's name (Alipay, WeChat Pay, MoMo...) is a word, not a payment. On a button,
+  // in a field or in a design it blocks nothing (19/12: a Canva text box with "Alipay" could not be
+  // edited). Its address still blocks (urlMatch, href), and so does a command that calls it or runs it.
+  // A field blocks only when it asks for an amount or an account to send money to; card fields: access-mode.
+  const gatewayRule = context === "action" || (context === "command" && gatewayCommand(value));
+  // "WeChat Pay" names a gateway: its "pay" is not a button that pays.
+  if (!gatewayRule) normalized = stripGatewayNames(normalized);
+  const rules: Array<[string, RegExp]> = [];
+  if (context === "field") rules.push(["fin.transfer-field", transferFieldPattern]);
+  else {
+    rules.push(["fin.action", actionPattern]);
+    if (gatewayRule) rules.push(["fin.gateway", gatewayPattern]);
+    if (context !== "command") rules.push(["fin.confirm", confirmPattern], ["fin.transfer-field", transferFieldPattern]);
+  }
   for (const [rule_id, rule] of rules) {
     const found = normalized.match(rule);
     if (found) return { rule_id, matched: found[1] };
   }
   return null;
 }
-export function isPaymentAction(value: unknown, context: "action" | "command" = "action"): boolean {
+export function isPaymentAction(value: unknown, context: PaymentContext = "action"): boolean {
   return paymentActionMatch(value, context) !== null;
 }
-export function assertPaymentAction(value: unknown, context: "action" | "command" = "action"): void {
+export function assertPaymentAction(value: unknown, context: PaymentContext = "action"): void {
   const match = paymentActionMatch(value, context);
   if (match) throw new Error(paymentBlockedMessage(match));
 }
 const actionKeys = new Set(["action","op","kind","tool","tool_name","toolName","method","selector","selector_id","selectorId","button","button_label","buttonLabel","label","href","target"]);
+// On a page, these keys name the control to press: matched as a control (a gateway's name alone is not a payment).
+const labelKeys = new Set(["selector","selector_id","selectorId","button","button_label","buttonLabel","label"]);
 const nestedKeys = new Set(["steps","ops","operations","nodes","calls","args","arguments","input","params"]);
 /** Examine action metadata only, never arbitrary nested text, receipt, code or prompt bodies. */
 export function assertPaymentTool(name: string, input: unknown): void {
@@ -202,7 +225,7 @@ export function assertPaymentTool(name: string, input: unknown): void {
     if (Array.isArray(value)) { for (const item of value) visit(item, depth+1); return; }
     for (const [key, item] of Object.entries(value)) {
       if (key === "command" || key === "cmd") assertPaymentAction(item, "command");
-      else if (actionKeys.has(key) && (ui || key === "action" || key === "op" || key === "kind" || key === "tool" || key === "tool_name" || key === "toolName" || key === "method")) assertPaymentAction(item);
+      else if (actionKeys.has(key) && (ui || key === "action" || key === "op" || key === "kind" || key === "tool" || key === "tool_name" || key === "toolName" || key === "method")) assertPaymentAction(item, ui && labelKeys.has(key) ? "control" : "action");
       else if (ui && key === "url") assertPaymentAction(item);
       else if (nested && nestedKeys.has(key)) visit(item, depth+1);
     }

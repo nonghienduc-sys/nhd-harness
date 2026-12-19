@@ -256,7 +256,7 @@ export class DesktopService {
 
   private assessControl(control: DesktopControl, action: "invoke" | "set_text"): DesktopRisk {
     const label = `${control.name ?? ""} ${control.automationId ?? ""} ${control.className ?? ""} ${control.controlType ?? ""}`.normalize("NFKC");
-    if (isPaymentAction(label)) return { level: "blocked", category: "credentials", reason: paymentControlMessage(label), capabilityRequired: false };
+    if (isPaymentAction(label, "control")) return { level: "blocked", category: "credentials", reason: paymentControlMessage(label), capabilityRequired: false };
     if (isOpenAccess(this.config)) {
       const denial = openControlDenial(label, control.password, credentialGuardActive(this.config));
       if (denial) return { level: "blocked", category: "credentials", reason: denial === "payment" ? paymentControlMessage(label) : "CREDENTIAL_BLOCKED: password/OTP controls stay blocked in open mode.", capabilityRequired: false };
