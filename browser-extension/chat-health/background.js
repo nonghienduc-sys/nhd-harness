@@ -944,6 +944,26 @@ async function pointImage(cap,grid,marks){
   }
   return pointBlobBase64(await c.convertToBlob({type:'image/jpeg',quality:0.8}));
 }
+// 0.5.45: attaching the debugger shows Chrome's "is being debugged" bar, which shrinks the page and
+// makes Canva re-layout. Keep our session for a short while between calls so the shot and the click
+// see the same layout, and wait until the viewport stops changing after a fresh attach.
+const pointHolds=new Map();
+const POINT_HOLD_MS=45000;
+async function pointAttach(target){
+  const held=pointHolds.get(target.tabId);
+  if(held){clearTimeout(held);pointHolds.delete(target.tabId);if(await ownsDebugger(target.tabId))return {attached:true,fresh:false};}
+  try{return {attached:await sharedDebuggerAttach(target),fresh:true};}
+  catch(error){if(await ownsDebugger(target.tabId))return {attached:true,fresh:false};throw error;}
+}
+function pointRelease(target,attached){
+  if(!attached||visibilityHolds.has(target.tabId))return false;
+  pointHolds.set(target.tabId,setTimeout(()=>{pointHolds.delete(target.tabId);if(!visibilityHolds.has(target.tabId))chrome.debugger.detach(target).catch(()=>{});},POINT_HOLD_MS));
+  return true;
+}
+async function pointSettle(evaluate){
+  let last='',same=0;
+  for(let i=0;i<14;i++){const v=await evaluate('innerWidth+"x"+innerHeight');if(v===last){if(++same>=2)return;}else{same=0;last=v;}await sleep(110);}
+}
 async function executePointInput(command,tabId){
   const p=command.payload||{},target={tabId};
   let attached=false,focusEmulated=false,release=null,sent=false;
@@ -960,9 +980,11 @@ async function executePointInput(command,tabId){
     if(!await fresh())return fail('point_not_sent:url_changed_or_expired');
     release=await protectTab(await chrome.tabs.get(tabId));
     await ensureAgentVisibleIfOwned(tabId);
-    try{attached=await sharedDebuggerAttach(target);}
+    let fresh_=false;
+    try{const a=await pointAttach(target);attached=a.attached;fresh_=a.fresh;}
     catch(error){return fail(/already attached|another debugger|being debugged/i.test(String(error?.message||error))?'debugger_busy':'debugger_unavailable');}
     await send('Emulation.setFocusEmulationEnabled',{enabled:true});focusEmulated=true;
+    if(fresh_)await pointSettle(evaluate);
     if(op==='probe')return {ok:true,...await evaluate('('+pointProbe.toString()+')('+JSON.stringify(points)+')')};
     const grid=Number.isFinite(p.grid)?Math.max(0,Math.min(400,Math.round(p.grid))):0;
     if(op==='shot'){
@@ -1019,7 +1041,7 @@ async function executePointInput(command,tabId){
   }catch(error){return fail(sent?'point_outcome_unknown':'point_failed',error?.message||error);}
   finally{
     if(focusEmulated&&!visibilityHolds.has(tabId))await bounded(send('Emulation.setFocusEmulationEnabled',{enabled:false})).catch(()=>{});
-    await sharedDebuggerDetach(target,attached);
+    if(!pointRelease(target,attached))await sharedDebuggerDetach(target,attached);
     if(release)await release().catch(()=>{});
   }
 }
@@ -1164,6 +1186,8 @@ async function ownsDebugger(tabId) {
 }
 // Returns true when the caller created the session and must detach it.
 async function sharedDebuggerAttach(target) {
+  const pointHeld = typeof pointHolds !== 'undefined' ? pointHolds.get(target.tabId) : undefined;
+  if (pointHeld) { clearTimeout(pointHeld); pointHolds.delete(target.tabId); if (!visibilityHolds.has(target.tabId) && await ownsDebugger(target.tabId)) return true; }
   if (visibilityHolds.has(target.tabId)) {
     if (await ownsDebugger(target.tabId)) return false;
     visibilityHolds.delete(target.tabId);

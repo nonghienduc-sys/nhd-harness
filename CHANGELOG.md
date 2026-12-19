@@ -1,3 +1,7 @@
+## 0.40.1 (19/12/2026)
+
+- Tiện ích 0.5.45, máy chủ không đổi (không cần khởi động lại): thử coc_coc_point trên Canva thật thấy thanh "đang được gỡ lỗi" của trình duyệt hiện ra khi gắn debugger làm khung trang co 559 → 503 px giữa lúc chụp và lúc bấm, Canva dàn lại nên điểm bấm lệch. Nay coc_coc_point giữ phiên debugger thêm 45 giây giữa các lần gọi (thanh không bật tắt liên tục, ảnh và cú bấm cùng một bố cục) và mới gắn thì chờ khung trang đứng yên rồi mới chụp/bấm. Lệnh khác cần debugger trên tab đó tự nhận lại phiên. Đã thử trên Canva: bấm chọn chữ, kéo chữ 40 px, CTRL+Z hoàn tác, nháy đúp vào chữ, gõ " Thử ✓" (Unicode), ESCAPE, CTRL+Z trả về như cũ; chụp ~0,6 s, mỗi thao tác ~1 s kèm ảnh sau.
+
 ## 0.40.0 (19/12/2026)
 
 - coc_coc_point mới (tiện ích 0.5.44): chụp tab rồi bấm, nháy đúp, chuột phải, kéo thả, lăn chuột, gõ chữ Unicode hoặc phím (CTRL+Z, DELETE...) đúng tọa độ trên ảnh, cho Canva và trang vẽ trên canvas. Ảnh được thu về đúng cỡ CSS của trang nên tỉ lệ phóng to/Windows scaling không làm lệch điểm; mỗi tọa độ gắn shot_id, trang đổi địa chỉ hay đổi khung thì từ chối trước khi bấm. Chạy qua debugger của tab, không đụng chuột/bàn phím thật. Sau mỗi lần làm trả ảnh sau, shot_id mới và so_sanh (có đổi không, % đổi, vùng đổi, có đổi gần điểm bấm không). Thứ nằm dưới điểm bấm vẫn qua đủ luật chặn cũ; gõ vào ô nhạy cảm hoặc ô trong khung khác nguồn bị từ chối. grid:100 vẽ lưới có số để chọn tọa độ.
