@@ -1308,7 +1308,13 @@ function openAgentTab(url) {
     } else {
       // Never restore a minimized agent window: that pops it in front of the user.
       // Hidden tabs keep working through the debugger focus emulation hold.
-      tab = await chrome.tabs.create({ windowId: win.id, url, active: true });
+      // 0.5.46: never create it with active: true. Chrome then gives the new page the input
+      // focus, which on Windows raises this window over another Chrome window (any profile:
+      // same process) the user is working in (seen 22/12 18:00). Selecting it afterwards only
+      // changes the tab strip.
+      tab = await chrome.tabs.create({ windowId: win.id, url, active: false });
+      try { tab = await chrome.tabs.update(tab.id, { active: true }); }
+      catch (error) { await chrome.tabs.remove(tab.id).catch(() => {}); throw error; }
     }
     if (!Number.isInteger(tab?.id) || tab.windowId !== win.id || !tab.active || tab.incognito) throw new Error('agent_window_unconfirmed');
     win.ownedTabIds.add(tab.id);

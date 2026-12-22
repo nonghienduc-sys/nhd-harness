@@ -62,7 +62,7 @@ test('agent open creates a minimized nonfocused window, reuses it, never restore
   const mark=f.calls.length;
   const second=(await f.cmd('create_tab',{agentWindow:true,url:url+'/2'})).tab;
   assert.equal(second.windowId,first.windowId);assert.equal(second.active,true);
-  assert.deepEqual(f.calls.slice(mark),[['tab.create',{windowId:first.windowId,url:url+'/2',active:true}]]);
+  assert.deepEqual(f.calls.slice(mark),[['tab.create',{windowId:first.windowId,url:url+'/2',active:false}],['tab.update',second.tabId,{active:true}]]);
   assert.equal(f.windows.get(first.windowId).state,'minimized');
   assert.equal(f.tabs.get(1).active,true);assert.equal(f.windows.get(1).focused,true);
   const list=(await f.cmd('list_tabs')).tabs;

@@ -1,3 +1,7 @@
+## Tiện ích 0.5.46 (22/12/2026)
+
+- Máy chủ không đổi (không cần khởi động lại): cửa sổ công cụ không còn nhảy lên đè cửa sổ Chrome khác khi mở thêm tab. Trước đây tab mới tạo với active: true nên Chrome trao tiêu điểm nhập cho trang mới; các hồ sơ Chrome chung một tiến trình nên Windows đưa cả cửa sổ lên trước. Nay tạo tab nền rồi mới chọn tab đó trong cửa sổ công cụ. Bài kiểm tự động đạt; chưa thử với cửa sổ Chrome khác đứng trước trên máy thật.
+
 ## 0.40.1 (19/12/2026)
 
 - Tiện ích 0.5.45, máy chủ không đổi (không cần khởi động lại): thử coc_coc_point trên Canva thật thấy thanh "đang được gỡ lỗi" của trình duyệt hiện ra khi gắn debugger làm khung trang co 559 → 503 px giữa lúc chụp và lúc bấm, Canva dàn lại nên điểm bấm lệch. Nay coc_coc_point giữ phiên debugger thêm 45 giây giữa các lần gọi (thanh không bật tắt liên tục, ảnh và cú bấm cùng một bố cục) và mới gắn thì chờ khung trang đứng yên rồi mới chụp/bấm. Lệnh khác cần debugger trên tab đó tự nhận lại phiên. Đã thử trên Canva: bấm chọn chữ, kéo chữ 40 px, CTRL+Z hoàn tác, nháy đúp vào chữ, gõ " Thử ✓" (Unicode), ESCAPE, CTRL+Z trả về như cũ; chụp ~0,6 s, mỗi thao tác ~1 s kèm ảnh sau.
