@@ -1,6 +1,6 @@
 ## Tiện ích 0.5.46 (22/12/2026)
 
-- Máy chủ không đổi (không cần khởi động lại): cửa sổ công cụ không còn nhảy lên đè cửa sổ Chrome khác khi mở thêm tab. Trước đây tab mới tạo với active: true nên Chrome trao tiêu điểm nhập cho trang mới; các hồ sơ Chrome chung một tiến trình nên Windows đưa cả cửa sổ lên trước. Nay tạo tab nền rồi mới chọn tab đó trong cửa sổ công cụ. Bài kiểm tự động đạt; chưa thử với cửa sổ Chrome khác đứng trước trên máy thật.
+- Máy chủ không đổi (không cần khởi động lại): cửa sổ công cụ không còn nhảy lên đè cửa sổ Chrome khác khi mở thêm tab. Trước đây tab mới tạo với active: true nên Chrome trao tiêu điểm nhập cho trang mới; các hồ sơ Chrome chung một tiến trình nên Windows đưa cả cửa sổ lên trước. Nay tạo tab nền rồi mới chọn tab đó trong cửa sổ công cụ. Bài kiểm tự động đạt; đã thử trên máy thật 22/12 19:14: mở tab 5 lần khi cửa sổ Chrome khác đứng trước, cửa sổ công cụ không lên trước lần nào.
 
 ## 0.40.1 (19/12/2026)
 
