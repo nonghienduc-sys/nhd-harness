@@ -53,6 +53,8 @@ export function paymentBlockedMessage(match: PaymentMatch): string {
 // Only literal data arguments may be omitted from command matching.
 // Keep command heads, shell separators, flags, executables, scripts and URLs.
 const dataExtension = /\.(?:doc|docx|xls|xlsx|ppt|pptx|pdf|md|txt|csv|json|log|ts|mjs|html|xml|png|jpg)$/i;
+// Documents and pictures only: no script or web page.
+const documentExtension = /\.(?:doc|docx|xls|xlsx|ppt|pptx|pdf|md|txt|csv|json|log|png|jpg)$/i;
 const executableExtension = /\.(?:exe|cmd|bat|ps1|py|js|lnk|msi)$/i;
 // A file or folder path is data: a bank or payment word in a path names a
 // document or folder, not an action. Paths of executables and scripts still match.
@@ -106,9 +108,16 @@ function commandMatchText(text: string): string {
   // Paths may hold $variables ("$d\\x.docx") but never subexpressions, pipes or redirections.
   const pathLiteral = (value: string) => value.length > 0 && pathLike.test(value) && !/https?:\/\/|:\/\//i.test(value) &&
     !/^[-]/.test(value) && !/[\x60<>|;&(){}]|\$\(/.test(value);
+  // The quoted document name in read("thanh_toan.docx") is an argument, although it follows "(" like a
+  // command head. The function's own name is still matched. A server path ("/x.json") is not a local
+  // document, and text that can call a network gets no exemption.
+  const network = networkCall.test(text);
+  const documentArgument = (index: number) => !network && index >= 2 && tokens[index-1] === "(" &&
+    /[\p{L}\p{N}_]$/u.test(tokens[index-2]) && /^["']/.test(tokens[index]) && literal(tokens[index]) &&
+    !/^[\\/]/.test(unquote(tokens[index])) && documentExtension.test(unquote(tokens[index]));
   const result: string[] = [];
   let commandHead = true, gitOptions = false, nextDirectory = false, nextGitConfig = false;
-  for (const token of tokens) {
+  for (const [index, token] of tokens.entries()) {
     const value = unquote(token);
     if (/^[;&|()\r\n{}]+$/.test(token)) {
       result.push(token);
@@ -116,7 +125,7 @@ function commandMatchText(text: string): string {
       continue;
     }
     if (commandHead) {
-      result.push(token);
+      result.push(documentArgument(index) ? " " : token);
       commandHead = false;
       gitOptions = /^(?:.*[\\/])?git(?:\.exe)?$/i.test(value);
       nextDirectory = /^(?:cd|Set-Location)$/i.test(value);

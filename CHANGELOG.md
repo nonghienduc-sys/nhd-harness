@@ -1,3 +1,7 @@
+## 0.40.2 (23/12/2026)
+
+- Luật chặn thanh toán không còn chặn nhầm lệnh chỉ vì tên tài liệu có chữ "thanh_toan". Trước đây chuỗi đứng ngay sau dấu "(" trong mã (t("...thanh_toan.docx")) bị coi là tên lệnh. Nay tên tài liệu hoặc ảnh trong ngoặc của một hàm được coi là dữ liệu. Không miễn: tên hàm, script, trang web, đường dẫn máy chủ, và mọi đoạn mã có gọi mạng hay lái trình duyệt. Test: test/payment-file-name-argument.test.mjs.
+
 ## Tiện ích 0.5.46 (22/12/2026)
 
 - Máy chủ không đổi (không cần khởi động lại): cửa sổ công cụ không còn nhảy lên đè cửa sổ Chrome khác khi mở thêm tab. Trước đây tab mới tạo với active: true nên Chrome trao tiêu điểm nhập cho trang mới; các hồ sơ Chrome chung một tiến trình nên Windows đưa cả cửa sổ lên trước. Nay tạo tab nền rồi mới chọn tab đó trong cửa sổ công cụ. Bài kiểm tự động đạt; đã thử trên máy thật 22/12 19:14: mở tab 5 lần khi cửa sổ Chrome khác đứng trước, cửa sổ công cụ không lên trước lần nào.
