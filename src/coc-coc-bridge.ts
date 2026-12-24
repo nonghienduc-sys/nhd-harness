@@ -6,6 +6,7 @@ import path from "node:path";
 import { Store } from "./db.js";
 import { classifyComposerText, composerChangedMessage, composerHasDraftMessage, isComposerLikeControl, isGuardedComposerUrl, resolveComposerDraftGuard, squashComposerText, COMPOSER_PREVIEW_LIMIT, type ComposerDraftGuardSettings, type OwnComposerFill } from "./composer-draft-guard.js";
 import { normalizeKey, ruleForTask, type BrowserProfile, type ProjectRule } from "./browser-profiles.js";
+import { mediaFolders } from "./media-folders.js";
 import { InputLanes, TabOwnership, currentTabOwner, describeOwner, tabOwnerLabel } from "./tab-ownership.js";
 import { canonicalizeBrowserResource, createEphemeralOwnerId, resolveEphemeralOwnerId, resolveTaskRunId, runWithIndependentResourceContext } from "./resource-guard.js";
 import { HARD_DENY_CAPABILITIES, isHardDeniedCapability, TaskAuthorizationService, TaskCapabilityAction, TaskCapabilityLeaseView, TaskCapabilityUse } from "./task-authorization.js";
@@ -122,10 +123,7 @@ function localAbsoluteUploadPath(value: string) {
 export async function validateUploadPath(input: string, method: UploadMethod = "auto") {
   const fail = (error: string) => ({ ok: false as const, error });
   if (!localAbsoluteUploadPath(input)) return fail("path_not_allowed");
-  const roots = (process.env.NHD_UPLOAD_ALLOWED_ROOTS !== undefined
-    ? process.env.NHD_UPLOAD_ALLOWED_ROOTS.split(";")
-    : process.env.USERPROFILE ? [path.join(process.env.USERPROFILE, "Downloads"), path.join(process.env.USERPROFILE, "Videos")] : [])
-    .filter(localAbsoluteUploadPath).map(root => path.resolve(root));
+  const roots = mediaFolders().filter(localAbsoluteUploadPath).map(root => path.resolve(root));
   const requested = path.resolve(input);
   if (!roots.some(root => uploadPathInside(requested, root))) return fail("path_not_allowed");
   let canonical: string;
@@ -146,10 +144,7 @@ const insideOrSame = (candidate: string, root: string) => path.relative(root, ca
 export async function validateSaveImagePath(input: string, overwrite = false) {
   const fail = (error: string) => ({ ok: false as const, error });
   if (!localAbsoluteUploadPath(input) || (process.platform === "win32" && input.split(/[\\/]/).slice(1).some(part => /[. ]$/.test(part)))) return fail("path_not_allowed");
-  const roots = (process.env.NHD_UPLOAD_ALLOWED_ROOTS !== undefined
-    ? process.env.NHD_UPLOAD_ALLOWED_ROOTS.split(";")
-    : process.env.USERPROFILE ? [path.join(process.env.USERPROFILE, "Downloads"), path.join(process.env.USERPROFILE, "Videos")] : [])
-    .filter(localAbsoluteUploadPath).map(root => path.resolve(root));
+  const roots = mediaFolders().filter(localAbsoluteUploadPath).map(root => path.resolve(root));
   const requested = path.resolve(input);
   const allowed = roots.find(root => uploadPathInside(requested, root));
   if (!allowed) return fail("path_not_allowed");

@@ -1,6 +1,6 @@
 import { appendFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, copyFileSync, watch, type FSWatcher } from "node:fs";
 import { createHash } from "node:crypto";
-import { opendir } from "node:fs/promises";
+import { opendir, stat as fsStat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import JSZip from "jszip";
 import ExcelJS from "exceljs";
@@ -27,6 +27,7 @@ export function findNamePattern(name: string): RegExp {
   return new RegExp("^" + escaped.replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "iu");
 }
 // Thư mục chỉ chứa thư viện hay bộ nhớ đệm: bỏ qua khi quét cả cây cho nhanh.
+const FIND_LIMIT = 20_000;
 const FIND_SKIP_DIR = /^(?:site-packages|__pycache__|\.venv|venv|\.tox|\.mypy_cache|\.pytest_cache|\.gradle|\.m2|\.nuget)$/i;
 const SECRET_NAME = /(^|[._-])(env|ssh|credential|credentials|secret|secrets|password|passwd|token|apikey|api-key|cookie|cookies)([._-]|$)/i;
 const EXCLUDED_DIR = /(^|\\|\/)(\$RECYCLE\.BIN|System Volume Information|node_modules|\.git|AppData-Moved|WebView2|browser|cache)(\\|\/|$)/i;
@@ -134,12 +135,12 @@ export class FileService {
   async find(root: string, name: string, options: { limit?: number; maxMs?: number; type?: "file" | "directory" | "any"; recursive?: boolean } = {}) {
     const start = this.resolvePath(root);
     if (!statSync(start).isDirectory()) throw new Error("path phải là một thư mục.");
-    const limit = Math.min(Math.max(Math.trunc(options.limit ?? 200), 1), 2000);
+    const limit = Math.min(Math.max(Math.trunc(options.limit ?? 200), 1), FIND_LIMIT);
     const began = Date.now();
     const until = began + Math.min(Math.max(Math.trunc(options.maxMs ?? 40_000), 1_000), 600_000);
     const want = findNamePattern(name);
     const type = options.type ?? "any";
-    const entries: Array<{ name: string; path: string; type: "file" | "directory" }> = [];
+    const entries: Array<{ name: string; path: string; type: "file" | "directory"; size?: number; modifiedAt?: string }> = [];
     const queue: string[] = [start];
     let next = 0, scanned = 0, skipped = 0, unreadable = 0, seen = 0, timedOut = false;
     outer: while (next < queue.length) {
@@ -155,7 +156,8 @@ export class FileService {
           const isDir = entry.isDirectory();
           if (isDir && (FIND_SKIP_DIR.test(entry.name) || EXCLUDED_DIR.test(path))) { skipped++; continue; }
           if (want.test(entry.name.normalize("NFC")) && (type === "any" || (type === "directory") === isDir)) {
-            entries.push({ name: entry.name, path, type: isDir ? "directory" : "file" });
+            const stat = await fsStat(path).catch(() => null);
+            entries.push({ name: entry.name, path, type: isDir ? "directory" : "file", ...(stat ? { size: stat.size, modifiedAt: stat.mtime.toISOString() } : {}) });
             if (entries.length >= limit) break outer;
           }
           if (isDir && options.recursive !== false) queue.push(path);
@@ -166,7 +168,7 @@ export class FileService {
     const note = timedOut
       ? "Hết giờ: mới quét " + scanned + " thư mục, còn " + remaining + ". Thu hẹp path, hoặc chạy trong job() với max_s lớn hơn."
       : entries.length >= limit ? "Đủ " + limit + " kết quả thì dừng: tăng limit hoặc thu hẹp name." : undefined;
-    return { entries, scanned_dirs: scanned, skipped_dirs: skipped, unreadable_dirs: unreadable, timed_out: timedOut, remaining_dirs: remaining, elapsed_ms: Date.now() - began, ...(note ? { note } : {}) };
+    return { entries, scanned_dirs: scanned, skipped_dirs: skipped, unreadable_dirs: unreadable, timed_out: timedOut, remaining_dirs: remaining, elapsed_ms: Date.now() - began, ...(note ? { truncated: true, note } : {}) };
   }
 
   stat(path: string) {
@@ -184,14 +186,16 @@ export class FileService {
   }
 
   /** v0.24.14: same bounded read, plus whether secrets were masked in the returned range. */
-  readWithMeta(path: string, startLine = 1, endLine = 400, maxChars = 100_000) {
+  readWithMeta(path: string, startLine = 1, endLine = startLine + 399, maxChars = 100_000) {
     const target = this.resolvePath(path);
     const stat = statSync(target);
     if (!stat.isFile()) throw new Error("Path is not a file.");
     if (stat.size > 10 * 1024 * 1024) throw new Error("File is too large for direct text read.");
-    const raw = readFileSync(target, "utf8").split(/\r?\n/).slice(startLine - 1, endLine).join("\n");
-    const masked = redactWithFlag(raw);
-    return { text: masked.text.slice(0, maxChars), redacted: masked.redacted, redactedCount: masked.redactedCount };
+    const lines = readFileSync(target, "utf8").split(/\r?\n/), picked = lines.slice(startLine - 1, endLine);
+    const masked = redactWithFlag(picked.join("\n"));
+    // v0.41.0: đọc thiếu mà không báo thì AI tưởng đã đọc hết.
+    const cut = masked.text.length > maxChars || startLine - 1 + picked.length < lines.length;
+    return { text: masked.text.slice(0, maxChars), redacted: masked.redacted, redactedCount: masked.redactedCount, totalLines: lines.length, lastLine: startLine - 1 + picked.length, cut, cutByChars: masked.text.length > maxChars };
   }
 
   private originalTextForRedactionCheck(path: string): string {

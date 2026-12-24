@@ -262,7 +262,7 @@ for (const accessMode of [{ mode: "open" }, { mode: "guarded" }]) {
           } else assert.ok(!description.includes(hint), mode + " " + name);
         }
         const code = tools.find(t => t.name === "code_run").description;
-        if (accessMode.mode === "open") assert.match(code, /3\+ pages or files.*close only tabs you opened in finally.*Payments.*password\/OTP.*Check calls before retrying/);
+        if (accessMode.mode === "open") assert.match(code, /User's Chrome: withTab\(url.*t\.fill\(.*Payments.*password\/OTP/s);
         else assert.doesNotMatch(code, /3\+ pages/);
       }
     } finally { await f.close(); }
@@ -324,7 +324,7 @@ test("open code_run invokes registered tools and enforces nested denials", async
     assert.match(calls[1].error, /PAYMENT_BLOCKED/);
     assert.match(calls[2].error, /gọi lồng/);
     assert.match(calls[3].error, /không tồn tại/);
-    assert.match(calls[4].error, /invalid_type|invalid arguments/i);
+    assert.match(calls[4].error, /invalid_type|invalid arguments|content is required/i);
   } finally { await f.close(); }
 });
 

@@ -23,7 +23,7 @@ const ALWAYS_EXPOSED = ["code_run", "tool_describe"];
 /** Some clients cut tool descriptions at 2,048 characters. */
 const MAX_INDEX_CHARS = 2_000;
 /** Listed first so a truncated index still names the everyday tools. */
-const INDEX_ORDER = ["coc_coc_", "web_", "fs_", "terminal_", "python_", "code_", "script_", "ps_", "print_", "docx_", "pdf_", "office_", "video_", "brain_", "tri_", "bai_", "quy_", "project_", "context_", "task_", "doc_", "document_", "media_", "desktop_", "screen_", "intake_", "browser_"];
+const INDEX_ORDER = ["coc_coc_", "web_", "fs_", "terminal_", "python_", "code_", "script_", "ps_", "print_", "docx_", "pdf_", "office_", "outlook_", "tinh_", "ke_", "luat_", "video_", "brain_", "tri_", "bai_", "quy_", "project_", "context_", "task_", "doc_", "document_", "media_", "desktop_", "screen_", "intake_", "browser_"];
 
 type Config = { accessMode?: AccessModeSettings; codeOnly?: CodeOnlySettings };
 
@@ -55,7 +55,7 @@ export function codeOnlyIndex(names: readonly string[], maxChars = MAX_INDEX_CHA
     .map(([prefix, rest]) => rest.length > 1 && prefix ? `${prefix}{${rest.join(",")}}` : rest.map(r => prefix + r).join("; "));
   let text = "";
   for (const part of parts) {
-    if (text.length + part.length + 2 > maxChars - 4) return text + "; …";
+    if (text.length + part.length + 2 > maxChars - 32) return text + "; … rest: tools.tool_search";
     text += (text ? "; " : "") + part;
   }
   return text;
@@ -66,9 +66,9 @@ export function codeOnlyTools<T extends { name: string; description?: string }>(
   const inner = tools.filter(tool => !exposed.has(tool.name)).map(tool => tool.name);
   return tools.filter(tool => exposed.has(tool.name)).map(tool => {
     if (tool.name === "code_run") return { ...tool, description:
-      "The only way to use the other NHD tools (browser, files, terminal, Office). Names are listed in tool_describe; read schemas there first. " + (tool.description ?? "") };
+      "The only way to use the NHD tools on the user's Windows PC: files, terminal, Python, Office, PDF, web, the user's Chrome. " + (tool.description ?? "") };
     if (tool.name === "tool_describe") {
-      const head = "Read full descriptions and input schemas for 1-10 NHD tools. Call them inside code_run: ";
+      const head = "Parameters and results of the NHD tools that the code_run description does not show. Call them inside code_run: ";
       return { ...tool, description: head + codeOnlyIndex(inner, MAX_INDEX_CHARS - head.length) };
     }
     return tool;

@@ -56,15 +56,27 @@ async function detailedWordProcess(pid: number): Promise<WordProcessInfo | null>
   return { pid, parentPid: Number(item.parentPid) || null, startedAt, mainWindowTitle: String(item.mainWindowTitle ?? "") };
 }
 
-export const nativeWordProcessProvider: WordProcessProvider = {
+/**
+ * v0.41.0: tasklist.exe needs about 0.5 s for one filtered list, and every terminal command asks
+ * twice, so a 30 ms command took 1.1 s. `fastPids` asks a PowerShell process that is already
+ * running; tasklist stays as the fallback.
+ */
+async function wordPids(fastPids?: () => Promise<number[]>): Promise<number[]> {
+  if (fastPids) {
+    try { return await fastPids(); } catch { /* worker busy or stopped: use tasklist */ }
+  }
+  const { stdout } = await execFileAsync("tasklist.exe", ["/FI", "IMAGENAME eq WINWORD.EXE", "/FO", "CSV", "/NH"], {
+    windowsHide: true, timeout: 12000, maxBuffer: 128000
+  });
+  return tasklistPids(stdout);
+}
+
+export const createWordProcessProvider = (fastPids?: () => Promise<number[]>): WordProcessProvider => ({
   async list(notBeforeMs = 0, baseline: WordProcessInfo[] = []) {
     if (process.platform !== "win32") return [];
-    const { stdout } = await execFileAsync("tasklist.exe", ["/FI", "IMAGENAME eq WINWORD.EXE", "/FO", "CSV", "/NH"], {
-      windowsHide: true, timeout: 12000, maxBuffer: 128000
-    });
     const old = new Set(baseline.map((item) => item.pid));
     const entries: WordProcessInfo[] = [];
-    for (const pid of tasklistPids(stdout)) {
+    for (const pid of await wordPids(fastPids)) {
       // On the first scan the caller needs PIDs only. On later scans,
       // inspect only new PIDs; previous PIDs are never eligible for cleanup.
       const isNew = notBeforeMs > 0 && !old.has(pid);
@@ -79,7 +91,9 @@ export const nativeWordProcessProvider: WordProcessProvider = {
   },
   async kill(pid) { process.kill(pid); },
   async sleep(ms) { await new Promise<void>((resolve) => setTimeout(resolve, ms)); }
-};
+});
+
+export const nativeWordProcessProvider: WordProcessProvider = createWordProcessProvider();
 
 export function wordCleanupEnabled(env: NodeJS.ProcessEnv = process.env, platform = process.platform) {
   return platform === "win32" && !/^(0|false|off)$/i.test(String(env.NHD_WORD_CLEANUP ?? "1"));

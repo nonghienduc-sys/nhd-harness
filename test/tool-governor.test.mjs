@@ -10,6 +10,7 @@ function fixture() {
   const root = 'D:\\NHD Projects\\TOEIC Reading - Đức';
   const fakeMemory = {
     stats: () => ({ activeProjectRoot: root }),
+    activeProjectRoot: () => root,
     listFacts: () => [
       { key: 'workspace.next_action', value: 'Chỉ giao 3 câu mỗi lượt.', category: 'working_state', confidence: 'confirmed', updatedAt: '2026-10-09T00:00:00Z' },
       { key: 'working.current_document.path', value: 'Document1', category: 'working_state', confidence: 'verified', updatedAt: '2026-10-09T00:00:01Z' },

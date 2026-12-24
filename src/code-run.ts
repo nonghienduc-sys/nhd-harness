@@ -12,7 +12,9 @@ import { assertPaymentTool } from "./payment-policy.js";
 // 4. Trần thời gian, trần số lệnh, trần số lệnh song song, trần độ dài kết quả.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { repairToolArgs } from "./code-run-args.js";
 import { HELPERS_BOOTSTRAP, installedChromeMajors, MAX_WAIT_MS, valueShape } from "./code-run-helpers.js";
+import { SANDBOX_EXTRAS_BOOTSTRAP } from "./code-run-sandbox.js";
 import { resolveNodeRunner } from "./sbce-verify.js";
 
 export type CodeRunOptions = {
@@ -24,6 +26,12 @@ export type CodeRunOptions = {
   background?: { timeoutMs: Limit; maxCalls: Limit };
   /** Lượt gọi trả lời sớm còn script chạy tiếp ở nền: không đặt timeout_ms thì được tới trần. */
   detachable?: boolean;
+  /** 0.41.0: mốc trả lời của lượt gọi này, tùy nền tảng AI. */
+  answerMs?: number;
+  /** 0.41.0: trả nguyên giá trị; nơi gọi tự dựng chữ và tự cắt cho vừa. */
+  whole?: boolean;
+  /** 0.41.0: mã AI đã gửi, khi `code` chỉ là phần bọc (lang py, ps). Sổ theo dõi ghi bản này. */
+  shown?: string;
   signal?: AbortSignal;
 };
 type Limit = { def: number; min: number; max: number };
@@ -42,6 +50,8 @@ export type CodeRunDeps = {
   checkTool: (name: string) => Promise<string | null>;
   /** Gọi tool qua đường gọi bình thường của harness, trả output MCP. */
   callTool: (name: string, args: Record<string, unknown>) => Promise<any>;
+  /** 0.41.0: inputSchema của một công cụ, để sửa tham số sai tên trước khi gọi. */
+  toolSchema?: (name: string) => unknown;
   /** Bảng tra gọn cho help() và cho lỗi sai tham số. */
   describe?: (names: string[]) => Promise<string[]>;
   /** Ghi kết quả dài ra tệp, trả đường dẫn fs_read đọc được, hoặc null. */
@@ -52,6 +62,8 @@ export type CodeRunDeps = {
   saveScript?: (name: string, source: string, evidence: unknown) => Promise<unknown>;
   /** 0.31.0: tên tool gọi được, để Object.keys(tools) liệt kê. */
   toolNames?: () => Promise<string[]>;
+  /** 0.41.0: last() trả kết quả các lượt vừa xong, khi câu trả lời bị rơi trên đường truyền. */
+  lastRuns?: () => unknown;
 };
 
 export type CodeRunCall = { name: string; status: "not_started" | "unfinished" | "ok" | "err"; ok: boolean; ms: number; error?: string };
@@ -67,6 +79,12 @@ export type CodeRunResult = {
   resultShape?: string;
   /** Tab do withTab mở mà chưa đóng được. */
   leftoverTabs?: number[];
+  /** 0.41.0: tab do openTab mở, còn để ngỏ cho lượt sau dùng tiếp. */
+  openTabs?: number[];
+  /** 0.41.0: lệnh đọc trả về thiếu mà script chưa đọc tiếp. */
+  partial?: string[];
+  /** 0.41.0: script hỏng vì đọc nhầm trường: các tool vừa gọi thật ra trả về những trường nào. */
+  shapes?: string[];
   logs: string[];
   calls: CodeRunCall[];
   callCount: number;
@@ -76,15 +94,16 @@ export type CodeRunResult = {
 
 export const CODE_RUN_LIMITS = {
   timeoutMs: { def: 60_000, min: 1_000, max: 600_000 },
-  maxCalls: { def: 50, min: 1, max: 200 },
+  // 0.41.0: 50 làm hỏng 12 lượt quét nhiều tệp hay nhiều trang; vòng lặp vô tận vẫn bị trần này chặn.
+  maxCalls: { def: 200, min: 1, max: 1_000 },
   // Script trong kho đọc trang dài: người gọi không đặt trần thì nới tới đây, dưới mốc 85 giây đường truyền cắt.
   savedScriptTimeoutMs: 82_000,
   maxResultChars: { def: 15_000, min: 200, max: 50_000 },
-  maxCodeChars: 20_000,
+  maxCodeChars: 60_000,
   maxConcurrency: 4,
-  maxValueChars: 2_000_000,
-  maxLogLines: 50,
-  maxLogChars: 500,
+  maxValueChars: 12_000_000,
+  maxLogLines: 200,
+  maxLogChars: 2_000,
   /** Client MCP cắt một lượt gọi ở 60 giây và không nới được: trả lời trước mốc đó. */
   answerWithinMs: 50_000,
 } as const;
@@ -96,12 +115,27 @@ const clamp = (v: number | undefined, l: Limit) =>
 export const CONTEXT_BOOTSTRAP = String.raw`(() => {
   const pending = new Map(); let seq = 0; const outbox = [];
   const send = (m) => { outbox.push(JSON.stringify(m)); };
-  const ask = (m) => new Promise((resolve, reject) => {
-    const id = ++seq; pending.set(id, { resolve, reject }); send({ ...m, id });
-  });
+  // Lỗi của tool nảy sinh ngoài script nên không có số dòng: ghi lại dòng đã gọi.
+  const ask = (m) => {
+    const at = m.type === "call" ? /[^\s(]*:\d+:\d+\)?$/m.exec((new Error().stack || "").split("\n").filter((l) => /\.js:\d/.test(l) && !/evalmachine/.test(l))[0] || "") : null;
+    return new Promise((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject, at: at && at[0] }); send({ ...m, id }); });
+  };
   const call = (name, args, extra) => ask({ ...extra, type: "call", name: String(name), args: JSON.parse(JSON.stringify(args === undefined ? {} : args)) });
   const callTool = (name, args) => call(name, args);
-  const show = (x) => typeof x === "string" ? x : (() => { try { return JSON.stringify(x); } catch { return String(x); } })();
+  // Quên await trong giá trị trả về ({saved: scripts.list('anh')}) từng ra {} và tốn thêm một lượt AI để gọi lại.
+  const pendingIn = (v, deep) => v instanceof Promise || (deep > 0 && v !== null && typeof v === "object" && Object.values(v).slice(0, 200).some((x) => pendingIn(x, deep - 1)));
+  const settled = async (v, deep) => {
+    if (v instanceof Promise) return settled(await v, deep);
+    if (deep < 1 || !pendingIn(v, deep)) return v;
+    if (Array.isArray(v)) return Promise.all(v.map((x) => settled(x, deep - 1)));
+    return Object.fromEntries(await Promise.all(Object.entries(v).map(async ([k, x]) => [k, await settled(x, deep - 1)])));
+  };
+  // Qua JSON thì Map, Set và Error thành {}: AI tưởng không có gì. BigInt thì làm hỏng cả câu trả lời.
+  const plain = (_key, x) => x instanceof Map ? ([...x.keys()].every((k) => typeof k === "string" || typeof k === "number") ? Object.fromEntries(x) : [...x])
+    : x instanceof Set ? [...x] : x instanceof Error ? String(x.message || x) : typeof x === "bigint" ? String(x) : x;
+  // Hàm thì in chính nó: String(t.fill) là cách dùng của t.fill.
+  const toJson = (x) => typeof x === "function" ? undefined : JSON.stringify(x, plain);
+  const show = (x) => { if (typeof x === "string") return x; try { return toJson(x) ?? String(x); } catch { return String(x); } };
   const toolNames = __TOOL_NAMES__;
   const toolFn = (name) => (args) => callTool(name, args);
   globalThis.tools = new Proxy({}, { get: (_t, name) => typeof name === "string" ? toolFn(name) : undefined,
@@ -111,15 +145,22 @@ export const CONTEXT_BOOTSTRAP = String.raw`(() => {
   globalThis.console = { log: (...a) => send({ type: "log", text: a.map(show).join(" ") }) };
   globalThis.console.error = globalThis.console.log; globalThis.console.warn = globalThis.console.log;
   ${HELPERS_BOOTSTRAP}(ask, call);
+  const alias = ${SANDBOX_EXTRAS_BOOTSTRAP}(ask, toolNames, toolFn);
   globalThis.__drain = () => { const s = "[" + outbox.join(",") + "]"; outbox.length = 0; return s; };
   globalThis.__deliver = () => {
     const m = JSON.parse(String(globalThis.__in)); globalThis.__in = undefined;
     const p = pending.get(m.id); if (!p) return; pending.delete(m.id);
-    if (m.ok) p.resolve(m.value); else p.reject(new Error(String(m.error)));
+    if (m.ok) return p.resolve(alias(m.value));
+    const e = new Error(String(m.error)); e.stack = "Error: " + m.error + (p.at ? "\n    at " + p.at : ""); p.reject(e);
+  };
+  const finish = (ok, v) => {
+    if (!ok) return send({ type: "done", ok: false, error: String(v && v.stack || show(v)).slice(0, 4000) });
+    let json; try { json = toJson(v) ?? (typeof v === "function" ? JSON.stringify(String(v)) : "null"); } catch (e) { return finish(false, "Kết quả không chuyển được sang JSON: " + String(e && e.message || e)); }
+    outbox.push('{"type":"done","ok":true,"value":' + json + "}");
   };
   globalThis.__finish = (ok, v) => {
-    let value; try { value = v === undefined ? null : JSON.parse(JSON.stringify(v)); } catch (e) { ok = false; value = "Kết quả không chuyển được sang JSON: " + String(e); }
-    send(ok ? { type: "done", ok: true, value } : { type: "done", ok: false, error: String(v && v.stack || v).slice(0, 4000) });
+    let waiting = false; try { waiting = ok && pendingIn(v, 3); } catch { /* finish() nói lỗi này. */ }
+    return waiting ? settled(v, 3).then((x) => finish(true, x), (e) => finish(false, e)) : finish(ok, v);
   };
 })();`;
 
@@ -127,9 +168,20 @@ export const CONTEXT_BOOTSTRAP = String.raw`(() => {
 export const CODE_RUN_CHILD_SOURCE = String.raw`
 (() => {
 const vm = require("node:vm");
-if (!process.permission || process.permission.has("fs.read") || process.permission.has("child")) { try { process.send({ type: "done", ok: false, error: "Hộp cát --permission không bật được trên runtime này; từ chối chạy mã." }); } catch {} setTimeout(() => process.exit(0), 20); return; }
-let ctx = null, timer = null, finished = false;
-const fail = (msg) => { if (finished) return; finished = true; try { process.send({ type: "done", ok: false, error: msg }); } catch {} setTimeout(() => process.exit(0), 20); };
+// Chỉ thoát khi thư cuối đã ghi xong vào đường ống: kết quả dài mà tiến trình cha đang bận thì 20 ms không đủ, và mất cả kết quả.
+let finished = false;
+const last = (m) => { finished = true; try { process.send(m, () => process.exit(0)); } catch { process.exit(0); } };
+const fail = (msg) => { if (!finished) last({ type: "done", ok: false, error: msg }); };
+if (!process.permission || process.permission.has("fs.read") || process.permission.has("child")) return fail("Hộp cát --permission không bật được trên runtime này; từ chối chạy mã.");
+let ctx = null, timer = null;
+// const a = tools.x(), b = tools.y(); await b; await a: a hỏng trước lúc được await thì Node tắt cả tiến trình, mất luôn kết quả và câu
+// báo lỗi. Cho script đi tiếp để nó tự nhận lỗi; nhưng tới lệnh kế mà vẫn chưa ai nhận thì dừng, kẻo bấm Đăng sau một ô điền hỏng.
+const orphans = new Map();
+process.on("unhandledRejection", (e, p) => { orphans.set(p, String(e && e.stack || e).slice(0, 3000)); });
+process.on("rejectionHandled", (p) => { orphans.delete(p); });
+const stopFor = (why) => fail([...orphans.values()][0].replace(/(?=\n\s+at )|$/, () => "\nLệnh này hỏng khi script chưa await nó, " + why));
+// Số thư chưa có trả lời. Trong context không có đồng hồ hay việc chạy ngầm nào khác, nên hết thư chờ là script không đi tiếp được nữa.
+let open = 0;
 const pump = () => {
   if (!ctx || finished) return;
   let s;
@@ -139,9 +191,25 @@ const pump = () => {
   if (!Array.isArray(list)) return fail("Hộp thư bị sửa");
   for (const m of list) {
     if (!m || typeof m !== "object") continue;
-    if (m.type === "done") { finished = true; process.send(m); setTimeout(() => process.exit(0), 20); return; }
+    // wait cũng tính: vòng while (!xong) await wait(100) chờ một việc đã hỏng thì không bao giờ thoát.
+    if ((m.type === "call" || m.type === "wait") && orphans.size) return stopFor("nên script dừng trước " + (m.name || "wait") + ".");
+    if (m.type === "done") {
+      const told = m.ok ? [...orphans.values()][0] : String(m.error);
+      for (const e of orphans.values()) {
+        const what = e.split(/\n\s+at /)[0];
+        if (!(told || "").startsWith(what)) process.send({ type: "log", text: "LỖI chưa ai nhận, thiếu await: " + what.replace(/^Error: /, "") });
+      }
+      if (!m.ok || !orphans.size) return last(m);
+      // Script không biết có lệnh hỏng nên câu "đã xong" của nó chưa chắc đúng. Như 0.40, lượt này là hỏng; giá trị để ở log, khỏi phải làm lại.
+      const value = String(JSON.stringify(m.value));
+      process.send({ type: "log", text: "Script vẫn trả về: " + (value.length > 1900 ? value.slice(0, 1900) + "…[+" + (value.length - 1900) + "]" : value) });
+      return stopFor("và script không biết nên chạy tiếp tới cuối.");
+    }
+    if (m.id !== undefined) open++;
     process.send(m);
   }
+  // await new Promise(async (xong) => {...}) mà bên trong hỏng thì không ai gọi xong() nữa: báo lỗi đó ngay, đừng treo tới hết giờ.
+  if (orphans.size && !open) stopFor("và script đang chờ một việc không bao giờ xong.");
 };
 process.on("message", (m) => {
   if (!m || typeof m !== "object") return;
@@ -154,6 +222,7 @@ process.on("message", (m) => {
     } catch (e) { return fail(String(e && e.stack || e).slice(0, 4000)); }
     timer = setInterval(pump, 5); pump();
   } else if (m.type === "reply" && ctx && !finished) {
+    open--;
     try { ctx.__in = String(m.payload); vm.runInContext("__deliver()", ctx, { timeout: 1000 }); }
     catch (e) { return fail("Lỗi trả kết quả tool: " + String(e && e.message || e)); }
     setImmediate(pump);
@@ -179,27 +248,31 @@ export function toolOutputValue(output: any): { ok: boolean; value?: unknown; er
 
 export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps): Promise<CodeRunResult> {
   const code = String(options.code ?? "");
+  const shown = options.shown ?? code;
   const started = Date.now();
-  const codeSha256 = createHash("sha256").update(code, "utf8").digest("hex");
+  const codeSha256 = createHash("sha256").update(shown, "utf8").digest("hex");
   let timeoutMs = clamp(options.timeoutMs ?? (options.detachable ? CODE_RUN_LIMITS.timeoutMs.max : undefined), options.background?.timeoutMs ?? CODE_RUN_LIMITS.timeoutMs);
   let maxCalls = clamp(options.maxCalls, options.background?.maxCalls ?? CODE_RUN_LIMITS.maxCalls);
   const maxResultChars = clamp(options.maxResultChars, CODE_RUN_LIMITS.maxResultChars);
   const logs: string[] = [];
   const calls: CodeRunCall[] = [];
   let callCount = 0;
-  const base = () => ({ logs, calls, callCount, elapsedMs: Date.now() - started, codeSha256 });
+  /** Theo tool và đối tượng: đọc tiếp cho hết thì lượt sau xóa ghi chú của lượt trước. */
+  const partial = new Map<string, string>();
+  const lastValues = new Map<string, unknown>();
+  const base = () => ({ logs, calls, callCount, elapsedMs: Date.now() - started, codeSha256, ...(options.whole && partial.size ? { partial: [...partial.values()] } : {}) });
   const emit = (event: CodeRunEvent) => {
     try { if (deps.onEvent) void Promise.resolve(deps.onEvent(event)).catch(() => {}); }
     catch { /* Giám sát không được làm gián đoạn thực thi. */ }
   };
-  emit({ type: "start", code, codeSha256, startedAt: started });
+  emit({ type: "start", code: shown, codeSha256, startedAt: started });
   const failed = (error: string) => {
     const result = { ok: false, error, ...base() };
     emit({ type: "finish", returnedChars: JSON.stringify(result).length, ok: false, error, elapsedMs: result.elapsedMs });
     return result;
   };
   if (!code.trim()) return failed("code rỗng");
-  if (code.length > CODE_RUN_LIMITS.maxCodeChars) return failed(`code dài quá ${CODE_RUN_LIMITS.maxCodeChars} ký tự`);
+  if (shown.length > CODE_RUN_LIMITS.maxCodeChars) return failed(`code dài quá ${CODE_RUN_LIMITS.maxCodeChars} ký tự`);
 
   let toolNames: string[] = [];
   try { toolNames = deps.toolNames ? (await deps.toolNames()).filter(n => typeof n === "string" && /^[\w.-]{1,128}$/.test(n)) : []; }
@@ -242,6 +315,8 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
     };
     /** Tab do withTab mở, còn phải đóng: tabId → browserId. */
     const ownTabs = new Map<number, string | undefined>();
+    /** Tab do openTab mở: không tự đóng, để lượt sau làm tiếp. */
+    const keptTabs = new Set<number>();
     const closeOwnTabs = () => Promise.all([...ownTabs].map(async ([tabId, browser]) => {
       try {
         const args = { action: "close", tab_id: tabId, ...(browser ? { browser } : {}) };
@@ -263,11 +338,28 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
         clearTimeout(limit);
         if (ownTabs.size) r = { ...r, leftoverTabs: [...ownTabs.keys()] };
       }
+      if (keptTabs.size) r = { ...r, openTabs: [...keptTabs] };
       const result = { ...r, ...base() };
       emit({ type: "finish", returnedChars: JSON.stringify(result).length, ...r, value, timeout, elapsedMs: result.elapsedMs });
       resolveRun(result);
     };
+    /** Dời hạn chót thêm `ms` tính từ bây giờ. Chỉ lượt chạy tự thành việc nền được mới dời, tới trần cứng 600 giây. */
+    let extended = false;
+    const reserve = (ms: number) => {
+      const until = Math.min(CODE_RUN_LIMITS.timeoutMs.max, Date.now() - started + ms);
+      if (!options.detachable || settled || until <= timeoutMs) return;
+      if (!extended) logs.push(`Quá timeout_ms=${timeoutMs} lúc ${whereStuck()}: chạy tiếp để không mất việc đang làm.`);
+      extended = true;
+      timeoutMs = until;
+      clearTimeout(wall);
+      wall = setTimeout(expire, until - (Date.now() - started));
+    };
     const expire = () => {
+      // Công cụ còn chạy hay vừa trả xong thì chưa cắt: 33 trên 411 lượt hỏng là script bị giết đúng lúc đó.
+      if (callStarts.size || waitInfo.size || (lastCallEnd && Date.now() - lastCallEnd.at < 5_000)) reserve(5_000);
+      // Đồng hồ của Node có thể reo sớm hơn Date.now() một mili giây: phải đặt lại, không thì hạn chót mất luôn.
+      const left = timeoutMs - (Date.now() - started);
+      if (left > 0) { clearTimeout(wall); wall = setTimeout(expire, left); return; }
       const where = whereStuck();
       emit({ type: "log", text: "Kẹt ở: " + where });
       return finish({ ok: false, error: `Quá thời gian ${timeoutMs} ms, đã dừng tiến trình mã. Kẹt ở: ${where}.` + scanHint(where) }, undefined, true);
@@ -290,10 +382,20 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
       if (settled || !child.connected) return;
       let payload = JSON.stringify({ id, ...body });
       if (payload.length > CODE_RUN_LIMITS.maxValueChars) payload = JSON.stringify({ id, ok: false, error: `Kết quả tool lớn quá ${CODE_RUN_LIMITS.maxValueChars} ký tự; hãy lọc/giới hạn tham số.` });
-      child.send({ type: "reply", payload });
+      // Script vừa xong mà không chờ lệnh này: tiến trình con có thể đã thoát, còn lá thư "done" vẫn nằm trong ống. Không có callback thì
+      // Node báo lỗi EPIPE lên child và mất cả kết quả; "close" bên dưới mới là chỗ kết luận.
+      child.send({ type: "reply", payload }, () => {});
       return payload.length;
     };
-    const runCall = async (id: unknown, index: number, call: CodeRunCall, args: Record<string, unknown>, own: boolean) => {
+    /** Mỗi lời báo về tham số chỉ nói một lần trong một lượt chạy. */
+    const told = new Set<string>();
+    const tell = (note: string) => {
+      if (told.has(note) || told.size >= 5) return;
+      told.add(note);
+      if (logs.length < CODE_RUN_LIMITS.maxLogLines) logs.push(note.slice(0, CODE_RUN_LIMITS.maxLogChars));
+      emit({ type: "log", text: note });
+    };
+    const runCall = async (id: unknown, index: number, call: CodeRunCall, asked: Record<string, unknown>, tab: "own" | "keep" | undefined) => {
       const { name } = call;
       const t0 = Date.now();
       const record = (resultChars: number | undefined, ok: boolean, error?: string) => {
@@ -307,20 +409,30 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
         emit({ type: "call_end", resultChars: resultChars ?? 0, index, ok, ms: call.ms, error });
       };
       try {
+        // Sửa trước cổng thanh toán, để cổng xét đúng tham số sẽ chạy.
+        const { args, renamed, notes } = repairToolArgs(name, asked, deps.toolSchema?.(name));
+        if (renamed.length) emit({ type: "log", text: `Sửa tham số ${name}: ${renamed.join(", ")}` });
+        notes.forEach(tell);
         assertPaymentTool(name, args);
+        const broken = brokenPath(args);
+        if (broken) return record(reply(id, { ok: false, error: broken }), false, broken);
         const denied = await deps.checkTool(name);
         if (stopped()) return;
         if (denied) return record(reply(id, { ok: false, error: denied }), false, denied);
         call.status = "unfinished";
         callStarts.set(index, Date.now());
         emit({ type: "call_start", index });
-        const out = toolOutputValue(await deps.callTool(name, withTimeLeft(name, args, timeoutMs - (Date.now() - started), options.detachable ? answerWithinMs() - (Date.now() - started) : undefined)));
-        if (own && name === "coc_coc_tab" && args.action === "open" && out.ok) {
+        const out = toolOutputValue(await deps.callTool(name, withTimeLeft(name, args, timeoutMs - (Date.now() - started), options.detachable ? (options.answerMs ?? answerWithinMs()) - (Date.now() - started) : undefined)));
+        if (tab && name === "coc_coc_tab" && args.action === "open" && out.ok) {
           const tabId = (out.value as any)?.tab_id;
-          if (typeof tabId === "number") ownTabs.set(tabId, typeof args.browser === "string" ? args.browser : undefined);
+          if (typeof tabId === "number") { if (tab === "keep") keptTabs.add(tabId); else ownTabs.set(tabId, typeof args.browser === "string" ? args.browser : undefined); }
           // Lệnh mở về sau khi script đã bị dừng.
           if (settled) return void await closeOwnTabs();
         }
+        if (name === "coc_coc_tab" && args.action === "close" && out.ok && (out.value as any)?.ok !== false) keptTabs.delete(Number(args.tab_id));
+        if (out.ok && options.whole) { lastValues.delete(name); lastValues.set(name, out.value); }
+        const target = `${name} ${String(args.path ?? args.url ?? args.tab_id ?? args.query ?? "").slice(0, 200)}`.trim(), missing = out.ok ? partialNote(out.value) : null;
+        if (missing) partial.set(target, `${target}: ${missing}`); else partial.delete(target);
         if (!out.ok && deps.describe && /invalid arguments|input validation/i.test(out.error ?? "")) {
           const usage = await deps.describe([name]).catch(() => []);
           if (usage.length) out.error = `${out.error}\nCách dùng: ${usage[0]}`;
@@ -344,10 +456,10 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
       if (m.type === "log") {
         if (options.background && logs.length >= CODE_RUN_LIMITS.maxLogLines) logs.shift();
         if (logs.length < CODE_RUN_LIMITS.maxLogLines) {
-          const text = String(m.text ?? "");
-          logs.push(text.slice(0, CODE_RUN_LIMITS.maxLogChars));
+          const text = String(m.text ?? ""), most = CODE_RUN_LIMITS.maxLogChars;
+          logs.push(text.length > most ? `${text.slice(0, most)}…[+${text.length - most}]` : text);
           emit({ type: "log", text });
-        }
+        } else if (!options.background) logs[CODE_RUN_LIMITS.maxLogLines - 1] = `…[log quá ${CODE_RUN_LIMITS.maxLogLines} dòng, phần sau bị bỏ]`;
       } else if (m.type === "call") {
         const name = typeof m.name === "string" ? m.name : "";
         const args = m.args && typeof m.args === "object" && !Array.isArray(m.args) ? m.args as Record<string, unknown> : {};
@@ -357,10 +469,11 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
         const call: CodeRunCall = { name, status: "not_started", ok: false, ms: 0 };
         const index = calls.push(call) - 1;
         emit({ type: "call", index, name, args });
-        schedule(() => runCall(m.id, index, call, args, m.own === true));
+        schedule(() => runCall(m.id, index, call, args, m.own === true ? "own" : m.keep === true ? "keep" : undefined));
       } else if (m.type === "wait") {
         // Không chiếm chỗ lệnh song song và không tính vào max_calls; trần thời gian chung vẫn áp dụng.
         const ms = Math.min(MAX_WAIT_MS, Math.max(0, Number(m.ms) || 0));
+        if (ms > timeoutMs - (Date.now() - started) - 1_000) reserve(ms + 5_000);
         const left = timeoutMs - (Date.now() - started);
         // Chờ quá phần thời gian còn lại thì chắc chắn quá giờ: báo ngay thay vì treo đến hết giờ.
         if (ms > left - 1_000) {
@@ -383,6 +496,8 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
       } else if (m.type === "script_save") {
         (deps.saveScript?.(String(m.name), String(m.source ?? ""), m.evidence) ?? Promise.reject(new Error("Không lưu được script ở lượt chạy này.")))
           .then(value => reply(m.id, { ok: true, value }), e => reply(m.id, { ok: false, error: String(e?.message ?? e) }));
+      } else if (m.type === "last") {
+        reply(m.id, { ok: true, value: deps.lastRuns?.() ?? [] });
       } else if (m.type === "chrome") {
         installedChromeMajors().then(majors => reply(m.id, { ok: true, value: { fixed: process.env.NHD_CHROME_BROWSER_ID || null, majors } }),
           e => reply(m.id, { ok: false, error: String(e) }));
@@ -391,9 +506,12 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
         reply(m.id, { ok: true, value: null });
       } else if (m.type === "done") {
         delivered = true;
-        if (!m.ok) return finish({ ok: false, error: String(m.error ?? "Mã lỗi") });
+        if (!m.ok) {
+          const shapes = /^TypeError|not iterable|JSON\.parse|not valid JSON/.test(String(m.error)) ? [...lastValues].slice(-3).map(([name, value]) => `${name} ${valueShape(value)}`) : [];
+          return finish({ ok: false, error: String(m.error ?? "Mã lỗi"), ...(shapes.length ? { shapes } : {}) });
+        }
         const json = JSON.stringify(m.value ?? null);
-        if (json.length <= maxResultChars) return finish({ ok: true, value: m.value ?? null });
+        if (options.whole || json.length <= maxResultChars) return finish({ ok: true, value: m.value ?? null });
         const short = (extra: Partial<CodeRunResult>, chars: number) => finish({ ok: true,
           value: (typeof m.value === "string" ? m.value : json).slice(0, chars), truncated: true, ...extra }, m.value);
         if (!deps.saveResult) return void short({}, maxResultChars);
@@ -404,8 +522,8 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
       }
     });
     child.on("error", (e) => finish({ ok: false, error: "Không chạy được tiến trình mã: " + e.message }));
-    // Tiến trình con thoát ngay sau "done", trong lúc kết quả dài còn đang ghi ra tệp.
-    child.on("exit", (code) => void (delivered || finish({ ok: false, error: `Tiến trình mã thoát (${code}) trước khi trả kết quả. ${stderr}`.trim() })));
+    // "close" chứ không phải "exit": "exit" có thể tới trước lá thư cuối còn nằm trong đường ống. Sau "done" thì kết quả dài có thể còn đang ghi ra tệp.
+    child.on("close", (code) => void (delivered || finish({ ok: false, error: `Tiến trình mã thoát (${code}) trước khi trả kết quả. ${stderr}`.trim() })));
     options.signal?.addEventListener("abort", cancel, { once: true });
     if (options.signal?.aborted) return cancel();
     child.send({ type: "start", bootstrap: CONTEXT_BOOTSTRAP.replace("__TOOL_NAMES__", JSON.stringify(toolNames)), code, syncTimeoutMs: Math.min(timeoutMs, 30_000) });
@@ -413,6 +531,28 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
     failed(String(error));
     throw error;
   });
+}
+
+/** 0.41.0: kết quả bị cắt hay dừng giữa chừng. Script thường đếm luôn trên phần đã có mà không biết là thiếu. */
+export function partialNote(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, any>;
+  const sheet = Array.isArray(v.sheets) ? v.sheets.find((s: any) => s?.truncated === true) : undefined;
+  if (sheet) return `sheet ${sheet.name}: only ${sheet.rows?.length} of ${sheet.total_rows} rows`;
+  if (v.truncated !== true && v.timed_out !== true) return null;
+  if (typeof v.note === "string" && v.note) return v.note.slice(0, 200);
+  return v.timed_out === true ? "stopped by its time limit" : "result was cut";
+}
+
+const PATH_KEY = /(path|file|cwd|root|dir|folder|dest|destination|output)$|(^|_)(out|tep|input)$/i;
+/** 0.41.0: 'D:\HTX\a.docx' trong chuỗi JS mất hết dấu \ và thành D:HTXa.docx: nói đúng lỗi thay vì "không thấy tệp". */
+export function brokenPath(args: Record<string, unknown>): string | null {
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value !== "string" || value.length > 1_000 || !PATH_KEY.test(key)) continue;
+    if (/^[A-Za-z]:[^\\/]/.test(value) || /^[A-Za-z]:.*[\x00-\x1f]/s.test(value))
+      return `${key} mất dấu \\ trong chuỗi: nhận được ${JSON.stringify(value.slice(0, 200))}. Viết bằng dấu / (D:/HTX/a.docx) hoặc hai dấu \\\\.`;
+  }
+  return null;
 }
 
 /** v0.28.2: quét cả ổ bằng lệnh terminal hay vượt giờ; chỉ cách làm xong đúng hạn. */
@@ -430,7 +570,7 @@ export function withTimeLeft(name: string, args: Record<string, unknown>, leftMs
   if (name === "code_job_wait" && answerLeftMs !== undefined) {
     // Chờ lâu hơn phần còn lại của lượt gọi thì lượt chờ lại tự thành một việc nền nữa.
     const left = Math.max(0, Math.floor((answerLeftMs - 2_000) / 1000));
-    return { ...args, max_s: Math.min(typeof args.max_s === "number" ? args.max_s : 45, left) };
+    return { ...args, max_s: Math.min(typeof args.max_s === "number" ? args.max_s : Math.max(45, left), left) };
   }
   if (name === "fs_list" && (args.recursive === true || typeof args.name === "string")) {
     // Quét cả cây dừng trước khi lượt code_run hết giờ, để còn trả phần đã thấy.

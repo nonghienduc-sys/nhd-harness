@@ -61,6 +61,11 @@ import { registerBrainKitTools } from "./mcp-registries/brain-kit-tools.js";
 import { isCodeRunInnerExtra, markCodeRunInnerExtra } from "./code-run.js";
 import { registerCodeJobTool, registerCodeRunTool, type CodeRunWiring } from "./mcp-registries/code-run-tools.js";
 import { registerCodeModeTools } from "./mcp-registries/code-mode-tools.js";
+import { isOpenAccess } from "./access-mode.js";
+import { answerMsFor, clientFamily, readsText, replyLimit } from "./client-profile.js";
+import { resultSaver, textOutput } from "./client-reply.js";
+import { digestHealth } from "./health-digest.js";
+import { tipOnce } from "./code-run-hints.js";
 import { registerDocTools } from "./mcp-registries/doc-tools.js";
 import { registerDeviceTools } from "./mcp-registries/device-tools.js";
 import { registerWebTools } from "./mcp-registries/web-tools.js";
@@ -114,7 +119,7 @@ function publicTerminalSession(session: TerminalSessionView) {
 // v0.24.14: bắt tay ngữ cảnh dùng chung giữa các request (server stateless).
 let sharedContextHandshake: ContextHandshakeService | null = null;
 
-export type McpRequestContext = { connectionKey?: string | null; clientIdentityKey?: string | null; agent?: string | null; brainOnly?: boolean };
+export type McpRequestContext = { connectionKey?: string | null; clientIdentityKey?: string | null; agent?: string | null; brainOnly?: boolean; /** Lượt gọi tool của client này được trả lời qua luồng SSE. */ streaming?: boolean; /** Thời gian chờ do chính client khai. */ answerMs?: number };
 
 export function createWorkstationMcp(runtimeContext: WorkstationRuntime, requestContext: McpRequestContext = {}) {
   const {
@@ -193,9 +198,13 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
         // v0.24.46: lượt gọi từ bên trong code_run nhận output gốc (không nén payload, không chèn context header);
         // code_run tự giới hạn kết quả trả về model.
         if (isCodeRunInnerExtra(args[1])) return output;
+        // v0.24.78: when the declared client identity is unknown, fall back to the transport agent label
+        // (harness id or user-agent) so per-client output shaping still applies.
+        const clientName = client?.name ?? (typeof requestContext.agent === "string" && requestContext.agent ? requestContext.agent : undefined);
         const gatewayDecision = resultPayloadGateway.process(name, output, args[0], definition?.annotations);
         resultTelemetry?.recordGatewayDecision(telemetryEntry?.spanId, gatewayDecision);
         let finalOutput: unknown = gatewayDecision.output;
+        if (name.startsWith("workstation_health") && clientFamily(clientName)) finalOutput = digestHealth(output);
         const connectionKey = requestContext.connectionKey ?? null;
         const agent = requestContext.agent ?? "unknown-client";
         if (connectionKey && workspaceMemory) {
@@ -209,10 +218,8 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
             if (["context_checkpoint", "task_run_checkpoint", "task_run_step"].includes(name)) (workspaceMemory as any).recordAgentEvent?.(agent, "agent_action", `${agent}: ${name}`, { tool: name, taskRunId });
           } catch { /* Context handshake is best-effort and never breaks a tool call. */ }
         }
-        // v0.24.78: when the declared client identity is unknown, fall back to the transport agent label
-        // (harness id or user-agent) so per-client output shaping still applies.
-        const clientName = client?.name ?? (typeof requestContext.agent === "string" && requestContext.agent ? requestContext.agent : undefined);
         if (finalOutput == null) return finalOutput;
+        if (readsText(config.clientProfile, clientName)) return textOutput(finalOutput, name, replyLimit(clientName), resultSaver(config, files));
         return formatForClient(name, finalOutput, clientName, config.structuredOnlyClients ?? []);
       };
       try {
@@ -244,6 +251,21 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
     });
   };
 
+  const currentClientName = () => {
+    const localClient = server.server.getClientVersion();
+    return localClient?.name ?? getMcpClient(requestContext.clientIdentityKey ?? null)?.name
+      ?? (typeof requestContext.agent === "string" && requestContext.agent ? requestContext.agent : undefined);
+  };
+  // v0.24.44: code_run gọi tool khác qua đường gọi bình thường (gắn muộn, sau khi có originalCall).
+  let codeRunInnerCall: ((name: string, args: Record<string, unknown>, extra: any) => Promise<any>) | null = null;
+  const codeRunWiring: CodeRunWiring = {
+    clientName: () => currentClientName(),
+    readsText: () => readsText(config.clientProfile, currentClientName()),
+    answerMs: () => answerMsFor(config.clientProfile, currentClientName(), requestContext.streaming === true, requestContext.answerMs),
+    listTools: async () => getFullTools ? getFullTools() : [],
+    innerCall: (name, args, extra) => { if (!codeRunInnerCall) throw new Error("code_run chưa sẵn sàng"); return codeRunInnerCall(name, args, extra); },
+    audit: (detail) => store.audit?.("code_run", detail.ok ? "ok" : "error", detail),
+  };
   const projectRag = new ProjectRagService(config, files, pdf);
   const registryContext = { server, runtime: runtimeContext, governor, runtimeIdentity, localAi, workstationRouter, executionPlanner, runtimeCapabilities, resultPayloadGateway, projectRag, connectionKey: requestContext.connectionKey ?? null };
   registerExecutionPlatformTools(registryContext);
@@ -254,7 +276,7 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
   if (config.knowledgeLocalDir) registerLessonTools(registryContext, selfEvolution);
   if (config.knowledgeLocalDir) registerPlaybookTools(registryContext);
   registerExecutionTerminalTools(registryContext);
-  registerCodeModeTools(registryContext);
+  registerCodeModeTools(registryContext, codeRunWiring);
   registerDocTools(registryContext);
   registerDeviceTools(registryContext);
   registerContextTools(registryContext);
@@ -264,14 +286,6 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
   registerProjectDocumentTools(registryContext);
   if (runtimeContext.sbceExecutor) registerDelegationTools(registryContext, runtimeContext.sbceExecutor);
   if (selfEvolution) registerSelfEvolutionTools(registryContext, selfEvolution);
-  // v0.24.44: code_run gọi tool khác qua đường gọi bình thường (gắn muộn, sau khi có originalCall).
-  let codeRunInnerCall: ((name: string, args: Record<string, unknown>, extra: any) => Promise<any>) | null = null;
-  const codeRunWiring: CodeRunWiring = {
-    clientName: () => currentClientName(),
-    listTools: async () => getFullTools ? getFullTools() : [],
-    innerCall: (name, args, extra) => { if (!codeRunInnerCall) throw new Error("code_run chưa sẵn sàng"); return codeRunInnerCall(name, args, extra); },
-    audit: (detail) => store.audit?.("code_run", detail.ok ? "ok" : "error", detail),
-  };
   if (process.env.NHD_CODE_RUN !== "0") { registerCodeRunTool(registryContext, codeRunWiring); registerCodeJobTool(registryContext, codeRunWiring); }
   registerWebTools(registryContext, codeRunWiring);
   registerKeToanTools(registryContext);
@@ -280,7 +294,7 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
   // SDK-generated FULL schemas (including facade schemas) as the source of truth.
   let getFullTools: (() => Promise<any[]>) | null = null;
   registerCatalogDescribeTool(server, async () => getFullTools ? getFullTools() : [], (tool, found) =>
-    store.audit?.("tool_describe", found ? "ok" : "error", { tool, found }));
+    store.audit?.("tool_describe", found ? "ok" : "error", { tool, found }), () => codeRunWiring.readsText?.() ? { open: isOpenAccess(config) } : null);
 
   if (facadesOn) {
     const hidden = new Set<string>();
@@ -305,11 +319,6 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
   const originalList = protocol._requestHandlers?.get("tools/list");
   const originalCall = protocol._requestHandlers?.get("tools/call");
   const coreTools = toolCatalogCore(config.toolCatalog);
-  const currentClientName = () => {
-    const localClient = server.server.getClientVersion();
-    return localClient?.name ?? getMcpClient(requestContext.clientIdentityKey ?? null)?.name
-      ?? (typeof requestContext.agent === "string" && requestContext.agent ? requestContext.agent : undefined);
-  };
   const catalogActive = () => toolCatalogMode(config.toolCatalog, currentClientName()) === "catalog";
   if (typeof originalList === "function") {
     getFullTools = async () => {
@@ -336,12 +345,20 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
       const name = String(request?.params?.name ?? "");
       try { assertPaymentTool(name, request?.params?.arguments); } catch (error) { return failure(error); }
       // Script calls use codeRunInnerCall and never pass through this handler.
-      if (!codeOnlyExposed(config.codeOnly).has(name) && codeOnlyNow(currentClientName())) {
-        store.audit?.("code_only", "denied", { tool: name, client: currentClientName() });
-        return failure(codeOnlyDenial(name, request?.params?.arguments));
+      const outside = !codeOnlyExposed(config.codeOnly).has(name) && codeOnlyNow(currentClientName());
+      if (outside) {
+        // v0.41.0: từ chối một lệnh chỉ đọc chỉ làm AI gọi lại y hệt trong code_run, tốn thêm một lượt. Lệnh ghi vẫn phải đi qua code_run.
+        const tool = (server as any)._registeredTools?.[name];
+        const reads = tool?.enabled !== false && tool?.annotations?.readOnlyHint === true;
+        store.audit?.("code_only", reads ? "direct_read" : "denied", { tool: name, client: currentClientName() });
+        if (!reads) return failure(codeOnlyDenial(name, request?.params?.arguments));
       }
       let output: any;
-      try { output = await dispatch(request, extra); }
+      try {
+        output = await dispatch(request, extra);
+        const tip = outside && Array.isArray(output?.content) ? tipOnce(requestContext.connectionKey ?? currentClientName() ?? "", "direct", "In code_run this read can be chained with others and filtered before it reaches you.") : null;
+        if (tip) output = { ...output, content: [...output.content, { type: "text", text: `[tip] ${tip}` }] };
+      }
       catch (error) {
         const issues = validationIssuesFromOutput({ isError: true, content: [{ type: "text", text: String(error) }] });
         if (issues) store.audit?.("tool_invalid_params", "error", { tool: name, issues });

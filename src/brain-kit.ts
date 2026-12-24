@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { resolve, join, basename } from "node:path";
+import { chooseDoc, rankDocs, RANK_DEFAULTS } from "./brain-rank.js";
 
 export type KnowledgeKind = "quy_trinh" | "bai_hoc" | "memory";
 export type KnowledgeItem = { id: string; kind: KnowledgeKind; fields: Record<string, any>; body: string; source: "public" | "private" };
@@ -145,90 +146,49 @@ function size(value: unknown) { return JSON.stringify(value).length; }
 function compactItem(item: KnowledgeItem, bodyMax = 240) {
   return { id: item.id, loai: item.fields.loai, mo_ta: String(item.fields.mo_ta ?? "").slice(0, 160), noi_dung: item.body.slice(0, bodyMax) };
 }
+const stepGates = (steps: unknown): string[] => [...new Set((Array.isArray(steps) ? steps : []).flatMap((x: any) => Array.isArray(x?.cong) ? x.cong : x?.cong ? [x.cong] : []))] as string[];
+function gateInfo(store: ReturnType<typeof loadKnowledge>, ids: string[]): Record<string, unknown> {
+  return Object.fromEntries(ids.filter(id => Object.hasOwn(store.gates, id)).map(id => {
+    const gate = store.gates[id];
+    if (!gate || typeof gate !== "object" || Array.isArray(gate)) return [id, gate];
+    // Keep actionable gate fields; omit help_cmd to preserve the output budget.
+    const { mo_ta, cmd, expect_exit, expect_regex } = gate;
+    return [id, Object.fromEntries(Object.entries({ mo_ta, cmd, expect_exit, expect_regex }).filter(([, v]) => v !== undefined))];
+  }));
+}
 export function brainStart(input: BrainStartInput, opts: BrainKitOptions) {
   if (!input.yeu_cau?.trim()) throw new Error("yeu_cau bắt buộc");
   const max = Math.max(300, Math.min(50000, input.max_chars ?? 6000));
   const store = loadKnowledge(opts);
-  // Rank only meaningful evidence. Generic verbs and deictic references never select a workflow.
-  const stop = new Set(("toi ban minh anh em hay giup ho lam viec nay do kia cai ay day no nhu hom qua truoc sau roi chua xong nhe voi cho cua va la thi se can muon duoc da dang mot nhung cac co khong nao sao the nao gi ve tren duoi trong ra tu den ngay lai di di nua luon nhanh nhat voi the theo phai de nhung xu ly kiem tra").split(" "));
-  const normalize = (text: unknown) => fold(text).split(" ").filter(Boolean);
-  const adminTypes = new Set(["cong van", "to trinh", "bao cao", "ke hoach", "quyet dinh", "thong bao"]);
-  const adminForm = new Set(["mau", "the thuc", "dinh dang", "quoc hieu", "tieu ngu"]);
-  const query = fold(input.yeu_cau);
-  const rawTokens = normalize(query);
-  const meaningful = [...new Set(rawTokens.filter(t => t.length > 1 && !stop.has(t)))];
-  const concepts = (value: string) => {
-    const words = normalize(value);
-    const result = new Set(words.filter(t => t.length > 1 && !stop.has(t)));
-    const padded = " " + words.join(" ") + " ";
-    if ([...adminTypes].some(phrase => padded.includes(" " + phrase + " "))) result.add("admin_document");
-    if ([...adminForm].some(phrase => padded.includes(" " + phrase + " "))) result.add("admin_format");
-    return result;
-  };
-  const requestConcepts = concepts(query);
-  const requestEvidence = new Set([...meaningful, ...requestConcepts]);
+  const list = (value: unknown): any[] => Array.isArray(value) ? value : value ? [value] : [];
   const processes = [...store.all.get("quy_trinh")!.values()];
-  const docs = processes.map(p => {
-    const steps = Array.isArray(p.fields.buoc) ? p.fields.buoc : [];
-    const gateIds = steps.flatMap((step: any) => Array.isArray(step.cong) ? step.cong : step.cong ? [step.cong] : []);
-    const gates = gateIds.map((id: string) => String(id) + " " + String(store.gates[id]?.mo_ta ?? ""));
-    const keywords = Array.isArray(p.fields.tu_khoa) ? p.fields.tu_khoa : [];
-    const segments = [
-      { weight: 5, values: keywords },
-      { weight: 4, values: [p.fields.ten] },
-      { weight: 3, values: gates },
-      { weight: 2, values: steps.map((step: any) => step.viec) },
-      { weight: 1, values: [p.fields.khi_nao, p.fields.mo_ta, p.body] },
-    ].map(group => ({ weight: group.weight, values: group.values.map(concepts) }));
-    const vocabulary = new Set(segments.flatMap(g => g.values.flatMap(v => [...v])));
-    return { p, segments, vocabulary };
-  });
-  const idf = (token: string) => 1 + Math.log((docs.length + 1) / (1 + docs.filter(d => d.vocabulary.has(token)).length));
-  const reviewWords = ["ra soat", "kiem tra", "doi chieu", "xem lai", "soat lai", "danh gia"];
-  const reviews = (folded: string) => reviewWords.some(phrase => (" " + folded + " ").includes(" " + phrase + " "));
-  const scored = docs.map(d => {
-    let points = 0;
-    const matched = new Set<string>();
-    let strong = 0, phraseHit = false;
-    for (const token of requestEvidence) {
-      const group = d.segments.find(g => g.values.some(v => v.has(token)));
-      if (!group) continue;
-      matched.add(token);
-      if (group.weight >= 3) strong++;
-      points += idf(token) * group.weight;
-    }
-    // Match multi-word concepts as a single coherent piece of evidence, not scattered common words.
-    const keyPhrases = (Array.isArray(d.p.fields.tu_khoa) ? d.p.fields.tu_khoa : []).map(fold);
-    for (const phrase of keyPhrases) {
-      if (phrase.includes(" ") && (" " + query + " ").includes(" " + phrase + " ")) { points += 3; phraseHit = true; }
-    }
-    // Words scattered in the body, or a review request sent to a process that only drafts, are hints, not proof.
-    const covered = matched.size / Math.max(1, requestEvidence.size) >= 0.5;
-    const sameAction = !reviews(query) || reviews([d.p.fields.ten, d.p.fields.khi_nao, ...keyPhrases].map(fold).join(" "));
-    return { item: d.p, diem: points, matched: matched.size, sure: strong >= 2 && (phraseHit || covered) && sameAction };
-  }).sort((a, b) => b.diem - a.diem || a.item.id.localeCompare(b.item.id));
-  const ranked = scored.filter(x => x.diem > 0);
-  const top = ranked[0], runner = ranked[1];
-  const candidates = meaningful.length > 1 ? ranked.slice(0, 3) : [];
+  const { ranked, best } = chooseDoc(input.yeu_cau, processes.map(p => {
+    const steps = list(p.fields.buoc);
+    const gates = [...new Set(steps.flatMap((step: any) => list(step.cong)))].map(id => String(store.gates[id]?.mo_ta ?? ""));
+    return { item: p, keys: list(p.fields.tu_khoa).map(String), fields: [
+      { weight: RANK_DEFAULTS.name, text: String(p.fields.ten ?? "") },
+      { weight: RANK_DEFAULTS.when, text: [p.fields.khi_nao, p.fields.mo_ta].filter(Boolean).join(". ") },
+      { weight: RANK_DEFAULTS.when, text: gates.join(". ") },
+      { weight: 0.8, text: steps.map((step: any) => step.viec).join(". ") },
+    ] };
+  }));
+  const rounded = (diem: number) => Math.round(diem * 10) / 10;
+  const candidates = ranked.filter(x => x.diem >= 1).slice(0, 3);
   const candidateInfo = candidates.map(x => {
-    const steps = Array.isArray(x.item.fields.buoc) ? x.item.fields.buoc : [];
-    const gates = [...new Set(steps.flatMap((v: any) => Array.isArray(v.cong) ? v.cong : v.cong ? [v.cong] : []))];
-    return { id: x.item.id, ten: x.item.fields.ten, khi_nao: String(x.item.fields.khi_nao ?? "").slice(0, 200), diem: x.diem, cong: gates };
+    const gates = [...new Set(list(x.item.fields.buoc).flatMap((v: any) => list(v.cong)))];
+    return { id: x.item.id, ten: x.item.fields.ten, khi_nao: String(x.item.fields.khi_nao ?? "").slice(0, 200), diem: rounded(x.diem), cong: gates };
   });
-  const hasSpecificIntent = meaningful.length >= 2 &&
-    !(meaningful.length <= 2 && meaningful.every(t => ["tai", "lieu", "bao", "cao", "van", "ban"].includes(t)));
-  const confident = hasSpecificIntent && !!top && top.sure && top.matched >= 2 && top.diem >= 7 &&
-    (!runner || top.diem >= runner.diem * 1.08 || top.diem - runner.diem >= 3);
-  const best = confident ? top.item : undefined;
   const steps = best && Array.isArray(best.fields.buoc) ? best.fields.buoc : [];
-  const gateIds = [...new Set((best ? steps : candidates.flatMap(x => Array.isArray(x.item.fields.buoc) ? x.item.fields.buoc : []))
-    .flatMap((x: any) => Array.isArray(x.cong) ? x.cong : x.cong ? [x.cong] : []))];
+  // Chưa chắc quy trình nào thì không kể cổng: ba ứng viên trật từng kéo theo tới 1.500 chữ. Chọn xong, tri_thuc get đưa đủ.
+  const gateIds = stepGates(steps);
   const missingGates = gateIds.filter(id => !Object.hasOwn(store.gates, id));
   const result: any = {
     luat_nen: store.law || "Chưa cấu hình luật nền.",
     ung_vien: candidateInfo,
-    quy_trinh: best ? { id: best.id, ten: best.fields.ten, buoc: steps, ghi_chu: best.body.slice(0, 300), ung_vien: ranked.slice(1, 3).map(x => ({ id: x.item.id, ten: x.item.fields.ten, diem: x.diem })) }
+    quy_trinh: best ? { id: best.id, ten: best.fields.ten, buoc: steps, ghi_chu: best.body.slice(0, 300), ung_vien: candidates.slice(1).map(x => ({ id: x.item.id, ten: x.item.fields.ten, diem: rounded(x.diem) })) }
       : null,
+    // AI đọc tên quy trình hiểu ý tốt hơn cách so chữ này, nên luôn đưa đủ tên để nó tự chọn khi gợi ý trật.
+    ...(!best ? { quy_trinh_khac: processes.map(p => p.id).filter(id => !candidates.some(x => x.item.id === id)) } : {}),
     ...(!best ? { can_hoi_lai: { cau_hoi: "Bạn muốn thực hiện quy trình nào, với đầu vào cụ thể nào?", goi_y: candidateInfo.map(x => ({ id: x.id, ten: x.ten })) } } : {}),
     bai_hoc: [...store.all.get("bai_hoc")!.values()]
       .filter(x => x.fields.trang_thai === "da_duyet" && best && x.fields.quy_trinh === best.id)
@@ -236,19 +196,19 @@ export function brainStart(input: BrainStartInput, opts: BrainKitOptions) {
       .map(x => ({ id: x.id, ma_loi: x.fields.ma_loi, noi_dung: x.body.slice(0, 180) })),
     memory: [],
     du_an: null,
-    cong: Object.fromEntries(gateIds.filter(id => Object.hasOwn(store.gates, id)).map(id => {
-      const gate = store.gates[id];
-      if (!gate || typeof gate !== "object" || Array.isArray(gate)) return [id, gate];
-      // Keep actionable gate fields; omit help_cmd to preserve the output budget.
-      const { mo_ta, cmd, expect_exit, expect_regex } = gate;
-      return [id, Object.fromEntries(Object.entries({ mo_ta, cmd, expect_exit, expect_regex }).filter(([, v]) => v !== undefined))];
-    })),
-    buoc_tiep_theo: best ? "Thực hiện bước 1 của quy trình, tuân thủ cổng và xác nhận bắt buộc." : "Chưa chắc quy trình nào: đọc ung_vien và khi_nao rồi tự chọn, không khớp thì làm theo luật nền; chỉ hỏi khi yêu cầu chưa rõ.",
+    cong: gateInfo(store, gateIds),
+    buoc_tiep_theo: best ? "Thực hiện bước 1 của quy trình, tuân thủ cổng và xác nhận bắt buộc." : "Chưa chắc quy trình nào: tự chọn trong ung_vien và quy_trinh_khac, đọc bằng tri_thuc({op:'get',loai_muc:'quy_trinh',id}); không cái nào khớp thì làm theo luật nền, chỉ hỏi khi yêu cầu chưa rõ.",
     canh_bao: [...store.warnings.slice(0, 8), ...missingGates.map(id => "Thiếu định nghĩa cổng: " + id)],
   };
   const userMem = [...store.all.get("memory")!.values()].filter(x => x.fields.loai === "user");
-  const relevantMem = searchKnowledge(store, "memory", input.yeu_cau, 5).map(x => x.item);
-  // Five scored matches first; every user memory is included even with score 0.
+  const others = [...store.all.get("memory")!.values()].filter(x => x.fields.loai !== "user");
+  // Ghi nhớ dài khớp từ rải rác với mọi yêu cầu: chỉ lấy mục có bằng chứng ngay trong tên hay dòng mô tả.
+  const relevantMem = rankDocs(input.yeu_cau, others.map(m => ({ item: m, keys: [], fields: [
+    { weight: RANK_DEFAULTS.name, text: [m.fields.ten, m.fields.mo_ta].filter(Boolean).join(". ") },
+    { weight: 0, text: "" },
+    { weight: 0.6, text: m.body },
+  ] }))).filter(x => x.diem >= 1.2 && x.chac >= 0.3).slice(0, 3).map(x => x.item);
+  // The best matches first; every user memory is included even with score 0.
   result.memory = [...relevantMem, ...userMem]
     .filter((v, i, a) => a.findIndex(x => x.id === v.id) === i)
     .map(x => compactItem(x, 180));
@@ -263,6 +223,7 @@ export function brainStart(input: BrainStartInput, opts: BrainKitOptions) {
     const longDescription = result.memory.find((x: any) => x.mo_ta.length > 90);
     if (removableWarning >= 0) result.canh_bao.splice(removableWarning, 1);
     else if (result.du_an) result.du_an = null;
+    else if (result.quy_trinh_khac?.length) result.quy_trinh_khac.pop();
     else if (result.ung_vien?.length > 1) result.ung_vien.pop();
     else if (result.can_hoi_lai?.goi_y?.length) result.can_hoi_lai.goi_y.pop();
     else if (result.ung_vien?.some((x: any) => x.khi_nao?.length > 40)) {
@@ -301,7 +262,10 @@ export function listKnowledge(store: ReturnType<typeof loadKnowledge>, kind?: Kn
 export function getKnowledge(store: ReturnType<typeof loadKnowledge>, kind: KnowledgeKind, id: string) {
   if (!safeId.test(id)) throw new Error("invalid id");
   const item = store.all.get(kind)!.get(id);
-  return item ? { ...item.fields, body: item.body, source: item.source, kind } : null;
+  if (!item) return null;
+  const ids = kind === "quy_trinh" ? stepGates(item.fields.buoc) : [];
+  const gates = { ...Object.fromEntries(ids.map(id => [id, "Thiếu định nghĩa cổng"])), ...gateInfo(store, ids) };
+  return { ...(ids.length ? { cong: gates } : {}), ...item.fields, body: item.body, source: item.source, kind };
 }
 export function containsSensitive(text: string) {
   return /(?:[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})|(?:\b(?:\+?84|0)(?:[\s.-]?\d){9,10}\b)|(?:\b\d{9,12}\b)|(?:\b(?:sk-[a-z0-9_-]{12,}|ghp_[a-z0-9]{12,}|(?:api[_ -]?key|token|password|mat khau|mật khẩu)\s*[:=]\s*\S+))/iu.test(text);

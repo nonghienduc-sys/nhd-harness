@@ -135,7 +135,19 @@ function columnIndex(address: string) {
   const letters = address.match(/^([A-Z]+)/i)?.[1]?.toUpperCase() ?? "";
   let value = 0; for (const char of letters) value = value * 26 + (char.charCodeAt(0) - 64); return value;
 }
-async function xlsxXmlFallback(path: string) {
+/** code_run nhận tối đa 12 triệu ký tự một lệnh; chừa chỗ cho tên trường và dấu thoát. */
+const MAX_SHEET_CHARS = 10_000_000;
+type SheetRows = { name: string; rows: unknown[]; truncated?: true; total_rows?: number };
+/** Bảng rộng: dừng ở dòng cuối cùng còn vừa, và nói rõ là còn nữa. */
+export function fitSheets(sheets: SheetRows[], room = MAX_SHEET_CHARS): SheetRows[] {
+  return sheets.map((sheet) => {
+    let kept = 0;
+    // Mảng thưa của exceljs: duyệt theo chỉ số để dòng trống vẫn được đếm.
+    for (; kept < sheet.rows.length; kept++) { room -= (JSON.stringify(sheet.rows[kept]) ?? "null").length + 1; if (room < 0) break; }
+    return kept === sheet.rows.length ? sheet : { ...sheet, rows: sheet.rows.slice(0, kept), truncated: true as const, total_rows: sheet.total_rows ?? sheet.rows.length };
+  });
+}
+async function xlsxXmlFallback(path: string, maxRows = 500) {
   const zip = await JSZip.loadAsync(readFileSync(path));
   const workbookXml = await zip.file("xl/workbook.xml")?.async("string");
   const relsXml = await zip.file("xl/_rels/workbook.xml.rels")?.async("string");
@@ -147,7 +159,7 @@ async function xlsxXmlFallback(path: string) {
   }
   const sharedXml = await zip.file("xl/sharedStrings.xml")?.async("string");
   const shared = sharedXml ? [...sharedXml.matchAll(/<si(?:\s[^>]*)?>[\s\S]*?<\/si>/g)].map((match) => [...match[0].matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((item) => decodeOfficeXml(item[1])).join("")) : [];
-  const sheets = [] as Array<{ name: string; rows: unknown[][] }>;
+  const sheets = [] as Array<{ name: string; rows: unknown[][]; truncated?: true; total_rows?: number }>;
   for (const sheetMatch of workbookXml.matchAll(/<sheet\b([^>]*)\/>/g)) {
     const attrs = sheetMatch[1]; const name = decodeOfficeXml(attrs.match(/\bname="([^"]+)"/)?.[1] ?? "Sheet"); const relId = attrs.match(/\br:id="([^"]+)"/)?.[1]; if (!relId) continue;
     const target = rels.get(relId); if (!target) continue;
@@ -155,9 +167,10 @@ async function xlsxXmlFallback(path: string) {
     const sheetPath = normalizedTarget.startsWith("xl/") ? normalizedTarget : `xl/${normalizedTarget}`;
     const xml = await zip.file(sheetPath)?.async("string"); if (!xml) continue;
     const rows: unknown[][] = [];
+    let lastRow = 0;
     for (const cellMatch of xml.matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/g)) {
       const cellAttrs = cellMatch[1]; const body = cellMatch[2]; const address = cellAttrs.match(/\br="([A-Z]+\d+)"/i)?.[1]; if (!address) continue;
-      const rowNumber = Number(address.match(/(\d+)$/)?.[1] ?? 0); const colNumber = columnIndex(address); if (!rowNumber || rowNumber > 500 || !colNumber || colNumber > 200) continue;
+      const rowNumber = Number(address.match(/(\d+)$/)?.[1] ?? 0); const colNumber = columnIndex(address); lastRow = Math.max(lastRow, rowNumber); if (!rowNumber || rowNumber > maxRows || !colNumber || colNumber > 200) continue;
       const type = cellAttrs.match(/\bt="([^"]+)"/)?.[1] ?? "n"; const rawValue = body.match(/<v>([\s\S]*?)<\/v>/)?.[1] ?? ""; const formula = body.match(/<f(?:\s[^>]*)?>([\s\S]*?)<\/f>/)?.[1];
       let value: unknown;
       if (type === "s") value = shared[Number(rawValue)] ?? rawValue;
@@ -168,7 +181,7 @@ async function xlsxXmlFallback(path: string) {
       if (formula) value = { formula: decodeOfficeXml(formula), result: value };
       const row = rows[rowNumber - 1] ?? []; rows[rowNumber - 1] = row; row[colNumber] = value;
     }
-    sheets.push({ name, rows });
+    sheets.push({ name, rows, ...(lastRow > maxRows ? { truncated: true as const, total_rows: lastRow } : {}) });
   }
   return sheets;
 }
@@ -302,7 +315,7 @@ export class OfficeService {
     }
   }
 
-  async read(pathInput: string) {
+  async read(pathInput: string, maxRows = 500) {
     const path = this.files.resolvePath(pathInput);
     const ext = extname(path).toLowerCase();
     if (ext === ".docx") {
@@ -315,11 +328,15 @@ export class OfficeService {
       try {
         const workbook = new ExcelJS.Workbook();
         await workbook.xlsx.readFile(path);
-        const sheets = workbook.worksheets.map((sheet) => ({ name: sheet.name, rows: sheet.getSheetValues().slice(1, 501) }));
-        return { path, kind: "xlsx", parser: "exceljs", sheets };
+        // v0.41.0: bảng dài hơn mức đọc thì nói rõ, trước đây 500 dòng đầu trông như cả bảng.
+        const sheets = workbook.worksheets.map((sheet) => {
+          const rows = sheet.getSheetValues().slice(1);
+          return { name: sheet.name, rows: rows.slice(0, maxRows), ...(rows.length > maxRows ? { truncated: true, total_rows: rows.length } : {}) };
+        });
+        return { path, kind: "xlsx", parser: "exceljs", sheets: maxRows > 500 ? fitSheets(sheets as SheetRows[]) : sheets };
       } catch (error) {
-        const sheets = await xlsxXmlFallback(path);
-        return { path, kind: "xlsx", parser: "xlsx-xml-fallback", parserWarning: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500), sheets };
+        const sheets = await xlsxXmlFallback(path, maxRows);
+        return { path, kind: "xlsx", parser: "xlsx-xml-fallback", parserWarning: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500), sheets: maxRows > 500 ? fitSheets(sheets) : sheets };
       }
     }
     if (ext === ".pptx") {

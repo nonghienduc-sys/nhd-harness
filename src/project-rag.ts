@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync, type Dirent } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import { extractRawText } from "mammoth";
 import type { AppConfig } from "./config.js";
@@ -16,6 +17,8 @@ const within = (parent: string, child: string) => {
   const rel = relative(parent, child);
   return rel === "" || (rel !== ".." && !rel.startsWith(".." + "\\") && !rel.startsWith(".." + "/") && !isAbsolute(rel));
 };
+/** Whether the name alone lets a file into an index. Free, while the full check in source() costs about 2 ms of disk calls on Windows. */
+export const isRagSource = (path: string) => ALLOWED.has(extname(path).toLowerCase()) && !FORBIDDEN.test(path) && !/(?:^|[\\/])~\$[^\\/]*$/.test(path);
 function chunkText(pieces: SourcePiece[], source: string): RagChunk[] {
   const chunks: RagChunk[] = [];
   let index = 0;
@@ -170,32 +173,34 @@ export class ProjectRagService {
   resolveProject(rootInput: string): string { return this.project(rootInput); }
   /** True when `path` may be ingested for `root` (type, location, size). Never throws. */
   eligible(root: string, path: string): boolean {
-    try {
-      if (/(?:^|[\\/])~\$[^\\/]*$|\.tmp$/i.test(path)) return false;
-      this.source(root, path);
-      return true;
-    } catch { return false; }
+    if (!isRagSource(path)) return false;
+    try { this.source(root, path); return true; } catch { return false; }
   }
-  /** Eligible files below root, skipping excluded relative directories and dot folders. */
-  scan(root: string, exclude: string[] = [], maxFiles = 5000): string[] {
-    const out: string[] = [];
+  /**
+   * Files below root whose name and place allow ingestion, skipping excluded relative directories and dot folders.
+   * Reads one folder at a time off the main thread: walking three projects in one go froze the whole harness for 20 s (24/12/2026).
+   * The caller checks eligible() before it ingests a file.
+   */
+  async *scan(root: string, exclude: string[] = [], maxFiles = 5000): AsyncGenerator<string> {
     const skip = new Set(exclude.map(x => x.replace(/^[\\/]+|[\\/]+$/g, "").replace(/\//g, "\\").toLowerCase()));
-    const walk = (dir: string) => {
-      if (out.length >= maxFiles) return;
-      let entries: import("node:fs").Dirent[];
-      try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    const folders = [root];
+    let found = 0;
+    while (folders.length) {
+      const dir = folders.pop()!, inner: string[] = [];
+      let entries: Dirent[];
+      // An unreadable project folder is not an empty one: the caller would drop its whole index.
+      try { entries = await readdir(dir, { withFileTypes: true }); } catch (error) { if (dir === root) throw error; continue; }
       for (const entry of entries) {
-        if (out.length >= maxFiles) return;
         const full = join(dir, entry.name);
         if (entry.isDirectory()) {
-          if (entry.name.startsWith(".") || FORBIDDEN.test(full)) continue;
-          if (skip.has(relative(root, full).replace(/\//g, "\\").toLowerCase())) continue;
-          walk(full);
-        } else if (entry.isFile() && !this.excluded(root, full, skip) && this.eligible(root, full)) out.push(full);
+          if (!entry.name.startsWith(".") && !FORBIDDEN.test(full) && !skip.has(relative(root, full).replace(/\//g, "\\").toLowerCase())) inner.push(full);
+        } else if (entry.isFile() && isRagSource(full) && !this.excluded(root, full, skip)) {
+          yield full;
+          if (++found >= maxFiles) return;
+        }
       }
-    };
-    walk(root);
-    return out;
+      folders.push(...inner.reverse());
+    }
   }
   excluded(root: string, full: string, skip: Set<string>): boolean {
     const rel = relative(root, full).replace(/\//g, "\\").toLowerCase();

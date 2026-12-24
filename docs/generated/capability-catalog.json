@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "version": "0.40.2",
+  "version": "0.41.0",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
     "executionPlan": "src/execution-planner.ts"
   },
-  "toolCount": 175,
+  "toolCount": 176,
   "registryDomains": {
     "Browser": 30,
     "Context": 17,
     "Delegation": 4,
     "Execution": 42,
-    "Files": 35,
+    "Files": 36,
     "Media": 19,
     "Office": 23,
     "Self-Evolution": 5
@@ -23,7 +23,7 @@
     "Desktop": 4,
     "Document": 7,
     "Execution": 5,
-    "Filesystem": 15,
+    "Filesystem": 16,
     "Intake": 1,
     "Isolated Agent": 15,
     "Local AI": 4,
@@ -43,7 +43,7 @@
     "desktop": 4,
     "intake": 2,
     "mixed": 38,
-    "read": 50,
+    "read": 51,
     "screen": 4,
     "skills": 6,
     "terminal": 6,
@@ -51,12 +51,12 @@
     "write": 26
   },
   "lanes": {
-    "background": 101,
+    "background": 102,
     "either": 59,
     "isolated": 15
   },
   "risks": {
-    "destructive": 13,
+    "destructive": 14,
     "dynamic": 3,
     "mutation": 37,
     "read-only": 118,
@@ -1065,6 +1065,20 @@
       "description": "Delete many paths to the Recycle Bin: op=xem lists and returns ma, then op=xoa with ma."
     },
     {
+      "name": "fs_edit",
+      "registryDomain": "Files",
+      "group": "Filesystem",
+      "permission": "read",
+      "lane": "background",
+      "risk": "destructive",
+      "mutation": false,
+      "destructive": true,
+      "openWorld": false,
+      "runtimeRequirements": [],
+      "annotation": "destructive",
+      "description": "Change parts of a UTF-8 text file in place. Each old text must match exactly once, or pass all:true. Keeps line endings. Returns the changed lines, so there is no need to read the file again."
+    },
+    {
       "name": "fs_index",
       "registryDomain": "Files",
       "group": "Filesystem",
@@ -1900,7 +1914,7 @@
         "office"
       ],
       "annotation": "readOnly",
-      "description": "Search recent Outlook inbox messages by sender or subject. Read-only: cannot create, send, move, or delete mail."
+      "description": "Search recent Outlook inbox messages by sender or subject; without query, the newest ones. Read-only: cannot create, send, move, or delete mail."
     },
     {
       "name": "pdf_document",
@@ -2764,7 +2778,7 @@
       "openWorld": false,
       "runtimeRequirements": [],
       "annotation": "readOnly",
-      "description": "Read full descriptions and input schemas for 1-10 registered MCP tools."
+      "description": "Read full descriptions and input schemas for registered MCP tools."
     },
     {
       "name": "tool_governor",

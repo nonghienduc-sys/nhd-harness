@@ -10,7 +10,7 @@ import { nowIso, redact, sha256 } from "./security.js";
 import { assessTerminalRisk, RiskAssessment } from "./risk-policy.js";
 import { TaskAuthorizationService } from "./task-authorization.js";
 import { BackgroundTurboService, isTurboSafePowerShell } from "./background-turbo.js";
-import { cleanWordProcesses, nativeWordProcessProvider, wordCleanupEnabled, type WordProcessProvider, type WordProcessInfo } from "./word-cleanup.js";
+import { cleanWordProcesses, createWordProcessProvider, nativeWordProcessProvider, wordCleanupEnabled, type WordProcessProvider, type WordProcessInfo } from "./word-cleanup.js";
 import { receiptStaleWarnings } from "./receipt-write.js";
 import { assertPaymentAction } from "./payment-policy.js";
 import { scratchRootFor, terminalFileRuleViolation } from "./housekeeping.js";
@@ -19,6 +19,8 @@ export type Risk = "normal" | "elevated" | "critical";
 
 export type TerminalServiceOptions = {
   maxConcurrentRuns?: number;
+  /** How long a command waits for a free slot before it fails. With three running, one ended within 9 s in 90% of cases. */
+  queueWaitMs?: number;
   drainGraceMs?: number;
   spawnProcess?: typeof spawn;
   isProcessAlive?: (pid: number) => boolean;
@@ -97,16 +99,22 @@ export class TerminalService {
   /** Actions started by runScript. Their command ends in `exit`, which would stop the shared turbo worker. */
   private readonly scriptRuns = new Map<string, { log?: string; started?: (run: { run_id: string; pid: number }) => void }>();
   private readonly maxConcurrentRuns: number;
+  private readonly queueWaitMs: number;
+  /** Commands waiting for a slot, oldest first. */
+  private readonly slotQueue: object[] = [];
+  /** Slots taken by commands whose process has not started yet. */
+  private startingRuns = 0;
   private readonly drainGraceMs: number;
   private readonly spawnProcess: typeof spawn;
   private readonly processAliveProbe: (pid: number) => boolean;
-  private readonly wordProcessProvider: WordProcessProvider;
+  private wordProcessProvider: WordProcessProvider;
   private readonly wordMonitoringEnabled: boolean;
   private readonly taskAuthorizations?: TaskAuthorizationService;
   private backgroundTurbo?: BackgroundTurboService;
 
   constructor(readonly config: AppConfig, readonly store: Store, readonly files: FileService, options: TerminalServiceOptions = {}, taskAuthorizations?: TaskAuthorizationService) {
     this.maxConcurrentRuns = Math.min(Math.max(Math.trunc(options.maxConcurrentRuns ?? 3), 1), 16);
+    this.queueWaitMs = Math.min(Math.max(Math.trunc(options.queueWaitMs ?? 30_000), 0), 600_000);
     this.drainGraceMs = Math.min(Math.max(Math.trunc(options.drainGraceMs ?? 100), 0), 5000);
     this.spawnProcess = options.spawnProcess ?? spawn;
     this.processAliveProbe = options.isProcessAlive ?? ((pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } });
@@ -116,7 +124,32 @@ export class TerminalService {
     this.wordMonitoringEnabled = !options.spawnProcess || Boolean(options.wordProcessProvider);
   }
 
-  attachBackgroundTurbo(service: BackgroundTurboService) { this.backgroundTurbo = service; }
+  attachBackgroundTurbo(service: BackgroundTurboService) {
+    this.backgroundTurbo = service;
+    if (this.wordProcessProvider === nativeWordProcessProvider) this.wordProcessProvider = createWordProcessProvider(() => service.wordPids());
+  }
+
+  /**
+   * v0.41.0: a command over the limit waits its turn instead of failing at once. Promise.all over
+   * four commands always lost the fourth one, because code_run allows four parallel calls and the
+   * limit here is three. The returned function gives the slot back; calling it twice is safe.
+   */
+  private async takeSlot(): Promise<() => void> {
+    const ticket = {};
+    this.slotQueue.push(ticket);
+    const until = Date.now() + this.queueWaitMs;
+    try {
+      for (;;) {
+        this.pruneDeadRuns();
+        if (this.slotQueue[0] === ticket && this.running.size + this.startingRuns < this.maxConcurrentRuns) break;
+        if (Date.now() >= until) throw new Error(`At most ${this.maxConcurrentRuns} terminal processes may run concurrently. Đã chờ ${Math.round(this.queueWaitMs / 1000)} giây mà chưa có chỗ, lệnh này chưa chạy. Đang chạy: ${[...this.running.keys()].join(", ") || "lệnh khác đang mở"}.`);
+        await new Promise(done => setTimeout(done, 50));
+      }
+    } finally { this.slotQueue.splice(this.slotQueue.indexOf(ticket), 1); }
+    this.startingRuns += 1;
+    let held = true;
+    return () => { if (held) { held = false; this.startingRuns -= 1; } };
+  }
 
   assess(command: string): RiskAssessment {
     return assessTerminalRisk(command);
@@ -226,12 +259,18 @@ export class TerminalService {
     const enabled = pending.payload.wordCleanup !== false && wordCleanupEnabled() && this.wordMonitoringEnabled;
     let before: WordProcessInfo[] = [];
     let initialError: string | null = null;
-    if (enabled) {
-      try { before = await this.wordProcessProvider.list(); }
-      catch (error) { initialError = String(error); }
-    }
-    const startedAt = Date.now();
-    const output = await this.executeCore(actionId, commandHash, confirmationToken);
+    let startedAt = 0;
+    let output: Record<string, unknown>;
+    // The Word snapshot comes after the wait: a hidden Word that another job opens meanwhile is not ours to close.
+    const releaseSlot = await this.takeSlot();
+    try {
+      if (enabled) {
+        try { before = await this.wordProcessProvider.list(); }
+        catch (error) { initialError = String(error); }
+      }
+      startedAt = Date.now();
+      output = await this.executeCore(actionId, commandHash, confirmationToken, releaseSlot);
+    } finally { releaseSlot(); }
     const endedAt = Date.now();
     if (enabled && !initialError) {
       output.word_cleanup = await cleanWordProcesses({
@@ -245,10 +284,9 @@ export class TerminalService {
     return output;
   }
 
-  private async executeCore(actionId: string, commandHash: string, confirmationToken: string): Promise<Record<string, unknown>> {
+  /** `releaseSlot` is called once the process is in `running`, which counts it from then on. */
+  private async executeCore(actionId: string, commandHash: string, confirmationToken: string, releaseSlot: () => void): Promise<Record<string, unknown>> {
     if (this.config.emergencyStop || !this.config.terminalEnabled) throw new Error("Terminal is disabled.");
-    this.pruneDeadRuns();
-    if (this.running.size >= this.maxConcurrentRuns) throw new Error(`At most ${this.maxConcurrentRuns} terminal processes may run concurrently.`);
     const previewed = this.store.getPending(actionId);
     if (previewed.kind !== "terminal") throw new Error("Pending action is not a terminal command.");
     assertPaymentAction(this.inspectCommand(String(previewed.payload.command), String(previewed.payload.cwd)).text, "command");
@@ -281,6 +319,7 @@ export class TerminalService {
         env: this.safeEnvironment(executionEnvironment),
       });
       this.running.set(id, { pid: child.pid ?? -1, startedAt });
+      releaseSlot();
       // Ghi từng dòng trọn vẹn để bộ che bí mật nhìn thấy cả dòng, không phải nửa dòng.
       const toLog = (text: string) => { if (script?.log) try { appendFileSync(script.log, text, "utf8"); } catch { /* ổ đầy: lệnh vẫn chạy tiếp */ } };
       let rest = "";

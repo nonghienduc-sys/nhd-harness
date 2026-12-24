@@ -601,7 +601,7 @@ export class ToolGovernorService {
     if (duplicate) this.metricsState.duplicateCalls += 1;
 
     const cacheTtl = NEVER_CACHE.has(name) ? 0 : (META_CACHE_TTL_MS[name] ?? 0);
-    const projectVersion = this.projectVersion(root);
+    const projectVersion = cacheTtl > 0 ? this.projectVersion(root) : "none";
     const cacheKey = `${duplicateKey}|${projectVersion}`;
     if (cacheTtl > 0 && !capabilityIsMutation(name)) {
       const entry = this.cache.get(cacheKey);
@@ -860,7 +860,8 @@ export class ToolGovernorService {
     if (input) {
       try { return String((this.workspaceMemory?.projects.status(input) as any)?.root ?? input); } catch { return input; }
     }
-    try { return String(this.workspaceMemory?.stats().activeProjectRoot ?? "") || null; } catch { return null; }
+    // v0.41.0: stats() counts eight tables (4.5 MB of reads); this runs at every tool call.
+    try { return this.workspaceMemory?.activeProjectRoot() || null; } catch { return null; }
   }
 
   private inferRoot(args: unknown): string | null {

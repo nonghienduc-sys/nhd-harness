@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { OfficeLiveApplication, OfficeLiveOperation } from "../office.js";
 import { captureOfficeVisualReview } from "../office-live-visual.js";
+import { isCodeRunInnerExtra } from "../code-run.js";
 import { ADMIN_DOC_KINDS, ADMIN_LAYOUTS, auditAdminDocxFile } from "../admin-docx-quality-gate.js";
 import { AdminDocxReleaseGate } from "../admin-docx-release-gate.js";
 import { DocTools } from "../doc-tools.js";
@@ -20,7 +21,7 @@ export function registerOfficeTools(ctx: ToolRegistryContext) {
   };
   const ruleOptions = (input: any) => ({ docKind: input.doc_kind, layout: input.layout, acceptOldSpelling: input.accept_old_spelling, exemptParagraphs: input.exempt_paragraphs });
   server.registerTool("office_status" , { description: "Report offline Office support and live Office Companion/application status.", inputSchema: {}, annotations: readOnly }, async () => result(await office.status()));
-  server.registerTool("office_read", { description: "Read DOCX, XLSX/XLSM, or PPTX structure without opening Microsoft Office. Provide query when you need a bounded evidence-oriented read from a large file; without query the full raw structure is preserved.", inputSchema: { path: z.string(), query: z.string().min(1).max(2000).optional() }, annotations: readOnly }, async ({ path }) => { try { return result(await office.read(path)); } catch (e) { return failure(e); } });
+  server.registerTool("office_read", { description: "Read DOCX, XLSX/XLSM, or PPTX structure without opening Microsoft Office. Provide query when you need a bounded evidence-oriented read from a large file; without query the full raw structure is preserved.", inputSchema: { path: z.string(), query: z.string().min(1).max(2000).optional() }, annotations: readOnly }, async ({ path }, extra) => { try { return result(await office.read(path, isCodeRunInnerExtra(extra) ? 50_000 : undefined)); } catch (e) { return failure(e); } });
   // Read-only independent gate; NEVER implies that a visual QA receipt exists.
   // Restrict the path with the existing OfficeService approval check before reading bytes.
   server.registerTool("office_admin_nd30_audit", {
@@ -264,6 +265,6 @@ export function registerOfficeTools(ctx: ToolRegistryContext) {
   server.registerTool("office_live_close", { description:"Close only the Word process/session that this harness opened for the exact absolute .docx path; never closes user-opened Word windows. Unsaved edits are discarded.", inputSchema:{path:z.string()}, annotations:reversibleMutation }, async({path})=>{try{return result(await office.closeWordLive(path));}catch(e){return failure(e)}});
   server.registerTool("office_live_sessions", { description:"List the harness-owned path-scoped Word Live sessions (file path, Word PID, created/last-used times). Never reports or controls user Word processes.", inputSchema:{}, annotations:readOnly }, async()=>{try{return result(await office.listWordLiveSessions());}catch(e){return failure(e)}});
 
-  server.registerTool("outlook_search", { description: "Search recent Outlook inbox messages by sender or subject. Read-only: cannot create, send, move, or delete mail.", inputSchema: { query: z.string(), limit: z.number().int().min(1).max(50).optional() }, annotations: readOnly }, async ({ query, limit }) => { try { return result(await office.live("outlook_search", { query, limit: limit ?? 20 })); } catch (e) { return failure(e); } });
+  server.registerTool("outlook_search", { description: "Search recent Outlook inbox messages by sender or subject; without query, the newest ones. Read-only: cannot create, send, move, or delete mail.", inputSchema: { query: z.string().optional(), limit: z.number().int().min(1).max(50).optional() }, annotations: readOnly }, async ({ query, limit }) => { try { return result(await office.live("outlook_search", { query: query ?? "", limit: limit ?? 20 })); } catch (e) { return failure(e); } });
   server.registerTool("outlook_read", { description: "Read one Outlook message returned by outlook_search, including bounded plain-text body and attachment names. Read-only: cannot create, send, move, or delete mail.", inputSchema: { entry_id: z.string().min(1) }, annotations: readOnly }, async ({ entry_id }) => { try { return result(await office.live("outlook_read", { entryId: entry_id })); } catch (e) { return failure(e); } });
 }

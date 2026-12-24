@@ -52,8 +52,16 @@ function isSqliteBusyError(error: unknown) {
   );
 }
 
+/** Another process may write the index too, so the count kept in memory is taken again after this long. */
+const INDEX_COUNT_MAX_AGE_MS = 10 * 60_000;
+
 export class Store {
   readonly db: DatabaseSync;
+  /**
+   * v0.41.0: counting indexed_files reads the whole table (38,000 rows, 12 MB) on the main thread,
+   * and the health snapshot asks every 15 s. Count once, then follow the writes made here.
+   */
+  private indexCount: { files: number; last: string | null; at: number } | null = null;
 
   constructor(path = resolve(DATA_DIR, "workstation.sqlite")) {
     this.db = new DatabaseSync(path);
@@ -567,13 +575,16 @@ export class Store {
   indexReplace(path: string, kind: string, content: string, size: number, mtimeMs: number): void {
     this.deleteIndexRows(path);
     this.db.prepare("INSERT INTO file_index(path,kind,content) VALUES(?,?,?)").run(path, kind, content);
+    const isNew = !this.indexMetadata(path), at = nowIso();
     this.db.prepare("INSERT INTO indexed_files(path,kind,size,mtime_ms,indexed_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET kind=excluded.kind,size=excluded.size,mtime_ms=excluded.mtime_ms,indexed_at=excluded.indexed_at")
-      .run(path, kind, size, mtimeMs, nowIso());
+      .run(path, kind, size, mtimeMs, at);
+    if (this.indexCount) { this.indexCount.last = at; if (isNew) this.indexCount.files += 1; }
   }
 
   indexDelete(path: string): boolean {
     const indexed = this.db.prepare("DELETE FROM indexed_files WHERE path=?").run(path);
     this.deleteIndexRows(path);
+    if (this.indexCount) this.indexCount.files -= Number(indexed.changes ?? 0);
     return Number(indexed.changes ?? 0) > 0;
   }
 
@@ -588,9 +599,11 @@ export class Store {
   }
 
   stats(): Record<string, unknown> {
-    const files = this.db.prepare("SELECT COUNT(*) AS count FROM indexed_files").get() as { count: number };
-    const last = this.db.prepare("SELECT MAX(indexed_at) AS at FROM indexed_files").get() as { at: string | null };
+    if (!this.indexCount || Date.now() - this.indexCount.at > INDEX_COUNT_MAX_AGE_MS) {
+      const row = this.db.prepare("SELECT COUNT(*) AS files, MAX(indexed_at) AS last FROM indexed_files").get() as { files: number; last: string | null };
+      this.indexCount = { files: Number(row.files), last: row.last, at: Date.now() };
+    }
     const pending = this.db.prepare("SELECT COUNT(*) AS count FROM pending WHERE used=0 AND expires_at>?").get(nowIso()) as { count: number };
-    return { indexedFiles: Number(files.count), lastIndexedAt: last.at, pendingActions: Number(pending.count) };
+    return { indexedFiles: this.indexCount.files, lastIndexedAt: this.indexCount.last, pendingActions: Number(pending.count) };
   }
 }

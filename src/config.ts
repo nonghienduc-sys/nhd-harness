@@ -6,6 +6,7 @@ import { dirname, resolve } from "node:path";
 import { DEFAULT_TOOL_CATALOG_CORE_TOOLS, type ToolCatalogSettings } from "./tool-catalog.js";
 import { DEFAULT_CONTEXT_DIET, type ContextDietSettings } from "./context-diet.js";
 import { DEFAULT_COMPOSER_DRAFT_GUARD, type ComposerDraftGuardSettings } from "./composer-draft-guard.js";
+import type { ClientProfileSettings } from "./client-profile.js";
 
 export type AppConfig = {
   instanceId: string;
@@ -49,6 +50,8 @@ export type AppConfig = {
   composerDraftGuard?: ComposerDraftGuardSettings;
   accessMode?: AccessModeSettings;
   codeOnly?: CodeOnlySettings;
+  /** 0.41.0: cách trả lời từng nền tảng AI; trống thì dùng mặc định trong client-profile.ts. */
+  clientProfile?: ClientProfileSettings;
   documentTemplateTools?: { python?: string; buildScript?: string; formatCheckScript?: string };
   tunnelEnabled: boolean;
   openAiSecureTunnelEnabled: boolean;

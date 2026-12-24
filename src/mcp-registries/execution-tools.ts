@@ -3,6 +3,7 @@ import { z } from "zod";
 import { makeChannelProbe } from "../payload-ledger.js";
 import { observedMcpClients } from "../mcp-client-identity.js";
 import { suggestToolNames } from "../tool-catalog.js";
+import { describeTools } from "../code-run-helpers.js";
 import { VERSION } from "../version.js";
 import { brainModeFile, readBrainMode, writeBrainMode, isBrainOnlyActive } from "../brain-only.js";
 import type { TaskIntent } from "../router.js";
@@ -12,15 +13,21 @@ import { readOnly, preview, destructive, reversibleMutation, navigation, webRead
 /** An answer at all means the server is up; the rest is for a reader whose next call fails. */
 const ALIVE = { alive: true, restartHint: "If calls stop answering (SERVER_DOWN, Bad Gateway): open the Harness NHD app again, then read workstation_health. Check whether a write went through before repeating it." };
 
-export function registerCatalogDescribeTool(server: any, source: () => Promise<any[]>, audit: (tool: string, found: boolean) => void = () => {}) {
+/** 0.41.0: brief trả về cho AI đọc chữ thuần: một dòng chữ ký kèm hình dạng kết quả, thay cho JSON Schema dài gấp bốn. */
+export function registerCatalogDescribeTool(server: any, source: () => Promise<any[]>, audit: (tool: string, found: boolean) => void = () => {}, brief: () => { open: boolean } | null = () => null) {
   server.registerTool("tool_describe", {
-    description: "Read full descriptions and input schemas for 1-10 registered MCP tools.",
-    inputSchema: { names: z.array(z.string().min(1)).min(1).max(10) },
+    description: "Read full descriptions and input schemas for registered MCP tools.",
+    inputSchema: { names: z.array(z.string().min(1)).min(1).max(40) },
     annotations: readOnly,
   }, async ({ names }: { names: string[] }) => {
     const all = await source();
     const byName = new Map<string, any>(all.map((tool: any) => [tool.name, tool]));
     for (const name of names) audit(name, byName.has(name));
+    const style = brief();
+    if (style) {
+      const told = describeTools(all, names, { maxChars: 2_600, ...style }), left = [...new Set(names)].slice(told.length);
+      return { content: [{ type: "text" as const, text: told.join("\n\n") + (left.length ? `\n\n[not shown, ask again for: ${left.join(", ")}]` : "") }] };
+    }
     const missing = names.filter((name) => !byName.has(name));
     if (missing.length) return failure(missing.map((name) =>
       `Tool "${name}" does not exist. Closest matches: ${suggestToolNames(name, [...byName.keys()]).join(", ")}`).join("\n"));

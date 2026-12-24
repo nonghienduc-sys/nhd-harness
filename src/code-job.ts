@@ -85,7 +85,10 @@ async function follow(job: Live, run: CodeJobStart["run"]): Promise<{ output?: C
       const out = output.run;
       const bad = out.calls.filter(c => c.status !== "ok").slice(0, 20);
       const { calls: _calls, logs, ...rest } = out;
-      job.ket_qua = { ...rest, logs, ...(bad.length ? { lenh_khong_dat: bad } : {}) };
+      // Việc hỏng giữa chừng: phải biết lệnh nào đã xong để không làm lại lần hai.
+      const done: Record<string, number> = {};
+      if (!out.ok) for (const c of out.calls) if (c.status === "ok") done[c.name] = (done[c.name] ?? 0) + 1;
+      job.ket_qua = { ...rest, logs, ...(bad.length ? { lenh_khong_dat: bad } : {}), ...(Object.keys(done).length ? { lenh_da_xong: done } : {}) };
       if (out.error) job.loi = out.error;
       if (output.images?.length) job.images = output.images;
       job.trang_thai = out.ok ? "xong" : job.abort.signal.aborted ? "da_huy" : timeout ? "qua_gio" : "loi";

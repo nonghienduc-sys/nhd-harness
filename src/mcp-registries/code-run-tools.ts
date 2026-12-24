@@ -2,32 +2,60 @@ import { codeRunMonitor, codeRunSession } from "../code-run-monitor.js";
 import { isOpenAccess, credentialGuardActive } from "../access-mode.js";
 import { join } from "node:path";
 import { z } from "zod";
-import { CODE_RUN_LIMITS, answerWithinMs, codeRunToolAllowed, runCodeScript, toolOutputValue, type CodeRunEvent, type CodeRunOptions } from "../code-run.js";
+import { repairToolArgs } from "../code-run-args.js";
+import { CODE_RUN_LIMITS, answerWithinMs, brokenPath, codeRunToolAllowed, runCodeScript, toolOutputValue, type CodeRunEvent, type CodeRunOptions, type CodeRunResult } from "../code-run.js";
+import { replyLimit } from "../client-profile.js";
+import { cutNote, fitReply, resultSaver } from "../client-reply.js";
+import { renderRun, runningJob } from "../code-run-format.js";
+import { hintFor } from "../code-run-hints.js";
+import { recentRuns, rememberRun } from "../code-run-recent.js";
+import type { PythonToolCall } from "../python-run.js";
+import { suggestToolNames } from "../tool-catalog.js";
 import { baoKhiXong, type BaoCall } from "../bao-khi-xong.js";
 import { CODE_JOB_LIMITS, cancelCodeJob, codeJobResult, codeJobImages, codeJobStatus, listCodeJobs, runInsideJob, runOrDetach, startCodeJob, waitCodeJob } from "../code-job.js";
-import { describeTools, saveLongResult } from "../code-run-helpers.js";
+import { describeTools } from "../code-run-helpers.js";
 import { listSavedScripts, readSavedScript, savedScriptNames, saveScript } from "../code-run-scripts.js";
-import { longResultDir } from "../word-job.js";
 import { failure, readOnly, result, type ToolRegistryContext } from "./shared.js";
 import { runWithTabOwner, tabOwnerLabel } from "../tab-ownership.js";
 
 export type CodeRunWiring = {
   clientName?: () => string | undefined;
+  /** 0.41.0: AI đã biết tên nhận chữ thuần; script trên máy và client lạ vẫn nhận JSON như cũ. */
+  readsText?: () => boolean;
+  /** 0.41.0: phải trả lời lượt gọi trong bao nhiêu mili giây, tùy nền tảng AI và đường truyền. */
+  answerMs?: () => number;
   listTools: () => Promise<any[]>;
   innerCall: (name: string, args: Record<string, unknown>, extra: any) => Promise<any>;
   audit?: (detail: Record<string, unknown>) => void;
 };
 
-/** Under the 60 s that MCP clients allow one call. */
+/** Under the 60 s that most MCP clients allow one call. */
 const MAX_WAIT_S = 45;
 
 /** Screenshots cost many tokens, so a script returns them only on request. */
 /** One pdf_pages_view batch. The byte cap keeps the reply under what the bridge carries. */
 const MAX_IMAGES = 8, MAX_IMAGE_CHARS = 5_500_000;
 
-const HELPERS = "Helpers: await help('tool'), wait(ms), retry(read,args), withTab(url, async t=>…): t.read(), t.controls(query), t.waitText(text), t.scroll(dy,{selectorId}).";
+/** 0.41.0: tham số và hình dạng kết quả của các tool hay dùng nằm ngay đây, để script đầu tiên đúng luôn mà không tốn một lượt tool_describe. */
+const START = "First script of a request: also call tools.brain_start({yeu_cau}) with the user's words and return it: their rules, procedure, notes.\n";
+const EVERYDAY = `Only what the script returns reaches you: filter, count and check inside it. Write paths as D:/a/b.
+lang js (default) is async: const r = await tools.NAME({...}); a failed call throws. lang py: r = tools.NAME(arg=1), fields as r.text; print the answer. lang ps: PowerShell 5.1. Python and PowerShell go in lang, not in a JS string: it eats backslashes.
+Everyday tools:
+fs_list({path,name?:'*.pdf',recursive?}) {entries:[{name,path,type,size,modifiedAt}]}
+fs_read({path}) {text}; fs_grep({path,pattern,regex?}) {passages:[{from,to,text}]}
+fs_edit({path,edits:[{old,new}]}); fs_apply_write({path,content}); fs_append({path,text})
+fs_recent({query?,ext?}) {hits:[{path,name,savedAt}]}
+terminal_execute({command,cwd?}), python_run({code,args?}) {code,stdout,stderr}
+office_read({path}) docx {text,tables}, xlsx {sheets:[{name,rows}]}, rows[0][1] is A1, empty rows are null
+pdf_document({action:'read',path}) {pages:[{page,text}],scannedPages?}
+web_search({query}) {results:[{title,url,snippet}]}; web_read({url}) {title,text}
+User's Chrome: withTab(url, t => t.read()) = page text. To act: const t = await openTab(url); t.form() = text: fields, buttons; t.fill({'Label':value}) checks itself; t.upload(path in Downloads|Videos: copy there first); t.click('Button',{waitText}); t.close()
+Others: tool_describe or await help('name'); wait(ms), retry(read,args), last() = results of a lost answer.`;
+/** Claude Code cắt mô tả ở 2.048 ký tự; test giữ cả câu dưới mức đó khi danh sách này đầy. */
+const SAVED_CHARS = 200;
 const LONG_RESULT = "Long values: fs_read resultFile.";
 const DETACH = "Past 50 s the script keeps running and you get job_id: code_job_wait({job_id}).";
+const detachNote = (ms: number = CODE_RUN_LIMITS.answerWithinMs) => `After ${Math.round(ms / 1_000)} s a script goes on and you get a job_id.`;
 
 const DESCRIPTION = [
   "Run async JS that chains READ-ONLY local tools; only the returned value comes back.",
@@ -37,22 +65,51 @@ const DESCRIPTION = [
   "Also help('tool').", DETACH, LONG_RESULT,
 ].join(" ");
 
-type RunInput = { code: string; task?: string; timeout_ms?: number; max_calls?: number; max_result_chars?: number; images?: boolean; task_run_id?: string };
-type RunMode = Pick<CodeRunOptions, "background" | "signal" | "detachable"> & { onEvent?: (event: CodeRunEvent) => void };
+type RunInput = { code: string; lang?: "js" | "py" | "ps"; task?: string; timeout_ms?: number; max_calls?: number; max_result_chars?: number; images?: boolean; task_run_id?: string };
+type RunMode = Pick<CodeRunOptions, "background" | "signal" | "detachable" | "answerMs"> & { onEvent?: (event: CodeRunEvent) => void; key?: string };
+
+/** 0.41.0: Python và PowerShell gửi thẳng, khỏi bọc trong chuỗi JS. Vẫn chạy qua python_run và terminal_execute nên mọi cổng giữ nguyên. */
+function toScript({ code, lang, timeout_ms, max_calls }: RunInput): string {
+  if (!lang || lang === "js") return code;
+  // Dừng trước trần của code_run hai giây, để chữ đã in ra còn về tới AI.
+  const ms = Math.max(1_000, Math.min(timeout_ms ?? Infinity, CODE_RUN_LIMITS.timeoutMs.max) - 2_000);
+  const most = CODE_RUN_LIMITS.maxCalls, calls = Number.isFinite(max_calls) ? { max_calls: Math.min(most.max, Math.max(most.min, Math.floor(max_calls!))) } : {};
+  return lang === "py" ? `return await tools.python_run(${JSON.stringify({ code, timeout_ms: ms, ...calls })})`
+    : `return await tools.terminal_execute(${JSON.stringify({ command: code, timeout_seconds: Math.ceil(ms / 1_000) })})`;
+}
+
+/** Closest names too, so a wrong name costs no extra round trip. */
+function toolDenied(name: string, annotations: Record<string, unknown> | undefined, open: boolean, names: () => string[]): string | null {
+  const why = codeRunToolAllowed(name, annotations, open);
+  return why && !annotations && name.trim() ? `${why} Gần giống: ${suggestToolNames(name, names()).join(", ")}.` : why;
+}
+
+const registeredTools = (ctx: ToolRegistryContext): Record<string, any> => (ctx.server as any)._registeredTools ?? {};
+const enabledTool = (ctx: ToolRegistryContext, name: string) => Object.hasOwn(registeredTools(ctx), name) && registeredTools(ctx)[name]?.enabled !== false;
+
+/** 0.41.0: tools.fs_read(path=...) trong mã Python: cùng cổng với lệnh gọi từ script JS. */
+export function pythonToolCaller(ctx: ToolRegistryContext, wiring: CodeRunWiring, extra: any, images: any[]): PythonToolCall {
+  return async (name, asked, signal) => {
+    const { args, notes } = repairToolArgs(name, asked, registeredTools(ctx)[name]?.inputSchema);
+    const denied = brokenPath(args) ?? toolDenied(name, enabledTool(ctx, name) ? {} : undefined, isOpenAccess(ctx.runtime.config), () => Object.keys(registeredTools(ctx)));
+    if (denied) return { ok: false, error: denied };
+    const output = await wiring.innerCall(name, args, { ...(extra ?? {}), signal });
+    for (const block of output?.content ?? []) if (block?.type === "image" && block.data) images.push(block);
+    return { ...toolOutputValue(output), notes };
+  };
+}
 
 /** One script run with the same gates, tab owner, monitor and audit for code_run and code_job. */
 function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
   const config = ctx.runtime.config;
   const open = isOpenAccess(config);
   const scriptsDir = config.codeScriptsDir || join(config.dataDir ?? "", "code-scripts");
+  const saveFull = resultSaver(config, ctx.runtime.files);
   const execute = async (input: RunInput, extra: any, mode: RunMode = {}) => {
     let annotationsByName: Map<string, Record<string, unknown> | undefined> | null = null;
     const annotationsOf = async (name: string) => {
       // Facade members can remain callable while hidden from tools/list.
-      if (open && isOpenAccess(config)) {
-        const registry = (ctx.server as any)._registeredTools;
-        return registry && Object.hasOwn(registry, name) && registry[name]?.enabled ? {} : undefined;
-      }
+      if (open && isOpenAccess(config)) return enabledTool(ctx, name) ? {} : undefined;
       if (!annotationsByName) {
         const tools = await wiring.listTools();
         annotationsByName = new Map(tools.map((t: any) => [String(t.name), t.annotations && typeof t.annotations === "object" ? t.annotations : undefined]));
@@ -73,11 +130,13 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
     const images: any[] = [];
     let imageCount = 0;
     const run = await runCodeScript({
-      code: input.code, timeoutMs: input.timeout_ms, maxCalls: input.max_calls, maxResultChars: input.max_result_chars,
-      background: mode.background, signal: mode.signal, detachable: mode.detachable,
+      code: toScript(input), shown: input.code, whole: wiring.readsText?.(), timeoutMs: input.timeout_ms, maxCalls: input.max_calls, maxResultChars: input.max_result_chars,
+      background: mode.background, signal: mode.signal, detachable: mode.detachable, answerMs: mode.answerMs,
     }, {
       onEvent: mode.onEvent ? event => { monitor(event); mode.onEvent!(event); } : monitor,
-      checkTool: async (name) => codeRunToolAllowed(name, await annotationsOf(name), open && isOpenAccess(config)),
+      checkTool: async (name) => toolDenied(name, await annotationsOf(name), open && isOpenAccess(config), () => Object.keys(registeredTools(ctx))),
+      lastRuns: () => recentRuns(mode.key),
+      toolSchema: (name) => registeredTools(ctx)[name]?.inputSchema,
       callTool: async (name, args) => {
         const withRun = input.task_run_id && args.task_run_id === undefined ? { ...args, task_run_id: input.task_run_id } : args;
         const output = await runWithTabOwner(tabOwnerLabel(input.task_run_id, input.task), () => mode.background ? runInsideJob(() => wiring.innerCall(name, withRun, extra)) : wiring.innerCall(name, withRun, extra));
@@ -95,42 +154,48 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
         if (!open || !isOpenAccess(config) || !config.writeEnabled || config.emergencyStop) throw new Error("Lưu script cần chế độ mở và quyền ghi.");
         return saveScript(scriptsDir, name, source, evidence);
       },
-      describe: async (names) => describeTools(await wiring.listTools(), names),
+      describe: async (names) => describeTools(await wiring.listTools(), names, { open: open && isOpenAccess(config) }),
       // 0.31.0: Object.keys(tools) liệt kê danh mục công cụ đang bật (kể cả công cụ ẩn sau mặt tiền).
       toolNames: async () => Object.entries((ctx.server as any)._registeredTools ?? {}).filter(([, t]: any) => t?.enabled !== false).map(([name]) => name),
-      saveResult: async (value, sha) => {
-        const file = await saveLongResult(longResultDir(config), value, sha);
-        // Chỉ báo đường dẫn khi fs_read đọc được nó với cấu hình roots hiện tại.
-        try { return ctx.runtime.files.resolvePath(file); } catch { return null; }
-      },
+      saveResult: saveFull,
     });
     try {
-      wiring.audit?.({ ok: run.ok, codeSha256: run.codeSha256, ...monitor.auditFields(), callCount: run.callCount,
+      wiring.audit?.({ ok: run.ok, codeSha256: run.codeSha256, ...(input.lang && input.lang !== "js" ? { lang: input.lang } : {}), ...monitor.auditFields(), callCount: run.callCount,
         calls: run.calls.slice(0, 50).map(c => `${/^[\w.-]{1,256}$/.test(c.name) ? c.name : "tool"}:${c.status}`),
         elapsedMs: run.elapsedMs });
     } catch { /* audit best-effort */ }
     return { run, images, imageCount };
   };
-  return { config, open, scriptsDir, execute };
+  return { config, open, scriptsDir, execute, saveFull };
 }
 
 export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
-  const { config, open, scriptsDir, execute } = createRunner(ctx, wiring);
+  const { config, open, scriptsDir, execute, saveFull } = createRunner(ctx, wiring);
+  const textReply = async (run: CodeRunResult, input: RunInput, dropped: number, key: string) => {
+    const { text, cut } = fitReply(maxChars => renderRun(run, { maxChars, code: !input.lang || input.lang === "js" ? input.code : undefined, dropped }), replyLimit(wiring.clientName?.(), input.max_result_chars));
+    const tip = hintFor(key, input, run);
+    return text + (cut ? await cutNote(run.value, run.codeSha256, saveFull) : "") + (tip ? `\n[tip] ${tip}` : "");
+  };
   const saved = open ? savedScriptNames(scriptsDir).join(", ") : "";
   // Tên đủ nói việc; cách dùng lấy bằng scripts.list().
-  const savedNote = saved ? ` Saved scripts, check first: scripts.list('keyword'), scripts.name(args): ${saved.length > 240 ? saved.slice(0, 240) + "…" : saved}.` : "";
+  const savedNote = saved ? ` Saved scripts first: scripts.list('keyword'), scripts.name(args): ${saved.length > SAVED_CHARS ? saved.slice(0, saved.lastIndexOf(",", SAVED_CHARS)) + "…" : saved}.` : "";
   ctx.server.registerTool("code_run", {
-    description: open ? `Prefer one script for 3+ pages or files. Use withTab or close only tabs you opened in finally. Async JS can call any tool except code_run, including browser, writes and terminal. Payments, transfers and purchases blocked${credentialGuardActive(config) ? ", password/OTP fields blocked" : ""}. Use await tools.fs_read({path}) or await callTool(name,args). Tool errors throw. Check calls before retrying. No direct require/network. ${HELPERS} ${DETACH} ${LONG_RESULT}${savedNote}` : DESCRIPTION,
+    description: open ? `${config.knowledgeLocalDir ? START : ""}${EVERYDAY} ${detachNote(wiring.answerMs?.())} Payments, transfers and purchases blocked${credentialGuardActive(config) ? ", password/OTP fields blocked" : ""}.${savedNote}` : DESCRIPTION,
+    // Không ghi trần vào lược đồ: Antigravity tự kiểm tham số trước khi gửi, xin max_result_chars 60.000 thay vì 50.000 là mất trắng
+    // một lượt cùng cả script vừa viết. runCodeScript tự đưa về mức cho phép.
     inputSchema: {
-      code: z.string().min(1).max(CODE_RUN_LIMITS.maxCodeChars),
-      task: z.string().trim().min(1).describe("Tên việc tiếng Việt, giữ y nguyên.").optional(),
-      timeout_ms: z.number().int().min(CODE_RUN_LIMITS.timeoutMs.min).max(CODE_RUN_LIMITS.timeoutMs.max).optional(),
-      max_calls: z.number().int().min(CODE_RUN_LIMITS.maxCalls.min).max(CODE_RUN_LIMITS.maxCalls.max).optional(),
-      max_result_chars: z.number().int().min(CODE_RUN_LIMITS.maxResultChars.min).max(CODE_RUN_LIMITS.maxResultChars.max).optional(),
+      code: z.string(),
+      ...(open ? { lang: z.enum(["js", "py", "ps"]).describe("Default js. py: code is Python, prints come back. ps: PowerShell.").optional() } : {}),
+      task: z.string().trim().describe("Tên việc tiếng Việt, giữ y nguyên.").optional(),
+      timeout_ms: z.number().optional(),
+      max_calls: z.number().optional(),
+      max_result_chars: z.number().optional(),
       ...(open ? { images: z.boolean().describe(`Return the last ${MAX_IMAGES} images produced by tools in the script.`).optional() } : {}),
-      task_run_id: z.string().max(256).optional(),
+      task_run_id: z.string().optional(),
     },
     annotations: open ? { readOnlyHint: false, destructiveHint: true, openWorldHint: true } : readOnly,
+    // Claude Code nạp sẵn tool này, khỏi mất một lượt đi tìm mỗi khi mở cuộc trò chuyện.
+    ...(open ? { _meta: { "anthropic/alwaysLoad": true } } : {}),
   }, async (input: any, extra: any) => {
     try {
       // Sau khi chuyển nền, lượt gọi đã đóng: không gửi gì qua kênh của nó nữa.
@@ -138,11 +203,22 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
       const quiet = { ...(extra ?? {}),
         ...(extra?.sendNotification ? { sendNotification: async (n: any) => { if (connected) await extra.sendNotification(n); } } : {}),
         ...(extra?.sendRequest ? { sendRequest: (...a: any[]) => connected ? extra.sendRequest(...a) : Promise.reject(new Error("Lượt gọi đã đóng.")) } : {}) };
-      const ended = await runOrDetach({ dataDir: config.dataDir, task: input.task ?? "code_run", afterMs: answerWithinMs(), signal: extra?.signal, onDetach: () => { connected = false; },
-        run: ({ signal, onEvent }) => execute(input, { ...quiet, signal }, { signal, onEvent, detachable: true }) });
+      const text = wiring.readsText?.() === true, answerMs = wiring.answerMs?.() ?? answerWithinMs();
+      const key = codeRunSession(extra?._meta, extra?.requestInfo?.headers) ?? `${wiring.clientName?.() ?? ""}|${input.task ?? ""}`;
+      const ended = await runOrDetach({ dataDir: config.dataDir, task: input.task || "code_run", afterMs: answerMs, signal: extra?.signal, onDetach: () => { connected = false; },
+        run: ({ signal, onEvent }) => execute(input, { ...quiet, signal }, { signal, onEvent, detachable: true, answerMs, key }) });
+      // Đường truyền có thể đứt đúng lúc này: last() phải nói được là script còn chạy, không thì AI chạy lại từ đầu.
+      if ("job" in ended) rememberRun(key, input, true, { con_chay: true, job_id: ended.job.job_id, cho: `code_job_wait({job_id:"${ended.job.job_id}"})` });
+      if ("job" in ended && text) return { content: [{ type: "text" as const, text: `${runningJob(ended.job)}\nWait for it: return await tools.code_job_wait({job_id:"${ended.job.job_id}"}). Stop it: tools.code_job({op:"cancel",job_id}).` }] };
       if ("job" in ended) return result({ ok: true, done: false, status: "running", ...ended.job,
         note: `Script vẫn đang chạy, KHÔNG chạy lại. ${BAO_HINT(ended.job.job_id)} Dừng: tools.code_job({op:"cancel",job_id}).` });
       const { run, images = [], imageCount = 0 } = ended.output;
+      if (text) {
+        const reply = await textReply(run, input, imageCount - images.length, key);
+        rememberRun(key, input, run.ok, reply);
+        return { ...(run.ok ? {} : { isError: true }), content: [{ type: "text" as const, text: reply }, ...images as any[]] };
+      }
+      rememberRun(key, input, run.ok, run.ok ? run.value : run.error);
       const output = result(imageCount > images.length ? { ...run, imagesDropped: imageCount - images.length } : run);
       const content = [...output.content, ...images as any[]];
       return run.ok ? { ...output, content } : { ...output, content, isError: true };
@@ -172,7 +248,7 @@ export function registerCodeJobTool(ctx: ToolRegistryContext, wiring: CodeRunWir
   ctx.server.registerTool("code_job", {
     description: `Run a code_run script in the background, for work over 60 s. start returns job_id at once; then status, result, cancel, list. Max ${CODE_JOB_LIMITS.maxRunning} at once. Not resumed after a restart. op bao: no polling, harness posts into the chat when it ends (help('code_job')).`,
     inputSchema: {
-      op: z.enum(["start", "status", "result", "cancel", "list", "bao", "bao_ds", "bao_huy"]),
+      op: z.enum(["start", "status", "result", "cancel", "list", "bao", "bao_ds", "bao_huy"]).describe("Default: result with job_id, start with code, else list.").optional(),
       job_id: z.string().max(64).optional(),
       code: z.string().min(1).max(CODE_RUN_LIMITS.maxCodeChars).optional(),
       task: z.string().trim().min(1).max(200).optional(),
@@ -189,8 +265,9 @@ export function registerCodeJobTool(ctx: ToolRegistryContext, wiring: CodeRunWir
       ma: z.string().max(40).optional(),
     },
     annotations: { readOnlyHint: false, destructiveHint: open, openWorldHint: open },
-  }, async ({ op, job_id, ...input }: any, extra: any) => {
+  }, async ({ op: asked, job_id, ...input }: any, extra: any) => {
     try {
+      const op = asked ?? (job_id ? "result" : input.code ? "start" : "list");
       const dataDir = config.dataDir;
       if (op === "list") return result(await listCodeJobs(dataDir));
       if (op === "bao" || op === "bao_ds" || op === "bao_huy") {
@@ -224,10 +301,10 @@ export function registerCodeJobTool(ctx: ToolRegistryContext, wiring: CodeRunWir
     annotations: readOnly,
   }, async ({ job_id, max_s, timeout_ms }: any) => {
     try {
-      const asked = max_s ?? MAX_WAIT_S;
-      const value = await waitCodeJob(config.dataDir, job_id, Math.min(MAX_WAIT_S, asked));
-      const ignored = [asked > MAX_WAIT_S ? `max_s=${asked}` : "", timeout_ms > MAX_WAIT_S * 1000 ? `timeout_ms=${timeout_ms}` : ""].filter(Boolean);
-      const notes = [ignored.length ? `Bỏ qua ${ignored.join(", ")}: mỗi lượt chờ tối đa ${MAX_WAIT_S} giây.` : "", value.done ? "" : BAO_HINT(job_id)].filter(Boolean);
+      const most = Math.max(MAX_WAIT_S, Math.floor((wiring.answerMs?.() ?? 0) / 1_000) - 3), asked = max_s ?? most;
+      const value = await waitCodeJob(config.dataDir, job_id, Math.min(most, asked));
+      const ignored = [asked > most ? `max_s=${asked}` : "", timeout_ms > most * 1000 ? `timeout_ms=${timeout_ms}` : ""].filter(Boolean);
+      const notes = [ignored.length ? `Bỏ qua ${ignored.join(", ")}: mỗi lượt chờ tối đa ${most} giây.` : "", value.done || wiring.readsText?.() ? "" : BAO_HINT(job_id)].filter(Boolean);
       const output = result(notes.length ? { ...value, note: notes.join(" ") } : value);
       return value.done ? { ...output, content: [...output.content, ...codeJobImages(job_id) as any[]] } : output;
     } catch (e) { return failure(e); }

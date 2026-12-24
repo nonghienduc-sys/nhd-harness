@@ -4,6 +4,8 @@ import { createInterface } from "node:readline";
 const harnessId = String(process.env.NHD_MCP_HARNESS_ID || "local-stdio").trim().slice(0, 120) || "local-stdio";
 const connectionId = String(process.env.NHD_MCP_CONNECTION_ID || `stdio-${process.pid}-${randomUUID()}`).trim().slice(0, 160);
 const localPort = Number(process.env.WORKSTATION_MCP_LOCAL_PORT || process.env.NHD_MCP_LOCAL_PORT || 39104);
+/** How long the app waits for one call. Set it next to the app's own timeout so the two cannot drift apart; without it the harness answers within the safe default. */
+const timeoutSeconds = Number(process.env.NHD_MCP_TIMEOUT_S) || 0;
 const target = String(process.env.NHD_MCP_LOCAL_URL || `http://127.0.0.1:${localPort}/mcp`).trim();
 
 function emit(value: unknown) {
@@ -50,6 +52,7 @@ async function forward(rawLine: string) {
         "x-nhd-harness-id": harnessId,
         "x-nhd-connection-id": connectionId,
         "x-nhd-transport": "stdio-proxy",
+        ...(timeoutSeconds > 0 ? { "x-nhd-timeout-s": String(timeoutSeconds) } : {}),
         "user-agent": `nhd-mcp-stdio/${process.version}`,
       },
       body: line,

@@ -63,9 +63,11 @@ class NdjsonWorker {
     this.lastFailureError = error instanceof Error ? error.message : String(error);
   }
   status() {
-    const online = Boolean(this.child && this.ready && this.child.exitCode == null);
+    const online = this.online;
     return { name: this.spec.name, online, healthy: online && this.consecutiveTransportFailures === 0, pid: this.pid, startedAt: this.startedAt, requests: this.requests, failures: this.failures, requestErrors: this.requestErrors, transportFailures: this.transportFailures, timeouts: this.timeouts, consecutiveFailures: this.consecutiveFailures, consecutiveTransportFailures: this.consecutiveTransportFailures, lastSuccessAt: this.lastSuccessAt, lastFailureAt: this.lastFailureAt, lastFailureKind: this.lastFailureKind, lastFailureError: this.lastFailureError, pending: this.pending.size, lastRttMs: this.lastRttMs, stderrTail: this.stderr.slice(-500) };
   }
+  get waiting() { return this.pending.size; }
+  get online() { return Boolean(this.child && this.ready && this.child.exitCode == null); }
   async start(timeoutMs = 8000) {
     if (this.child && this.ready && this.child.exitCode == null) return;
     if (this.starting) return this.starting;
@@ -172,6 +174,20 @@ export class BackgroundTurboService {
     const safeCwd = this.files.resolvePath(cwd); const worker = this.psWorkers[this.rr++ % this.psWorkers.length]; this.metricsState.psFastCalls += 1;
     const response = await worker.request({ cwd: safeCwd, commandBase64: Buffer.from(command,"utf8").toString("base64") }, 10000);
     return { code: Number(response.code ?? 0), stdout: String(response.stdout ?? "").slice(0,1_000_000), stderr: String(response.stderr ?? "").slice(0,100_000), elapsedMs: Number(response.elapsedMs ?? 0), workerPid: response.pid ?? null, turbo: true };
+  }
+  /** v0.41.0: PIDs of every WINWORD.EXE, for the leftover-Word check around terminal commands. */
+  async wordPids(): Promise<number[]> {
+    const ready = this.psWorkers.filter((worker) => worker.online);
+    if (!ready.length) {
+      // A cold start takes longer than tasklist: warm one up for next time and let the caller fall back.
+      void this.psWorkers[0].start().catch(() => {});
+      throw new Error("No PowerShell worker is running yet.");
+    }
+    const worker = ready.reduce((best, item) => item.waiting < best.waiting ? item : best);
+    const command = "[Diagnostics.Process]::GetProcessesByName('WINWORD') | ForEach-Object { $_.Id }";
+    const response = await worker.request({ cwd: this.files.config.dataDir, commandBase64: Buffer.from(command, "utf8").toString("base64") }, 1_000);
+    if (Number(response.code ?? 0) !== 0) throw new Error("Word process query failed.");
+    return String(response.stdout ?? "").split(/\s+/).map(Number).filter((pid) => Number.isInteger(pid) && pid > 0);
   }
   async pythonEval(code: string) { this.metricsState.pyCalls += 1; const response = await this.pyWorker.request({ code }, 10000); return { result: response.result ?? null, locals: response.locals ?? {}, elapsedMs: Number(response.elapsedMs ?? 0), turbo: true }; }
   async projectContext(root?: string, maxChars = 12000, recentLimit = 5) {

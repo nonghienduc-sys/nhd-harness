@@ -10,6 +10,7 @@ function runtimeFixture() {
   const root = 'D:\\ChatGPT-Workstation-MCP';
   const fakeMemory = {
     stats: () => ({ activeProjectRoot: root }),
+    activeProjectRoot: () => root,
     listFacts: () => [{ key: 'runtime.version', value: '0.23.2-test', category: 'runtime', confidence: 'verified', updatedAt: '2026-10-15T00:00:00Z' }],
     projects: { status: input => ({ root: input || root }), listDecisions: () => [] },
     taskRuns: { list: () => [] },

@@ -21,9 +21,10 @@ import { OpenAISecureTunnelService } from "./openai-secure-tunnel.js";
 import { FirstRunCloudflare, cloudflareSetupPlan } from "./setup-wizard.js";
 import { createOAuthRouter, validateBearer } from "./oauth.js";
 import { createWorkstationMcp, getWorkstationToolInventory } from "./mcp.js";
-import { configureMcpClientIdentityStore, rememberMcpClient, resolveMcpClientIdentityKey } from "./mcp-client-identity.js";
+import { configureMcpClientIdentityStore, getMcpClient, rememberMcpClient, resolveMcpClientIdentityKey } from "./mcp-client-identity.js";
 import { resolveContextDiet } from "./context-diet.js";
 import { resolveComposerDraftGuard } from "./composer-draft-guard.js";
+import { declaredAnswerMs, mergeClientProfile, streamsAnswer } from "./client-profile.js";
 import { isOpenAccess, resolveAccessMode } from "./access-mode.js";
 import { SkillService } from "./skills.js";
 import { ScreenService } from "./screen.js";
@@ -130,6 +131,8 @@ const fastRuntimeIdentity = runtimeIdentity.identity();
 const chatHealthStreams = new Set<Response>();
 
 function broadcastChatHealth(result: unknown = null) {
+  // Không ai xem thì không dựng ảnh sức khỏe: phần này đọc cả kho chat mỗi 15 giây.
+  if (!chatHealthStreams.size) return;
   const data = JSON.stringify({
     type: "telemetry",
     tab: result,
@@ -210,6 +213,15 @@ function headerValue(value: string | string[] | undefined): string | null {
   return Array.isArray(value) ? (value[0] ?? null) : (value ?? null);
 }
 
+/**
+ * 0.41.0: mỗi lượt gọi có một máy chủ MCP riêng, nên lệnh hủy (người dùng bấm Dừng) phải được chuyển tới đúng lượt đang chạy;
+ * trước đây nó rơi mất và script vẫn làm tiếp. Chỉ nhận khi client có mã kết nối riêng (cầu stdio): qua tunnel nhiều cuộc
+ * trò chuyện dùng chung một khóa và trùng số lượt gọi, hủy theo đó sẽ dừng nhầm việc của nhau.
+ */
+const runningCalls = new Map<string, () => void>();
+const runningCallKey = (connectionId: string | null, id: unknown) =>
+  connectionId && (typeof id === "string" || typeof id === "number") ? `${connectionId}|${JSON.stringify(id)}` : null;
+
 async function handleMcpRequest(request: Request, response: Response, transportKind: HarnessTransport, authenticatedBearer = false) {
   if (request.method !== "POST") return response.status(405).json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed." }, id: null });
   harnessConnections.observe({ transport: transportKind, harnessId: headerValue(request.headers["x-nhd-harness-id"]), connectionId: headerValue(request.headers["x-nhd-connection-id"]), userAgent: headerValue(request.headers["user-agent"]) });
@@ -224,13 +236,24 @@ async function handleMcpRequest(request: Request, response: Response, transportK
     connectionKey: connectionIdHeader || harnessIdHeader ? connectionKey : null,
   });
   if (clientIdentityKey && request.body?.method === "initialize") rememberMcpClient(clientIdentityKey, request.body?.params?.clientInfo);
+  if (request.body?.method === "notifications/cancelled") runningCalls.get(runningCallKey(connectionIdHeader, request.body?.params?.requestId) ?? "")?.();
+  const agent = (harnessIdHeader || userAgentHeader || transportKind).slice(0, 80);
+  // 0.41.0: câu trả lời JSON chỉ gửi byte đầu khi tool xong, nên client đếm giờ tới byte đầu sẽ cắt ở 60 giây.
+  // Luồng SSE gửi phần đầu ngay và có nhịp giữ đường truyền.
+  const answerMs = declaredAnswerMs(headerValue(request.headers["x-nhd-timeout-s"]));
+  const streaming = streamsAnswer(config.clientProfile, getMcpClient(clientIdentityKey ?? null)?.name ?? agent, answerMs);
   const server = createWorkstationMcp(workstationRuntime, {
     connectionKey,
     clientIdentityKey,
-    agent: (harnessIdHeader || userAgentHeader || transportKind).slice(0, 80),
+    agent,
     brainOnly: isBrainOnlyTransport(transportKind),
+    streaming, answerMs,
   });
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  // Chỉ một lượt gọi tool mới đáng mở luồng; danh mục tool và bắt tay trả lời ngay.
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: !streaming || request.body?.method !== "tools/call", keepAliveMs: 10_000 });
+  const callKey = request.body?.method === "tools/call" ? runningCallKey(connectionIdHeader, request.body?.id) : null;
+  // Lượt đã hủy không có câu trả lời (theo MCP), nên phải tự đóng phản hồi HTTP.
+  if (callKey) runningCalls.set(callKey, () => { runningCalls.delete(callKey); void server.close(); response.end(); });
   try {
     await server.connect(transport);
     await transport.handleRequest(request, response, request.body);
@@ -238,7 +261,7 @@ async function handleMcpRequest(request: Request, response: Response, transportK
   } catch (error) {
     store.audit("mcp", "error", { transport: transportKind, error: error instanceof Error ? error.message : String(error) });
     if (!response.headersSent) response.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: "Internal server error" }, id: null });
-  }
+  } finally { if (callKey) runningCalls.delete(callKey); }
 }
 
 app.all("/mcp", async (request, response) => {
@@ -859,6 +882,8 @@ app.patch("/api/config", (request, response) => {
   if (request.body?.contextDiet && typeof request.body.contextDiet === "object" && !Array.isArray(request.body.contextDiet)) config.contextDiet = resolveContextDiet({ ...(config.contextDiet ?? {}), ...request.body.contextDiet });
   // v0.24.82: live switch for the composer draft guard (mode off|block, hosts, sendCheck).
   if (request.body?.composerDraftGuard && typeof request.body.composerDraftGuard === "object" && !Array.isArray(request.body.composerDraftGuard)) config.composerDraftGuard = resolveComposerDraftGuard({ ...(config.composerDraftGuard ?? {}), ...request.body.composerDraftGuard });
+  // v0.41.0: how each AI platform is answered (text or JSON, wait time, SSE); takes effect on the next call.
+  if (request.body?.clientProfile && typeof request.body.clientProfile === "object" && !Array.isArray(request.body.clientProfile)) config.clientProfile = mergeClientProfile(config.clientProfile, request.body.clientProfile);
   if (request.body?.accessMode && typeof request.body.accessMode === "object" && !Array.isArray(request.body.accessMode)) {
     const from = resolveAccessMode(config.accessMode);
     const to = resolveAccessMode({ ...from, ...request.body.accessMode });
@@ -966,12 +991,15 @@ app.post("/api/oauth/rotate", (_request, response) => { store.db.prepare("UPDATE
 app.use(localOnly, express.static(resolve(process.cwd(), "dashboard")));
 app.use((request, response) => { if (!isLocalHost(request)) return response.status(404).end(); response.sendFile(resolve(process.cwd(), "dashboard", "index.html")); });
 
+/** 0.41.0: cloudflared giữ kết nối rảnh 90 giây để dùng lại, còn Node mặc định đóng sau 5 giây. Harness đang bận thì lượt gọi mới nằm chờ trên kết nối vừa hết hạn, bị đóng theo và AI chỉ thấy "Bad Gateway". */
+const KEEP_ALIVE_MS = 95_000;
 let listenerOwned = false;
 let localHarnessServer: ReturnType<typeof localMcpApp.listen> | null = null;
 
 function startLocalHarnessListener() {
   if (!config.localHarnessEnabled || localHarnessServer) { harnessConnections.setLocalIngress({ enabled:config.localHarnessEnabled, port:config.localHarnessPort, listening:Boolean(localHarnessServer) }); return; }
   const candidate=localMcpApp.listen(config.localHarnessPort,"127.0.0.1");
+  candidate.keepAliveTimeout=KEEP_ALIVE_MS;
   candidate.once("listening",()=>{ localHarnessServer=candidate; harnessConnections.setLocalIngress({ enabled:true, port:config.localHarnessPort, listening:true, lastError:null, startedAt:new Date().toISOString() }); store.audit("harness","local_ingress_started",{host:"127.0.0.1",port:config.localHarnessPort,model:"multi-harness-single-core-v1"}); console.log(`NHD MCP local harness listening at http://127.0.0.1:${config.localHarnessPort}/mcp`); });
   candidate.once("error",(error:NodeJS.ErrnoException)=>{ if(localHarnessServer===candidate)localHarnessServer=null; const message=error?.message||String(error); harnessConnections.setLocalIngress({ enabled:true, port:config.localHarnessPort, listening:false, lastError:message, startedAt:null }); store.audit("harness","local_ingress_degraded",{port:config.localHarnessPort,code:error?.code??null,error:message}); });
 }
@@ -1022,6 +1050,7 @@ const onBindError = (error: unknown) => {
 };
 // Không truyền callback vào listen(): mỗi lần listen() lại sẽ cộng thêm một listener "listening" và onListening chạy nhiều lần.
 const httpServer = app.listen(config.port, config.host);
+httpServer.keepAliveTimeout = KEEP_ALIVE_MS;
 httpServer.once("listening", onListening);
 httpServer.on("error", onBindError);
 

@@ -1,12 +1,14 @@
 import { z } from "zod";
 import { isOpenAccess } from "../access-mode.js";
+import { CODE_RUN_LIMITS } from "../code-run.js";
 import { grepFile } from "../fs-grep.js";
 import { PYTHON_LIMITS, runPython } from "../python-run.js";
 import { addFilm, checkDeadlines, dropFilm, startRunner, viewQueue } from "../video-queue-control.js";
+import { pythonToolCaller, type CodeRunWiring } from "./code-run-tools.js";
 import { destructive, failure, readOnly, result, reversibleMutation, type ToolRegistryContext } from "./shared.js";
 
 /** 0.25.5: steps that used to need a temp file plus a PowerShell round trip. */
-export function registerCodeModeTools(ctx: ToolRegistryContext) {
+export function registerCodeModeTools(ctx: ToolRegistryContext, wiring?: CodeRunWiring) {
   const { server, runtime } = ctx;
   const { config, files } = runtime;
   /** Same switches as terminal_execute: these tools start programs. */
@@ -16,18 +18,22 @@ export function registerCodeModeTools(ctx: ToolRegistryContext) {
   };
 
   server.registerTool("python_run", {
-    description: "Run a Python code string, no temp file. args is a global; print JSON to get json back. Returns {code,stdout,stderr,json?}. Payments blocked.",
+    description: "Run a Python code string, no temp file. args is a global; print JSON to get json back. The code can call NHD tools: tools.fs_read(path=...). Returns {code,stdout,stderr,json?}. Payments blocked.",
     inputSchema: {
       code: z.string().min(1).max(PYTHON_LIMITS.maxCodeChars),
       args: z.any().optional(),
       cwd: z.string().optional(),
       timeout_ms: z.number().int().min(PYTHON_LIMITS.timeoutMs.min).max(PYTHON_LIMITS.timeoutMs.max).optional(),
+      max_calls: z.number().int().min(1).max(CODE_RUN_LIMITS.maxCalls.max).optional(),
     },
     annotations: destructive,
-  }, async ({ code, args, cwd, timeout_ms }: any, extra: any) => {
+  }, async ({ code, args, cwd, timeout_ms, max_calls }: any, extra: any) => {
     try {
       assertPrograms();
-      return result(await runPython({ code, args, timeoutMs: timeout_ms, cwd: files.resolvePath(cwd ?? config.roots.at(-1)!), signal: extra?.signal }));
+      const images: any[] = [];
+      const output = result(await runPython({ code, args, timeoutMs: timeout_ms, cwd: files.resolvePath(cwd ?? config.roots.at(-1)!), signal: extra?.signal, maxCalls: max_calls,
+        callTool: wiring && pythonToolCaller(ctx, wiring, extra, images) }));
+      return images.length ? { ...output, content: [...output.content, ...images] } : output;
     } catch (e) { return failure(e); }
   });
 

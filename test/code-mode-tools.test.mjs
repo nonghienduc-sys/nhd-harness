@@ -28,7 +28,8 @@ async function fixture(t, over = {}) {
   const connect = async () => {
     const server = createWorkstationMcp(config, store, files, terminal, d, d, d, d, d, d, d, d, d, d);
     const [a, b] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: "claude-code", version: "1.0.0" });
+    // Tên lạ thì vẫn nhận JSON như cũ; chữ thuần cho AI được thử ở v0410-tra-loi-code-mode.test.mjs.
+    const client = new Client({ name: "code-mode-test", version: "1.0.0" });
     await server.connect(b); await client.connect(a);
     return { client, close: async () => { await client.close(); await server.close(); } };
   };

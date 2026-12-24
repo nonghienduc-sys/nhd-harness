@@ -271,7 +271,24 @@ export class WorkspaceContextService {
     this.imageMemory = new ImageMemoryService({ dataDir: config.dataDir }, { now: this.now });
   }
 
+  /** Root of the active project: one key lookup. The governor asks at every tool call. */
+  activeProjectRoot(): string | null { return this.activeRoot(); }
+
+  private statsCache: { stamp: string; value: ReturnType<WorkspaceContextService["countTables"]> } | null = null;
+
+  /**
+   * v0.41.0: counting eight tables reads 4.5 MB on the main thread. total_changes() moves with writes
+   * on this connection and data_version with writes on any other, so equal stamps mean the same counts.
+   */
   stats() {
+    const own = this.db.prepare("SELECT total_changes() AS n").get() as { n: number };
+    const others = this.db.prepare("PRAGMA data_version").get() as { data_version: number };
+    const stamp = `${own.n}|${others.data_version}`;
+    if (this.statsCache?.stamp !== stamp) this.statsCache = { stamp, value: this.countTables() };
+    return { ...this.statsCache.value };
+  }
+
+  private countTables() {
     const total = Number((this.db.prepare("SELECT COUNT(*) AS count FROM workspace_projects").get() as { count: number }).count);
     const checkpoints = Number((this.db.prepare("SELECT COUNT(*) AS count FROM workspace_checkpoints").get() as { count: number }).count);
     const facts = Number((this.db.prepare("SELECT COUNT(*) AS count FROM workspace_facts").get() as { count: number }).count);

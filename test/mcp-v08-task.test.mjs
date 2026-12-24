@@ -38,11 +38,11 @@ async function connect(server){
   return client;
 }
 
-test('current MCP lists 125 tools when durable task runtime plus task adapters are injected',async()=>{
+test('current MCP lists 126 tools when durable task runtime plus task adapters are injected',async()=>{
   const f=await fixture(); const server=f.makeServer(); const client=await connect(server);
   try{
     const listed=await client.listTools(); const names=listed.tools.map(x=>x.name);
-    assert.equal(names.length,125);
+    assert.equal(names.length,126);
     assert.ok(names.includes("harness_mode"));
     assert.ok(names.includes("channel_probe"));
     for(const name of ['task_run','task_run_step','task_run_reference','task_run_checkpoint','task_protocol_status','task_agent_cycle','fs_index_watch','local_ai_status','local_ai_route','local_ai_dispatch','local_ai_verify','tool_governor','project_rag_status','project_rag_query','project_rag_ingest']) assert.ok(names.includes(name)||server._nhdHiddenTools?.has(name),name);

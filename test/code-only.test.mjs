@@ -79,7 +79,7 @@ test("client sees only code_run and one-step reads; direct calls are refused, sc
     assert.equal(readFileSync(path, "utf8"), "xin chào");
 
     const schema = await f.call("tool_describe", { names: ["fs_apply_write"] });
-    assert.match(schema.text, /inputSchema/);
+    assert.match(schema.text, /fs_apply_write\(path/);
   } finally { await f.close(); }
 });
 
@@ -122,7 +122,7 @@ test("images from a script are returned only when asked, newest eight kept", asy
     assert.equal(without.raw.content.filter(b => b.type === "image").length, 0);
     const withImages = await f.call("code_run", { code, images: true });
     assert.equal(withImages.raw.content.filter(b => b.type === "image").length, 8);
-    assert.equal(withImages.raw.structuredContent.imagesDropped, 2);
+    assert.match(withImages.text, /2 earlier images dropped/);
   } finally { await f.close(); }
 });
 

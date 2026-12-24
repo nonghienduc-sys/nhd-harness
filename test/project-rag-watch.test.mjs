@@ -1,9 +1,9 @@
 // 0.24.33: owner-enabled RAG auto-sync (watch project folder, re-ingest changes, remove deleted files).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync, readFileSync, existsSync, statSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { ProjectRagService } from "../dist/project-rag.js";
 import { ProjectRagWatcher } from "../dist/project-rag-watch.js";
 
@@ -100,6 +100,70 @@ test("auto-sync: emergency stop pauses, failed files are not retried until chang
     calls.length = 0; w.sync(root); await w.idle();
     assert.ok(calls.some(p => p.endsWith("bad.md")), "changed file is retried");
   } finally { w.stopAll(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+/** Bộ theo dõi với kho chỉ mục giả: đếm việc nặng (kiểm đường dẫn, gọi Python) mà không cần chờ hệ điều hành báo tệp đổi. */
+const watched = async (names, manifest = () => []) => {
+  const dir = mkdtempSync(join(tmpdir(), "nhd-rag-watch-count-")), root = join(dir, "P");
+  for (const name of names) { mkdirSync(join(root, name, ".."), { recursive: true }); writeFileSync(join(root, name), name, "utf8"); }
+  const done = { checked: [], synced: 0, removed: [], ingested: [] }, short = p => p.slice(root.length + 1).replace(/\\/g, "/");
+  const real = new ProjectRagService({ projectWorkspaceRoot: dir }, { resolvePath: p => { if (resolve(p) !== root) done.checked.push(short(resolve(p))); return resolve(p); } }, null);
+  const rag = {
+    resolveProject: r => real.resolveProject(r), scan: (r, e) => real.scan(r, e), eligible: (r, p) => real.eligible(r, p), excluded: (r, f, s) => real.excluded(r, f, s),
+    indexedSources: async () => { done.synced++; return manifest(root); },
+    remove: async (_r, p) => { done.removed.push(short(p)); return { removed_chunks: 1 }; },
+    index: async (_r, p) => { done.ingested.push(short(p)); return { ok: true, chunks: 1 }; },
+  };
+  let event;
+  const w = new ProjectRagWatcher(rag, { statePath: join(dir, "s.json"), store: mkStore(), gate: () => ({ writeEnabled: true }), debounceMs: 20, rescanMs: 0, watchFn: (_root, _options, listener) => { event = listener; return { on() {}, close() {} }; } });
+  // Bộ hẹn giờ của bộ theo dõi không giữ tiến trình sống, nên lúc chờ phải tự giữ.
+  const calm = async () => { const hold = setInterval(() => {}, 1_000); try { await w.idle(); } finally { clearInterval(hold); } };
+  w.enable(root, ["_tmp"]); await calm();
+  return { root, done, w, reset: () => Object.assign(done, { checked: [], synced: 0, removed: [], ingested: [] }),
+    report: async (...events) => { for (const [type, name] of events) event(type, name.replaceAll("/", sep)); await calm(); },
+    end: () => { w.stopAll(); rmSync(dir, { recursive: true, force: true }); } };
+};
+
+test("đồng bộ: tệp đã có trong chỉ mục và chưa đổi thì không kiểm đường dẫn lại, tệp đã đổi hay mới thì kiểm rồi nạp", async () => {
+  const names = ["a.md", "docs/b.json", "docs/sau/c.txt", "anh/1.png", "anh/2.mp4", "_tmp/d.md", ".git/e.md", "docs/~$f.docx"];
+  const listed = root => ["a.md", "docs/b.json", "docs/mat.md"].map(name => { const s = statSync(join(root, name), { throwIfNoEntry: false }); return { source: join(root, name), size_bytes: s?.size ?? 1, modified_ms: s?.mtimeMs ?? 1 }; });
+  const it = await watched(names, listed);
+  try {
+    assert.deepEqual([...new Set(it.done.checked)], ["docs/sau/c.txt"], "mỗi lần kiểm tốn khoảng 2 ms đọc đĩa trên Windows; cả nghìn tệp là Harness đứng");
+    assert.deepEqual(it.done.ingested, ["docs/sau/c.txt"]);
+    assert.deepEqual(it.done.removed, ["docs/mat.md"], "tệp không còn thì vẫn được gỡ khỏi chỉ mục");
+    it.reset(); writeFileSync(join(it.root, "a.md"), "nội dung mới, dài hơn", "utf8");
+    await it.report(["change", "a.md"]);
+    assert.deepEqual([it.done.synced, it.done.ingested], [0, ["a.md"]], "sửa một tệp chỉ nạp lại đúng tệp đó");
+  } finally { it.end(); }
+});
+
+test("theo dõi: chỉ thư mục mới hoặc đổi tên mới phải quét lại; thư mục loại trừ, tệp tạm và kho chỉ mục thì không", async () => {
+  const it = await watched(["docs/a.md", "docs/moi/b.md", "_tmp/viec/x.md", ".nhd/rag/semantic.db"]);
+  try {
+    it.reset(); await it.report(["change", "docs"], ["rename", "_tmp/viec"], ["change", "_tmp"], ["rename", ".nhd/rag"], ["change", ".nhd/rag/semantic.db"]);
+    assert.deepEqual(it.done, { checked: [], synced: 0, removed: [], ingested: [] });
+    await it.report(["rename", "docs/a.json.tmp"], ["rename", "docs/khung_001.png"], ["rename", "docs/thu_muc_da_xoa"]);
+    assert.deepEqual(it.done.removed, [], "tệp không thể có trong chỉ mục thì đừng gọi Python để gỡ");
+    await it.report(["rename", "docs/da_xoa.md"]);
+    assert.deepEqual(it.done.removed, ["docs/da_xoa.md"]);
+    it.reset(); await it.report(["rename", "docs/moi"], ["change", "docs/moi"], ["rename", "docs"]);
+    assert.equal(it.done.synced, 1, "nhiều thư mục đổi cùng lúc thì quét một lần");
+  } finally { it.end(); }
+});
+
+test("một tệp không đọc được trạng thái, hay cả thư mục dự án tạm mất, không làm chết Harness và không xóa chỉ mục", async () => {
+  const it = await watched(["a.md"], root => [{ source: join(root, "a.md"), size_bytes: 4, modified_ms: statSync(join(root, "a.md"), { throwIfNoEntry: false })?.mtimeMs ?? 1 }]);
+  try {
+    writeFileSync(join(it.root, "b.md"), "b", "utf8");
+    // Ký tự rỗng làm statSync ném lỗi ở mọi hệ điều hành, như EPERM của tệp đang bị xóa dở trên Windows.
+    await it.report(["rename", "hong\0.md"], ["rename", "b.md"]);
+    assert.deepEqual(it.done.ingested, ["b.md"]);
+    assert.equal(it.w.status().projects[0].recentErrors.length, 1);
+    it.reset(); renameSync(it.root, it.root + "-tam"); await it.report(["rename", ""]);
+    assert.deepEqual([it.done.synced, it.done.removed], [1, []]);
+    renameSync(it.root + "-tam", it.root);
+  } finally { it.end(); }
 });
 
 test("project_rag_ingest exposes watch ops and status reports autoSync", () => {

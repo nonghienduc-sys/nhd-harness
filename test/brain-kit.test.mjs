@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { brainStart, loadKnowledge, memoryDocument, parseFrontMatter } from "../dist/brain-kit.js";
+import { brainStart, getKnowledge, loadKnowledge, memoryDocument, parseFrontMatter } from "../dist/brain-kit.js";
 
 const fixture = () => {
   const base = mkdtempSync(join(tmpdir(), "brain-kit-"));
@@ -64,7 +64,7 @@ test("a review request never selects a drafting process; weak matches give null 
   for (const yeu_cau of ["Rà soát lại hồ sơ dự án và báo chỗ sai", "Rà soát lại toàn bộ dự án marketing xưởng", "Đăng bài Fanpage xưởng nội thất"]) {
     const out = brainStart({ yeu_cau }, f.opts);
     assert.equal(out.quy_trinh, null, yeu_cau);
-    assert.ok(out.ung_vien.length, yeu_cau);
+    assert.ok(out.ung_vien.length || out.quy_trinh_khac.length, yeu_cau);
   }
   assert.equal(brainStart({ yeu_cau: "Lập hồ sơ dự án nuôi ong" }, f.opts).quy_trinh.id, "ho_so");
 });
@@ -163,6 +163,17 @@ test("gate symptom selects workflow", t => {
   assert.ok(out.cong.kiem_pdf_hien_thi);
 });
 
+test("chưa chắc quy trình thì không kể cổng của ứng viên; tri_thuc get đưa đủ định nghĩa", t => {
+  const f = fixture(); t.after(() => rmSync(f.base, { recursive: true, force: true }));
+  f.save(f.priv, "quy_trinh/bao_cao.md", "---\nid: bao_cao\nten: Báo cáo riêng\ntu_khoa: [báo cáo, rà soát, chính sách]\nkhi_nao: Soạn báo cáo\nbuoc:\n  - so: 1\n    viec: Đối chiếu\n    cong: [kiem, cong_khong_co]\n---\nGhi chú riêng.");
+  const out = brainStart({ yeu_cau: "Làm báo cáo giúp tôi" }, f.opts);
+  assert.equal(out.quy_trinh, null);
+  assert.deepEqual(out.ung_vien[0].cong, ["kiem", "cong_khong_co"]);
+  assert.deepEqual(out.cong, {});
+  const item = getKnowledge(loadKnowledge(f.opts), "quy_trinh", "bao_cao");
+  assert.deepEqual(item.cong, { kiem: { cmd: "test", expect_exit: 0 }, cong_khong_co: "Thiếu định nghĩa cổng" });
+  assert.equal(Object.hasOwn(getKnowledge(loadKnowledge(f.opts), "memory", "du_an"), "cong"), false);
+});
 test("deictic references without task context ask for clarification", t => {
   const f = fixture(); t.after(() => rmSync(f.base, { recursive: true, force: true }));
   for (const yeu_cau of ["Làm cái đó giúp tôi", "Xem tài liệu này", "Như hôm qua nhé"]) {

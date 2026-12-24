@@ -1,10 +1,13 @@
 import { isOpenAccess } from "../access-mode.js";
+import { isCodeRunInnerExtra } from "../code-run.js";
 import { existsSync } from "node:fs";
 import { z } from "zod";
 import type { SkillCategory } from "../skills.js";
 import { DECISION_STATUSES } from "../project.js";
 import { receiptWrite } from "../receipt-write.js";
+import { applyEdits, readEditable } from "../fs-edit.js";
 import { deleteMany } from "../housekeeping.js";
+import { redact } from "../security.js";
 import { recentFilesInstance } from "../recent-files.js";
 import { resolveTaskRunId } from "../resource-guard.js";
 import type { ContentBlock } from "../document.js";
@@ -19,9 +22,39 @@ export function registerFilesTools(ctx: ToolRegistryContext) {
   server.registerTool("skills_activate", { description: "Activate an approved office skill for a specific task and return its workflow instructions, advisory tool set, resources, and mandatory security overlay.", inputSchema: { skill_id: z.string(), task: z.string().max(20_000).optional() }, annotations: readOnly }, async ({ skill_id, task }) => { try { if (!config.skillsEnabled) throw new Error("Skill Registry is disabled by the owner."); const activation = skills.activate(skill_id, task); store.audit("skill_activate", "success", { id: skill_id, task: String(task ?? "").slice(0, 500) }); return result(activation); } catch (e) { return failure(e); } });
   server.registerTool("skills_read_resource", { description: "Read a bounded text reference or script packaged with an approved skill. Binary assets must be opened with fs or Office tools using the paths returned by skills_get.", inputSchema: { skill_id: z.string(), resource: z.string(), max_chars: z.number().int().min(100).max(200_000).optional() }, annotations: readOnly }, async ({ skill_id, resource, max_chars }) => { try { if (!config.skillsEnabled) throw new Error("Skill Registry is disabled by the owner."); return result(skills.readResource(skill_id, resource, max_chars)); } catch (e) { return failure(e); } });
   server.registerTool("skills_validate", { description: "Validate all packaged office skills, instruction hashes, enabled states, and resource counts.", inputSchema: {}, annotations: readOnly }, async () => { try { return result(skills.validate()); } catch (e) { return failure(e); } });
-  server.registerTool("fs_list", { description: "List files and directories under the configured local roots. Find by name in a whole drive or tree: name ('*GDPX*' or a plain word) with recursive:true; stops at max_s (default 40) and returns what it found, with timed_out.", inputSchema: { path: z.string().optional(), limit: z.number().int().min(1).max(2000).optional(), name: z.string().min(1).max(200).optional(), recursive: z.boolean().optional(), type: z.enum(["file", "directory", "any"]).optional(), max_s: z.number().min(1).max(600).optional() }, annotations: readOnly }, async ({ path, limit, name, recursive, type, max_s }) => { try { if (recursive === true || name !== undefined) return result(await files.find(path ?? config.roots[0], name ?? "*", { limit, type, maxMs: Math.round((max_s ?? 40) * 1000), recursive: recursive === true })); return result({ entries: files.list(path ?? config.roots[0], limit) }); } catch (e) { return failure(e); } });
+  // v0.41.0: trong script, dữ liệu không đi qua AI nên mặc định là lấy hết; gọi thẳng thì vẫn giữ mức nhỏ.
+  server.registerTool("fs_list", {
+    description: "List files and directories under the configured local roots. Find by name in a whole drive or tree: name ('*GDPX*' or a plain word) with recursive:true; stops at max_s (default 40) and returns what it found, with timed_out.",
+    inputSchema: { path: z.string().optional(), limit: z.number().int().min(1).max(20_000).optional(), name: z.string().min(1).max(200).optional(), recursive: z.boolean().optional(), type: z.enum(["file", "directory", "any"]).optional(), max_s: z.number().min(1).max(600).optional() },
+    annotations: readOnly,
+  }, async ({ path, limit, name, recursive, type, max_s }, extra) => {
+    try {
+      const inner = isCodeRunInnerExtra(extra), root = path ?? config.roots[0];
+      if (recursive === true || name !== undefined)
+        return result(await files.find(root, name ?? "*", { limit: limit ?? (inner ? 5_000 : undefined), type, maxMs: Math.round((max_s ?? 40) * 1000), recursive: recursive === true }));
+      const most = limit ?? (inner ? 5_000 : 500), found = files.list(root, most + 1);
+      return result({ entries: found.slice(0, most), ...(found.length > most ? { truncated: true, note: `Đủ ${most} mục thì dừng, còn nữa: tăng limit.` } : {}) });
+    } catch (e) { return failure(e); }
+  });
   server.registerTool("fs_stat", { description: "Read metadata and SHA-256 for a local path.", inputSchema: { path: z.string() }, annotations: readOnly }, async ({ path }) => { try { return result(files.stat(path)); } catch (e) { return failure(e); } });
-  server.registerTool("fs_read", { description: "Read a bounded UTF-8 line range from a local text or code file. Secrets are redacted.", inputSchema: { path: z.string(), start_line: z.number().int().min(1).optional(), end_line: z.number().int().min(1).optional(), max_chars: z.number().int().min(100).max(100000).optional() }, annotations: readOnly }, async ({ path, start_line, end_line, max_chars }) => { try { const read = files.readWithMeta(path, start_line, end_line, max_chars); return result(read.redacted ? { path, redacted: true, redactedCount: read.redactedCount, note: "Some values were replaced with [REDACTED]. This text is not the real source; never write it back. Writes that add [REDACTED] are rejected.", text: read.text } : { path, redacted: false, text: read.text }); } catch (e) { return failure(e); } });
+  server.registerTool("fs_read", {
+    description: "Read a bounded UTF-8 line range from a local text or code file. Secrets are redacted.",
+    inputSchema: { path: z.string(), start_line: z.number().int().min(1).optional(), end_line: z.number().int().min(1).optional(), max_chars: z.number().int().min(100).max(10_000_000).optional() },
+    annotations: readOnly,
+  }, async ({ path, start_line, end_line, max_chars }, extra) => {
+    try {
+      const inner = isCodeRunInnerExtra(extra);
+      const read = files.readWithMeta(path, start_line, end_line ?? (inner ? Infinity : undefined), max_chars ?? (inner ? 10_000_000 : undefined));
+      const asked = end_line !== undefined && !read.cutByChars;
+      return result({
+        path,
+        ...(read.redacted ? { redacted: true, redactedCount: read.redactedCount, note: "Some values were replaced with [REDACTED]. This text is not the real source; never write it back. Writes that add [REDACTED] are rejected." } : { redacted: false }),
+        ...(read.cut ? { total_lines: read.totalLines } : {}),
+        ...(read.cut && !asked ? { truncated: true, ...(read.redacted ? {} : { note: read.cutByChars ? `Cut at ${read.text.length} characters: raise max_chars or read fewer lines.` : `Lines ${start_line ?? 1}-${read.lastLine} of ${read.totalLines}: pass start_line and end_line for more.` }) } : {}),
+        text: read.text,
+      });
+    } catch (e) { return failure(e); }
+  });
   server.registerTool("receipt_write", {
     description: "Seal file hashes and verify checks against real Harness terminal audit evidence; completed receipts with missing/failed checks are rejected. Run checks via terminal first; prefer preset and expect_exit over hand-written regex. When the configured Word page gate is active, every DOCX/DOCM in a completed receipt needs fresh real harness kiem and so DAT checks for the file or its parent directory.",
     inputSchema: { path: z.string().min(1), receipt: z.record(z.string(), z.unknown()), task_run_id: z.string().max(256).optional() },
@@ -84,6 +117,25 @@ export function registerFilesTools(ctx: ToolRegistryContext) {
   server.registerTool("fs_preview_delete", { description: "Preview deletion of one regular file. This never changes the file.", inputSchema: { path: z.string(), task_run_id: z.string().max(256).optional() }, annotations: preview }, async (input) => { try { return result(files.preview("delete", input, input.task_run_id)); } catch (e) { return failure(e); } });
   // v0.28.5: nối thêm nhật ký; xóa hàng loạt phải liệt kê trước rồi mới cho vào Thùng rác.
   server.registerTool("fs_append", { description: "Append text to a file. Shared logs are append-only.", inputSchema: { path: z.string(), text: z.string().min(1).max(1_000_000) }, annotations: destructive }, async ({ path, text }) => { try { return result(files.append(path, text)); } catch (e) { return failure(e); } });
+  // v0.41.0: chỉ gửi chỗ cần sửa; ghi qua đúng đường fs_apply_write nên vẫn có bản sao lưu và mọi hàng rào.
+  server.registerTool("fs_edit", {
+    description: "Change parts of a UTF-8 text file in place. Each old text must match exactly once, or pass all:true. Keeps line endings. Returns the changed lines, so there is no need to read the file again.",
+    inputSchema: {
+      path: z.string(), dry_run: z.boolean().optional(), task_run_id: z.string().max(256).optional(),
+      edits: z.array(z.object({ old: z.string().min(1).max(1_000_000), new: z.string().max(1_000_000), all: z.boolean().optional() })).min(1).max(100),
+    },
+    annotations: destructive,
+  }, async ({ path, edits, dry_run, task_run_id }) => {
+    try {
+      if (!isOpenAccess(config)) throw new Error("fs_edit cần chế độ mở; dùng fs_preview_write rồi fs_apply_write.");
+      const target = files.resolvePath(path), source = readEditable(target), { text, changes } = applyEdits(source, edits);
+      if (!dry_run && text !== source) {
+        const { actionId, confirmationToken } = files.preview("write", { path: target, content: text }, task_run_id);
+        files.apply(actionId, confirmationToken, "write", task_run_id);
+      }
+      return result({ path: target, changed: !dry_run && text !== source, changes: changes.map(c => ({ ...c, now: redact(c.now) })) });
+    } catch (e) { return failure(e); }
+  });
   server.registerTool("fs_delete_many", { description: "Delete many paths to the Recycle Bin: op=xem lists and returns ma, then op=xoa with ma.", inputSchema: { op: z.enum(["xem", "xoa"]), ma: z.string().optional(), paths: z.array(z.string()).max(5000).optional(), root: z.string().optional(), name: z.string().optional(), recursive: z.boolean().optional(), type: z.enum(["file", "directory", "any"]).optional(), older_than_days: z.number().min(0).max(3650).optional(), limit: z.number().int().min(1).max(5000).optional() }, annotations: destructive }, async (input) => { try { if (config.emergencyStop || !config.writeEnabled) throw new Error("File writes are disabled."); return result(await deleteMany(files, input)); } catch (e) { return failure(e); } });
   for (const kind of ["write", "move", "delete"] as const) {
     const extra: Record<string, z.ZodOptional<z.ZodString>> = kind === "write" ? { content: z.string().max(5_000_000).optional() } : kind === "move" ? { destination: z.string().optional() } : {};

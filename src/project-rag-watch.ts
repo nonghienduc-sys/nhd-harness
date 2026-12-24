@@ -5,11 +5,13 @@
  * type/location/size gates as manual ingest apply, and Emergency Stop / write-disabled pauses work.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { isRagSource } from "./project-rag.js";
 
 export type RagLike = {
   resolveProject(root: string): string;
-  scan(root: string, exclude?: string[], maxFiles?: number): string[];
+  scan(root: string, exclude?: string[], maxFiles?: number): AsyncIterable<string> | Iterable<string>;
   eligible(root: string, path: string): boolean;
   excluded(root: string, full: string, skip: Set<string>): boolean;
   indexedSources(root: string): Promise<Array<{ source: string; size_bytes: number; modified_ms: number }>>;
@@ -40,6 +42,7 @@ export class ProjectRagWatcher {
   private readonly projects = new Map<string, WatchedProject>();
   private readonly runtime = new Map<string, ProjectRuntime>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly renamed = new Set<string>();
   private readonly queue: Job[] = [];
   private readonly queued = new Set<string>();
   private running = false;
@@ -136,12 +139,13 @@ export class ProjectRagWatcher {
     this.projects.set(root, project);
     const rt: ProjectRuntime = this.runtime.get(root) ?? { watcher: null, mode: "off", lastSyncAt: null, lastEventAt: null, ingested: 0, unchanged: 0, removed: 0, failed: 0, errors: [], failedSig: new Map() };
     this.runtime.set(root, rt);
-    const onEvent = (_type: string, filename: string | Buffer | null) => {
+    const onEvent = (type: string, filename: string | Buffer | null) => {
       rt.lastEventAt = nowIso();
-      if (!filename) { this.debounce(root + "|*sync", () => this.push({ kind: "sync", root })); return; }
+      if (!filename) { this.syncSoon(root); return; }
       const full = resolve(root, String(filename));
       if (!inside(root, full)) return;
-      this.debounce(full, () => this.onPathChanged(root, full));
+      if (type === "rename") this.renamed.add(full);
+      this.debounce(root, full, () => this.onPathChanged(root, full, this.renamed.delete(full)));
     };
     try { rt.watcher = this.watchFn(root, { recursive: true }, onEvent); rt.mode = "recursive"; }
     catch { rt.watcher = this.watchFn(root, { recursive: false }, onEvent); rt.mode = "root-only"; }
@@ -156,28 +160,40 @@ export class ProjectRagWatcher {
     try { rt?.watcher?.close(); } catch { /* already closed */ }
     if (rt) { rt.watcher = null; rt.mode = "off"; }
     for (const [key, timer] of [...this.timers.entries()]) {
-      if (key === root + "|*sync" || inside(root, key)) { clearTimeout(timer); this.timers.delete(key); }
+      if (key === root + "|*sync" || inside(root, key)) { clearTimeout(timer); this.timers.delete(key); this.renamed.delete(key); }
     }
   }
 
-  private debounce(key: string, fn: () => void) {
+  private debounce(root: string, key: string, fn: () => void) {
     const old = this.timers.get(key);
     if (old) clearTimeout(old);
-    const timer = setTimeout(() => { this.timers.delete(key); fn(); this.maybeIdle(); }, this.debounceMs);
+    const timer = setTimeout(() => {
+      this.timers.delete(key);
+      // Windows refuses stat (EPERM, EBUSY) on a file that is being deleted. Nothing thrown here may take the harness down.
+      try { fn(); } catch (error) { this.recordError(root, key, error); }
+      this.maybeIdle();
+    }, this.debounceMs);
     (timer as any).unref?.();
     this.timers.set(key, timer);
   }
 
-  private onPathChanged(root: string, full: string) {
+  private syncSoon(root: string) { this.debounce(root, root + "|*sync", () => this.push({ kind: "sync", root })); }
+
+  private onPathChanged(root: string, full: string, renamed: boolean) {
     const project = this.projects.get(root);
     if (!project) return;
-    let isDir = false;
-    try { isDir = existsSync(full) && statSync(full).isDirectory(); } catch { /* raced */ }
-    if (isDir) { this.push({ kind: "sync", root }); return; }
-    const skip = new Set(project.exclude.map(x => x.toLowerCase()));
-    if (this.rag.excluded(root, full, skip)) return;
-    if (!existsSync(full)) { this.push({ kind: "remove", root, path: full }); return; }
-    if (this.rag.eligible(root, full)) this.push({ kind: "ingest", root, path: full });
+    // Excluded places first: scratch folders and our own .nhd\rag database change all day, and each change used to cost a full sync.
+    if (this.rag.excluded(root, full, new Set(project.exclude.map(x => x.toLowerCase())))) return;
+    const now = statSync(full, { throwIfNoEntry: false });
+    if (now?.isDirectory()) {
+      // Windows also reports a folder as changed whenever a file in it is, and that file has its own event.
+      // Only a new or renamed folder can bring in files that had none.
+      if (renamed) this.syncSoon(root);
+      return;
+    }
+    if (!isRagSource(full)) return;
+    if (!now) this.push({ kind: "remove", root, path: full });
+    else if (this.rag.eligible(root, full)) this.push({ kind: "ingest", root, path: full });
   }
 
   private key(job: Job) { return job.kind + "|" + job.root + "|" + (job.path ?? ""); }
@@ -227,13 +243,14 @@ export class ProjectRagWatcher {
       const manifest = await this.rag.indexedSources(job.root);
       const known = new Map(manifest.map(m => [resolve(m.source).toLowerCase(), m]));
       const present = new Set<string>();
-      for (const file of this.rag.scan(job.root, project.exclude)) {
-        present.add(resolve(file).toLowerCase());
-        const m = known.get(resolve(file).toLowerCase());
-        let stat; try { stat = statSync(file); } catch { continue; }
-        if (m && m.size_bytes === stat.size && Math.abs(m.modified_ms - stat.mtimeMs) <= 3) continue;
+      for await (const file of this.rag.scan(job.root, project.exclude)) {
+        const key = resolve(file).toLowerCase(), m = known.get(key);
+        present.add(key);
+        let now; try { now = await stat(file); } catch { continue; }
+        if (m && m.size_bytes === now.size && Math.abs(m.modified_ms - now.mtimeMs) <= 3) continue;
         if (rt.failedSig.get(file) === this.signature(file)) continue; // failed before and unchanged since
-        this.push({ kind: "ingest", root: job.root, path: file });
+        if (this.rag.eligible(job.root, file)) this.push({ kind: "ingest", root: job.root, path: file });
+        else present.delete(key);
       }
       for (const m of manifest) if (!present.has(resolve(m.source).toLowerCase())) this.push({ kind: "remove", root: job.root, path: m.source });
       rt.lastSyncAt = nowIso();

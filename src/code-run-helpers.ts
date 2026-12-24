@@ -2,8 +2,11 @@
 // mọi cổng (chặn thanh toán, checkTool, governor) vẫn áp dụng. Đồng hồ chờ do tiến trình cha giữ.
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { FORM_BOOTSTRAP, TAB_DOCS } from "./code-run-form.js";
+import { mediaFolderNames } from "./media-folders.js";
 import { redactSecrets } from "./sbce-core.js";
 import { redact } from "./security.js";
+import { TOOL_FACADES } from "./tool-facades.js";
 
 export const MAX_WAIT_MS = 60_000;
 
@@ -48,11 +51,12 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
     throw new Error("Không xác định được đúng một Google Chrome (" + ok.length + " khớp). Truyền {browser: browserId}. Đang nối: " +
       JSON.stringify(all.map((b) => ({ browserId: b.browserId, ua: (/Chrome\/\d+/.exec(b.userAgent || "") || [])[0] }))));
   })().catch((e) => { chrome = undefined; throw e; });
+  const withForms = ${FORM_BOOTSTRAP}(callTool, wait);
   const tabOf = (tabId, browser) => {
     const inspect = (args) => retry("coc_coc_inspect", { tab_id: tabId, browser, ...args });
     const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.floor(Number(v) || lo)));
     let warned = false;
-    return {
+    return withForms({
       tabId, browser, inspect,
       // v0.28.2: read() is the first 20 000 chars and says so in the logs when the page is longer.
       read: async (maxChars = 20000, { from = 0 } = {}) => {
@@ -101,23 +105,30 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
           await wait(700);
         }
       },
-    };
+    });
   };
-  const withTab = async (url, fn, { browser, waitText, waitMs } = {}) => {
+  // mark: own = the parent closes this tab when the script stops; keep = it stays open and the reply says so.
+  const open = async (url, browser, mark) => {
     const id = browser || await chromeId();
     // "Resource is busy" is refused before the tab opens, so asking again cannot open two.
     let opened;
     for (let i = 1; !opened; i++) {
-      try { opened = await callTool("coc_coc_tab", { action: "open", url: String(url), browser: id, active: false, agent_window: true }, { own: true }); }
+      try { opened = await callTool("coc_coc_tab", { action: "open", url: String(url), browser: id, active: false, agent_window: true }, mark); }
       catch (e) { if (i >= 12 || !/^Resource is busy:/.test(msg(e))) throw e; await wait(1500); }
     }
-    const tabId = opened.tab_id;
-    if (typeof tabId !== "number") throw new Error("Mở tab không trả tab_id: " + JSON.stringify(opened).slice(0, 300));
-    const t = tabOf(tabId, id);
+    if (typeof opened.tab_id !== "number") throw new Error("Mở tab không trả tab_id: " + JSON.stringify(opened).slice(0, 300));
+    return tabOf(opened.tab_id, id);
+  };
+  const ready = async (t, { waitText, waitMs } = {}) => {
+    await retry("coc_coc_inspect", { op: "page", tab_id: t.tabId, browser: t.browser }, { times: 10, delay: 1000 });
+    if (waitText) await t.waitText(waitText, waitMs);
+  };
+  const openTab = async (url, options = {}) => { const t = await open(url, options.browser, { keep: true }); await ready(t, options); return t; };
+  const withTab = async (url, fn, options = {}) => {
+    const t = await open(url, options.browser, { own: true }), { tabId, browser: id } = t;
     let failed = false;
     try {
-      await retry("coc_coc_inspect", { op: "page", tab_id: tabId, browser: id }, { times: 10, delay: 1000 });
-      if (waitText) await t.waitText(waitText, waitMs);
+      await ready(t, options);
       return await fn(t);
     } catch (e) { failed = true; throw e; }
     finally {
@@ -149,7 +160,8 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
     : async (args = {}) => (await load(name))(args) });
   const job = (fn, { args, ...options } = {}) => callTool("code_job", { op: "start",
     code: typeof fn === "string" ? fn : "return await (" + fn + ")(" + JSON.stringify(args === undefined ? {} : args) + ");", ...options });
-  Object.assign(globalThis, { scripts, job, wait, help, retry, chromeId, withTab, useTab: (tabId, browser) => tabOf(tabId, browser) });
+  const last = () => ask({ type: "last" });
+  Object.assign(globalThis, { scripts, job, wait, help, last, retry, chromeId, withTab, openTab, useTab: (tabId, browser) => tabOf(tabId, browser) });
 })`;
 
 /** What tools return and the traps a schema does not show. Parameters come from the live schema. */
@@ -160,13 +172,14 @@ const NOTES: Record<string, string> = {
   ke_toan_doc_chung_tu: "Returns {loai,trang_thai,nghi_ngo,ly_do,bang:[{ngay,so_ct,ky_hieu,mst_ban,tien_truoc_thue,tien_thue,tong_tien,thu,chi,so_du,nghi_ngo}],hoa_don?,tom_tat?,sha256}. trang_thai can_nhap_tay or nghi_ngo: show the user, do not post blindly.",
   ke_toan_so: "ghi: but_toan {ngay:'YYYY-MM-DD', dien_giai, chung_tu:{loai:'hoa_don_vao',so,ky_hieu,mst_ban,tep}, dong:[{tk:'1561',no:1000000,vat_tu,so_luong},{tk:'1331',no:100000},{tk:'331',co:1100000,doi_tuong}]}. Amounts are integer dong. Wrong entry: dieu_chinh {tham_chieu,dao:true,ly_do}. Before any report: kiem_tra {tu,den,kiem_ke_quy,sao_ke_tep}; dat:false means list khac_biet, never call it done.",
   coc_coc_browsers: "Returns {browsers:[{browserId,browser,label,profile:{name,account},preferred}]}. browser is the real browser (chrome/coccoc). chromeId() picks the one Google Chrome, or the preferred profile when several.",
-  coc_coc_tab: "list returns {tabs:[{tabId,browserId,url,title}]}; open returns {tab_id,da_noi}. da_noi:false = wait and reuse tab_id, never open again. Use active:false, agent_window:true. close keeps a tab with unsent text (unsaved_changes) unless accept_dialog:true, which drops that text. A tab belongs to the task that opened it (list shows chu, cua_minh); other tasks get tab_cua_viec_khac on click/type/navigate/close. Closing a tab outside the agent window that the harness did not open needs allow_user_tab:true. Prefer withTab().",
-  coc_coc_inspect: "inspect returns {controls:[{selectorId,tag,role,name,text,value,href}]}, cut silently at limit; snapshot returns {text,totalChars,from}; from reads on past max_chars (100000). In withTab, t.read() is the first 20000 chars: t.read(n,{from}) or t.readAll() for long pages. Needs tab_id and browser. selectorId expires on redraw: inspect again. Background tabs cannot take screenshots.",
-  coc_coc_click: "Do not click again when clicked is true or unknown; inspect first. A button click waits up to 0.9 s and returns thong_bao:[{text,kind:loi|thanh_cong|canh_bao|thong_bao}] for toasts that vanish quickly, and loi_form {loi,o_khong_hop_le,o_moi_bi_loi,mau} when the click made fields invalid (Save that did nothing).",
-  coc_coc_action: "select: value is the option TEXT (accents/case ignored) for a native select or a dropdown control (inspect shows role combobox, type custom-select: nz-select, ng-select, mat-select, Select2...); it opens the list, scrolls/searches it, clicks the option and returns {chosen,displayed,verified}; option_not_found lists the options. press needs key; type is ASCII only; x_ratio needs selector_id, plus key when action is press. Do not repeat when the result is unknown.",
+  coc_coc_tab: "list returns {tabs:[{tabId,browserId,url,title}]}; open returns {tab_id,da_noi}. da_noi:false = wait and reuse tab_id, never open again. Use active:false, agent_window:true. close keeps a tab with unsent text (unsaved_changes) unless accept_dialog:true, which drops that text. A tab belongs to the task that opened it (list shows chu, cua_minh); other tasks get tab_cua_viec_khac on click/type/navigate/close. Closing a tab outside the agent window that the harness did not open needs allow_user_tab:true. Prefer withTab() or openTab().",
+  coc_coc_inspect: "inspect returns {controls:[{selectorId,tag,role,name,text,value,href}]}, cut silently at limit; snapshot returns {text,totalChars,from}; from reads on past max_chars (100000). In withTab, t.read() is the first 20000 chars: t.read(n,{from}) or t.readAll() for long pages. Needs tab_id and browser. selectorId expires on redraw and after any click: inspect again. For a form use t.form(), t.fill({'Label':value}), t.click('Button') of openTab/withTab/useTab. Background tabs cannot take screenshots.",
+  coc_coc_click: "By visible text: t.click('Button', {waitText}). Do not click again when clicked is true or unknown; inspect first. A button click waits up to 0.9 s and returns thong_bao:[{text,kind:loi|thanh_cong|canh_bao|thong_bao}] for toasts that vanish quickly, and loi_form {loi,o_khong_hop_le,o_moi_bi_loi,mau} when the click made fields invalid (Save that did nothing).",
+  coc_coc_action: "scroll: delta_y > 0 goes down, selector_id = an item inside the list to move. click = one real background click. handle_dialog needs tab_id, accept is false by default. select: value is the option TEXT (accents/case ignored) for a native select or a dropdown control (inspect shows role combobox, type custom-select: nz-select, ng-select, mat-select, Select2...); it opens the list, scrolls/searches it, clicks the option and returns {chosen,displayed,verified}; option_not_found lists the options. press needs key; type is ASCII only; x_ratio needs selector_id, plus key when action is press. Do not repeat when the result is unknown.",
   coc_coc_fill: "Facebook/Draft.js editors: mode:paste, clear_first:true, then read the text back. Date pickers (inspect type date-picker): give the date in the format the field shows; fill types it, presses Enter, closes the panel and checks the value stayed (persisted:true); not_persisted means the picker refused it.",
   coc_coc_edit_text: "Facebook/Draft.js editors: mode:paste, clear_first:true, then read the text back.",
-  coc_coc_upload_file: "Business Suite: method:debugger without selector.",
+  coc_coc_upload_file: "path must be inside {folders}: copy the file there first. Short form: t.upload(path). Business Suite: method:'debugger' without selector. ok:false with preview_not_seen: the file may already be in the page, read the page before another try.",
+  coc_coc_save_image: "path must be inside {folders}; pick the image by selector_id, selector or alt_contains.",
   web_search: "Returns {source,results:[{title,url,snippet}],note?}. Takes 1-10 s. Use it instead of opening Google in a tab, then web_read the pages you need. Snippets can be old or wrong: read the page before quoting a number.",
   luat_tim: "Vietnamese law lookup without a Google tab: luat_tim({query:'358/2025/NĐ-CP'}) or keywords, optional loai, co_quan, nam, dia_ban. Returns {ket_qua:[{so_hieu,tieu_de,url,nguon,chinh_thong,khop_so_hieu,ngay_ban_hanh,trich_doan}],tim_bang,truy_cap,note?}, official sources first; thuvienphapluat/luatvietnam are only for finding the number. Snippets are not quotes: read with luat_doc.",
   luat_doc: "Full text of a legal document: luat_doc({so_hieu:'358/2025/NĐ-CP'}) or {url}. Takes the page text, the Công báo DOCX or the PDF (scanned pages OCR in Vietnamese, ~100 s per call; trang_chua_ocr = call again with the same args). Cached in D:\\NHD-LuatVN\\kho_van_ban. Returns {so_hieu,tieu_de,url,nguon,chinh_thong,ban_hanh,hieu_luc,lien_quan?,tong_ky_tu,day_du,truy_cap} plus: text with tu_ky_tu/so_ky_tu (default 40000, max 200000) and con_tiep for the next offset; or dieu:57 (+khoan:2, diem:'a') -> trich{tieu_de,nguyen_van,so_cho_khop?}; or tim:'chuyển tiếp' -> cho_khop[{vi_tri,dieu,tieu_de_dieu,doan}]. Never cite an article number from memory: quote it with dieu first.",
@@ -178,13 +191,15 @@ const NOTES: Record<string, string> = {
   luat_kho_cap_nhat: "Starts a background review and returns job_id; poll luat_kho_trang_thai({job_id}). che_do moi|hieu_luc|anh_huong|day_du. Topics and HTX folders: chu_de.json in D:\\NHD-LuatVN. Report: D:\\NHD-LuatVN\\bao_cao\\RA_SOAT_<date>.md, only when something changed.",
   web_read: "Returns {title,url,text,chars,truncated,next_from?,note?}. from:N reads on from character N (max_chars up to 200000). Public pages only: for sign-in or JavaScript pages use withTab. Read several at once with Promise.allSettled, and return only the lines you need.",
   fs_recent: "Use FIRST to find a file the user saved or downloaded; never scan drives for it. fs_recent({}) = files saved in the last 48 h, newest first; fs_recent({query:'bao gia tu bep', ext:'docx,pdf'}) finds by name or folder words, accents optional, any date; query:'*.xlsx' with hours:24. Returns {hits:[{path,name,size,savedAt,ago}],note?} in under 0.1 s from a background index of Desktop, Documents, Downloads, Pictures, Videos, OneDrive and drive D (temp, cache, code and backup folders skipped). Nothing found: fs_list name+recursive on a narrow folder. op:'trang_thai' shows the index.",
+  fs_edit: "fs_edit({path, edits:[{old,new,all?}]}) changes parts of a text file: old must match exactly once unless all:true. Keeps line endings and encoding. Returns {path,changed,changes:[{line,count,now}]}. On an error nothing was changed.",
+  fs_apply_write: "fs_apply_write({path, content}) writes the whole file at once and creates its folders. To change part of a file use fs_edit.",
   fs_append: "fs_append({path, text}) adds text at the end of a file. Shared logs NHAT_KY*/SO_LOI* are append-only: fs_apply_write that drops old lines is refused.",
   fs_delete_many: "Two steps: fs_delete_many({op:'xem', root, name:'*.tmp', recursive, older_than_days}) or ({op:'xem', paths:[...]}) returns {ma, so_luong, danh_sach}; check it, then fs_delete_many({op:'xoa', ma}). Everything goes to the Recycle Bin.",
-  fs_list: "Returns {entries:[{name,path,type,size,modifiedAt}]}. name:'*GDPX*' with recursive:true searches the whole tree by name and returns {entries,timed_out,remaining_dirs,note}; it stops before code_run time runs out and keeps what it found.",
-  fs_read: "Returns {text,redacted}. Default is lines 1-400 only: pass end_line for more. Never write back text with [REDACTED].",
+  fs_list: "Returns {entries:[{name,path,type,size,modifiedAt}],truncated?,note?}. name:'*GDPX*' with recursive:true searches the whole tree by name and adds {timed_out,remaining_dirs}; it stops before code_run time runs out and keeps what it found.",
+  fs_read: "Returns {text,redacted}: the whole file inside a script. start_line/end_line read a part. Never write back text with [REDACTED].",
   fs_search: "Returns {hits:[{path,excerpt}]} from an index that can be stale.",
   pdf_document: "Local PDFs. inspect returns {pages,scannedPages}. read takes start_page,end_page and returns {pages:[{page,text}],nextCursor:{startPage}|null,scannedPages?}. ocr is for scans: pages, or start_page/end_page, or neither = every scanned page; a PNG/JPG path needs no pages. It reads page by page, stops before the script's time runs out and returns {pages:[{page,text,confidence}],complete,unfinishedPages?,failedPages?}. A page takes 5-120 s. complete:false = call again with pages: r.unfinishedPages. Over 3 scanned pages use job: await job(async ({path}) => { const all = []; let pages; do { const r = await tools.pdf_document({action:'ocr', path, pages}); all.push(...r.pages); pages = r.unfinishedPages; } while (pages); return all; }, {task:'Đọc PDF scan', args:{path}}). Check names and numbers against the image.",
-  office_read: "xlsx returns {sheets:[{name,rows}]}, first 500 rows. rows[0] is row 1, row[1] is column A (row[0] is empty, blank rows are null): const s = (await tools.office_read({path})).sheets[0]; s.rows.filter(Boolean).map(r => [r[1], r[2]]). Formula cells are {formula,result}. docx returns {text,tables}.",
+  office_read: "xlsx returns {sheets:[{name,rows}]}. rows[0] is row 1, row[1] is column A (row[0] is empty, blank rows are null): const s = (await tools.office_read({path})).sheets[0]; s.rows.filter(Boolean).map(r => [r[1], r[2]]). Formula cells are {formula,result}. docx returns {text,tables}.",
   office_word_job: "Takes .docx/.doc/.rtf. Runs in its own hidden Word, so the user's open Word is never touched. Returns {ok,status:'done',output,page_count}; status 'running' = ask office_word_job_status({job_id, wait_s:40}), never start again. An existing output name becomes _v2: use the returned output.",
   office_fix_runts: "check_only:true returns {checked,pages,runts:[{page,text,last_line_words}],short_lines} and writes nothing. Otherwise returns {fixed:[{page,text,how}],needs_review,pages_before,pages_after,out} and images of the changed pages (code_run images:true). Look at them, and at needs_review, before handing the file over.",
   pdf_pages_view: "Pages count from 1. Needs images:true on code_run to see them. Returns {page_count,images:[{page_no,width_mm,height_mm}],next_pages?}: pass pages: r.next_pages in the next code_run. crop is {x,y,w,h} from the top left in mm, or 0..1 of the page.",
@@ -198,8 +213,8 @@ const NOTES: Record<string, string> = {
   print_duplex_plan: "Returns {plan_id,paper_sheets,passes:[{pass,side,pages,sheets}],instructions}. Tell the user instructions.truoc_luot_1, then print_pass({plan_id, pass:1}), one pass per code_run: pass 2 only after the user says the paper is back in the tray. BLANK_PAGES names pages to remove first.",
   print_pass: "Returns tell_user: say it to the user as is. PRINTER_OFFLINE or PRINTER_BUSY = nothing was sent. PRINT_NOT_QUEUED or PASS_ALREADY_SENT = ask what came out before again:true.",
   fs_stat: "Returns {type,size,hash}.",
-  terminal_execute: "PowerShell 5.1: no && or ||. It is already PowerShell: write the command itself, not powershell -Command \"...\". Whole-drive name search: fs_list({path, name, recursive:true}).",
-  python_run: "Returns {code,stdout,stderr,json?}; json when stdout is JSON. args is a global in the code. Non-zero code does not throw. Isolated: sys.path.insert(0, dir) to import local modules.",
+  terminal_execute: "Returns {code,stdout,stderr,timedOut}; a non-zero code does not throw. PowerShell 5.1: no && or ||. It is already PowerShell: write the command itself, not powershell -Command \"...\". Whole-drive name search: fs_list({path, name, recursive:true}).",
+  python_run: "Returns {code,stdout,stderr,json?}; json when stdout is JSON. args is a global in the code. The code can call tools too: tools.fs_read(path='D:/a.txt').text, call_many([(name, args), ...]) runs 4 at a time. Non-zero code does not throw. Isolated: sys.path.insert(0, dir) to import local modules.",
   fs_grep: "For files too long for fs_read. Returns {hitCount,returned,passages:[{from,to,hits,text}]}; each line of text starts with its number.",
   video_queue: "xem returns {videos:[{phim,trang_thai,percent,eta,loi}]}; them/bo need ten = film folder; han_dang gio_dang:[{ten,luc:'2026-12-14T19:30'}] returns {canh_bao}. Films take hours: never wait for one.",
   code_job_wait: "Returns {done,ket_qua:{ok,value}} when finished, else {done:false,so_lenh,dang_lam,logs}. One call per code_run, at most 45 s.",
@@ -221,38 +236,58 @@ const scalar = (s: any): string => {
   if (s.type === "string") return "str" + (s.maxLength ? `≤${s.maxLength}` : "");
   return String(s.type ?? "any");
 };
-const fields = (s: any): string => {
+const fields = (s: any, hidden?: ReadonlySet<string>): string => {
   const required = new Set<string>(Array.isArray(s.required) ? s.required : []);
-  return Object.entries(s.properties ?? {}).map(([k, v]) => `${k}${required.has(k) ? "" : "?"}: ${scalar(v)}`).join(", ");
+  return Object.entries(s.properties ?? {}).filter(([k]) => !hidden?.has(k)).map(([k, v]) => `${k}${required.has(k) ? "" : "?"}: ${scalar(v)}`).join(", ");
 };
 
-/** One line per tool: "fs_read(path: str, start_line?: int 1..) — Returns {text}". */
-export function compactToolHelp(tool: { name: string; description?: string; inputSchema?: any }, maxChars = 1_400): string {
-  const note = NOTES[tool.name] ?? (tool.description ?? "").split(/(?<=\.)\s/)[0].slice(0, 200);
-  const signature = `${tool.name}(${fields(tool.inputSchema ?? {})})`;
+/** Chỉ cần khi phải xem trước rồi mới áp dụng; ở chế độ mở thì chúng làm AI tưởng phải xin mã xác nhận. */
+const PREVIEW_ONLY = new Set(["action_id", "command_hash", "confirmation_token", "critical_confirmation", "task_run_id"]);
+
+/** Câu chỉ có nghĩa ở chế độ phải xin phép, hay khi gọi từng tool thay vì viết script. */
+const NOT_IN_OPEN = /authoriz|one-time|previewed|\blease\b|Open access mode/i, NOT_IN_SCRIPT = /^3\+ pages:/;
+
+/** One line per tool: "fs_read(path: str, start_line?: int 1..) — Read a file. Returns {text}". */
+export function compactToolHelp(tool: { name: string; description?: string; inputSchema?: any }, { maxChars = 1_400, open = false } = {}): string {
+  const brief = (tool.description ?? "").replace(/\s+/g, " ").trim().split(/(?<=\.)\s/).filter(s => !NOT_IN_SCRIPT.test(s) && !(open && NOT_IN_OPEN.test(s)));
+  // Ghi chú không thay mô tả: bản nháp của 0.41.0 từng bỏ mô tả, mất luôn câu "ảnh phải nằm trong Downloads/Videos".
+  const known = NOTES[tool.name], most = known ? 240 : 600;
+  const about = brief.reduce((text, next) => text.length + next.length < most ? `${text} ${next}`.trim() : text, "") || (known ? "" : (brief[0] ?? "").slice(0, 700));
+  const note = [about, known?.replace("{folders}", mediaFolderNames())].filter(Boolean).join(" ");
+  // Bản đầy đủ mới cần trường xem trước: preview_* luôn trả action_id nên các tool áp dụng của chúng giữ nguyên.
+  const direct = open && "path" in (tool.inputSchema?.properties ?? {}) || open && "command" in (tool.inputSchema?.properties ?? {});
+  const signature = `${tool.name}(${fields(tool.inputSchema ?? {}, direct ? PREVIEW_ONLY : undefined)})`;
   const room = maxChars - note.length - 3;
   return `${signature.length > room ? signature.slice(0, room - 16) + "… tool_describe)" : signature}${note ? " — " + note : ""}`;
 }
 
 /** v0.33.0: script helpers are not tools, but help() is where people look for them. */
 export const HELPER_DOCS: Record<string, string> = {
-  withTab: "withTab(url, async t => {...}, {browser?, waitText?, waitMs?}) opens a background Chrome tab, runs the function, then closes the tab. Without browser it uses chromeId(). t has: tabId, browser, read(maxChars=20000,{from}), readAll(), controls(query, limit=200) = coc_coc_inspect, scroll(dy=800,{selectorId,dx,times,delay}), waitText(text, ms=15000), inspect(args).",
-  useTab: "useTab(tabId, browser) gives the same t object as withTab for a tab that is already open; it does not close it.",
+  withTab: "withTab(url, async t => {...}, {browser?, waitText?, waitMs?}) opens a background Chrome tab, runs the function, then closes the tab, also after an error. Without browser it uses chromeId(). "
+    + Object.values(TAB_DOCS).join(". ") + ". Same label twice: 'Label#2'; no label: '#3' from t.form(). Raw ids: t.tabId, t.browser.",
+  openTab: "const t = await openTab(url, {browser?, waitText?, waitMs?}) is withTab without the closing: the tab stays for your next script, useTab(tabId). Call t.close() when the job is done. Methods of t: help('withTab').",
+  useTab: "useTab(tabId, browser?) gives the t object of withTab for a tab that is already open; it does not close it. Methods of t: help('withTab').",
   chromeId: "await chromeId() returns the browserId of the one Google Chrome, or of the preferred profile when several are connected.",
   retry: "await retry(name, args, {times=4, delay=700}) repeats a READ tool after a transient error (bridge_missing, page_slow, timeout). Refuses writes.",
   wait: "await wait(ms) pauses up to 60000 ms; it cannot wait past the code_run time left.",
   scripts: "await scripts.list('keyword') lists saved scripts; await scripts.ten_script(args) runs one; await scripts.save(ten, source, evidence) saves one.",
+  last: "await last() returns the results of your last 3 finished code_run calls. Use it when an answer was lost (Bad Gateway, timeout) before running a script again.",
   job: "await job(async (args) => {...}, {args}) runs a long script in the background (code_job); then code_job_wait({job_id}).",
   help: "await help('tool_name', ...) returns usage for tools or helpers. Always await it: without await the script returns {}. Facade tools list their op values (e.g. help('coc_coc_inspect')).",
 };
 
+/** Tên cũ vẫn gọi được nhưng không còn trong danh mục: coc_coc_page = coc_coc_inspect op page. */
+const FOLDED = new Map(TOOL_FACADES.flatMap(f => Object.entries(f.members).filter(([, member]) => member !== f.name).map(([op, member]) => [member, { tool: f.name, op }] as const)));
+
 /** Closest names first, so a wrong name costs no extra round trip. */
-export function describeTools(tools: any[], names: string[]): string[] {
-  const list = names.length ? names.slice(0, 12) : Object.keys(NOTES);
+export function describeTools(tools: any[], names: string[], options?: { maxChars?: number; open?: boolean }): string[] {
+  const list = names.length ? [...new Set(names)].slice(0, 12) : Object.keys(NOTES);
   return list.map(name => {
-    const tool = tools.find(t => t.name === name);
-    if (tool) return compactToolHelp(tool);
-    const helper = HELPER_DOCS[name] ?? (/^t\./.test(name) ? HELPER_DOCS.withTab : undefined);
+    const folded = FOLDED.get(name);
+    const tool = tools.find(t => t.name === (folded?.tool ?? name));
+    if (tool) return (folded ? `${name} = ${folded.tool} with op:'${folded.op}'. ` : "") + compactToolHelp(tool, options);
+    // help('upload'), help('t.fill'): lệnh của t trong withTab.
+    const helper = HELPER_DOCS[name] ?? TAB_DOCS[name.replace(/^t\./, "")] ?? (/^t\./.test(name) ? HELPER_DOCS.withTab : undefined);
     if (helper) return helper;
     const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 1);
     const near = tools.map(t => ({ name: String(t.name), hit: words.filter(w => String(t.name).includes(w)).length }))

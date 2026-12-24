@@ -26,7 +26,7 @@ function governorFixture(){
   const dir=mkdtempSync(join(tmpdir(),'nhd-recipe-v0227-'));
   const root='D:\\NHD Projects\\Word Test';
   const fakeMemory={
-    stats:()=>({activeProjectRoot:root}),
+    stats:()=>({activeProjectRoot:root}), activeProjectRoot:()=>root,
     listFacts:()=>[],
     projects:{status:(input)=>({root:input||root}),listDecisions:()=>[]},
     taskRuns:{list:()=>[]},
