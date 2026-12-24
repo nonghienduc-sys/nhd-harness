@@ -78,6 +78,8 @@ export type CocCocTabReport = {
   bridgeVersion: string;
   lastSeenAt: string;
   discarded?: boolean;
+  /** Chrome 132+: loaded but running nothing until the user opens it. */
+  frozen?: boolean;
 };
 
 type CocCocControl = {
@@ -688,7 +690,7 @@ export class CocCocBridgeService {
         url, title: boundedString(item.title, 1000), active: Boolean(item.active), agentWindow: item.agentWindow === true,
         focused: previous?.focused === true && item.active === true,
         visible: Boolean(item.active), bridgeVersion: previous?.bridgeVersion ?? "",
-        lastSeenAt: now, discarded: Boolean(item.discarded),
+        lastSeenAt: now, discarded: Boolean(item.discarded), ...(item.frozen === true ? { frozen: true } : {}),
       });
     }
     for (const tabId of [...(this.syncedTabs.get(browser.browserId) ?? [])]) if (!current.has(tabId)) this.closeTab(tabId);
@@ -734,7 +736,8 @@ export class CocCocBridgeService {
   }
 
   private timeoutError(command: BridgeCommand | undefined, message: string) {
-    const code = command && this.tabs.get(command.tabId)?.discarded ? "tab_sleeping"
+    const tab = command && this.tabs.get(command.tabId);
+    const code = tab?.discarded || tab?.frozen ? "tab_sleeping"
       : command?.deliveredAt != null ? "page_slow" : "bridge_missing";
     return new Error(`${code}: ${message}`);
   }
@@ -1110,7 +1113,7 @@ export class CocCocBridgeService {
     let success = false, failure = "image_read_failed", failureReason: string | null = "read_failed", size = 0, candidates = 0, mime = "";
     let temporary: string | undefined;
     const imageReasons = ["selector_expired","identity_changed","not_img","src_changed","target_missing","not_loaded","multiple_matches"];
-    const readReasons = ["tab_discarded","tab_not_http","url_changed","expired","unsupported_src","image_changed","read_failed","script_failed","bridge_timeout"];
+    const readReasons = ["tab_discarded","tab_frozen","tab_not_http","url_changed","expired","unsupported_src","image_changed","read_failed","script_failed","bridge_timeout"];
     const fail = (error: string, reason?: unknown) => {
       failure = error;
       failureReason = error === "image_read_failed"
@@ -2000,7 +2003,7 @@ export class CocCocBridgeService {
     if (Number.isInteger(tabId)) {
       const target = this.resolveTarget(Number(tabId), browser);
       const tab = this.tabs.get(target.global);
-      if (!tab) throw new Error(`bridge_missing: Cốc Cốc tab ${tabId} is not connected.`);
+      if (!tab) throw new Error(`bridge_missing: Cốc Cốc tab ${tabId} is not connected. Tab đã đóng, hoặc không phải trang http/https (about:blank, chrome://) nên không đọc được.`);
       return tab;
     }
     const tab = this.chooseTab(true, browser);

@@ -6,7 +6,7 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isOpenAccess } from "./access-mode.js";
 import { DocToolError } from "./doc-python.js";
-import { isReleaseProtectedPath, isSystemProtectedPath } from "./files.js";
+import { isReleaseProtectedPath, isSystemProtectedPath, missingPath } from "./files.js";
 import { DuplexPrinter, type RunPrinter } from "./print-duplex.js";
 import { runPython } from "./python-run.js";
 import { openPublicUrl } from "./web-read.js";
@@ -52,7 +52,7 @@ export class DeviceTools {
 
   private existing(path: string, kinds: string[]): string {
     const full = this.files.resolvePath(path);
-    if (!existsSync(full) || !statSync(full).isFile()) throw new DocToolError("FILE_NOT_FOUND", `Không thấy tệp: ${full}`);
+    if (!existsSync(full) || !statSync(full).isFile()) throw new DocToolError("FILE_NOT_FOUND", existsSync(full) ? `Đây là thư mục, không phải tệp: ${full}` : missingPath(full));
     if (!kinds.includes(extname(full).toLowerCase())) throw new DocToolError("FILE_KIND", `Cần tệp ${kinds.join(", ")}: ${basename(full)}`);
     return full;
   }

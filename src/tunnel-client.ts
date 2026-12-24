@@ -23,12 +23,20 @@ type SupervisorStatus = {
   updatedAt?: string | null;
 };
 
+/** Supervisor đang sống nhưng giữ khóa của lần mở app trước, nên không nhận lệnh của backend này. */
+class LockedOut extends Error {}
+
 function sleep(ms: number) { return new Promise<void>((resolvePromise) => setTimeout(resolvePromise, ms)); }
 
 export class TunnelSupervisorClient {
   private cache: SupervisorStatus;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private ensurePromise: Promise<void> | null = null;
+  /**
+   * v0.41.1: khóa điều khiển đổi mỗi lần mở lại app, còn supervisor sống qua các lần đó. Từ 18/12 mỗi lần khởi động đều bị từ chối, mở
+   * thêm một tiến trình rồi báo hỏng sau 15 giây dù tunnel vẫn chạy. Khi đó chỉ đọc trạng thái từ tệp mà supervisor ghi mỗi giây.
+   */
+  private lockedOut = false;
   readonly controlPort: number;
   readonly statusPath: string;
 
@@ -77,21 +85,47 @@ export class TunnelSupervisorClient {
       signal: AbortSignal.timeout(timeoutMs),
     });
     const body = await response.json().catch(() => ({})) as SupervisorStatus & { error?: string };
+    if (response.status === 401) throw new LockedOut(body.error || "Tunnel supervisor refused the key.");
     if (!response.ok) throw new Error(body.error || `Tunnel supervisor HTTP ${response.status}`);
     if (body?.instanceId && body.instanceId !== this.config.instanceId) throw new Error("Tunnel supervisor instance mismatch.");
+    this.lockedOut = false;
     this.cache = { ...this.cache, ...body };
     return this.cache;
   }
 
   private async reachable() {
     try { await this.request("/status", "GET", 700); return true; }
-    catch { return false; }
+    catch (error) { this.lockedOut = error instanceof LockedOut && this.supervisorPid() !== null; return false; }
   }
 
-  private async ensureSupervisor() {
+  /** Số tiến trình của supervisor, chỉ khi chính nó vừa ghi tệp trạng thái của thư mục dữ liệu này. */
+  private supervisorPid(): number | null {
+    this.loadStatusFile();
+    const { supervisor, updatedAt } = this.cache, pid = Number(supervisor?.pid);
+    const fresh = Date.now() - Date.parse(updatedAt ?? "") < 10_000;
+    return fresh && supervisor?.controlPort === this.controlPort && Number.isInteger(pid) && pid > 0 ? pid : null;
+  }
+
+  /** Dừng supervisor trước rồi mới tới cloudflared của nó, nếu không nó bật lại cloudflared sau hai giây. */
+  private stopLockedSupervisor(reason: string) {
+    const pid = this.supervisorPid();
+    if (pid === null) return;
+    process.kill(pid, "SIGTERM");
+    this.lockedOut = false;
+    this.store.audit("tunnel_supervisor", "stopped_by_pid", { pid, reason });
+    this.fallbackStopFromFreshStatus();
+  }
+
+  /** takeOver: cấu hình Cloudflare vừa đổi, nên cần một supervisor nhận lệnh thật chứ không chỉ đọc trạng thái. */
+  private async ensureSupervisor(takeOver = false) {
     if (this.ensurePromise) return this.ensurePromise;
     this.ensurePromise = (async () => {
       if (await this.reachable()) return;
+      if (this.lockedOut && this.cache.desiredRunning && !takeOver) {
+        this.store.audit("tunnel_supervisor", "attached", { supervisorPid: this.cache.supervisor?.pid ?? null, controlPort: this.controlPort, readOnly: true });
+        return;
+      }
+      if (this.lockedOut) this.stopLockedSupervisor("replace_to_start");
       const script = resolve(process.cwd(), "dist", "tunnel-supervisor.js");
       if (!existsSync(script)) throw new Error(`Tunnel supervisor runtime is missing: ${script}`);
       const child = spawn(process.execPath, [script], {
@@ -124,12 +158,13 @@ export class TunnelSupervisorClient {
     if (this.pollTimer) return;
     this.pollTimer = setInterval(() => {
       void this.refresh().catch(async (error) => {
+        if (this.lockedOut && error instanceof LockedOut) return;
         this.cache.lastError = error instanceof Error ? error.message : String(error);
         this.cache.supervisor = { ...(this.cache.supervisor ?? {}), running: false, controlPort: this.controlPort };
         if (!this.config.tunnelEnabled || this.config.emergencyStop) return;
         try {
           await this.ensureSupervisor();
-          await this.request("/start", "POST", 2500);
+          if (!this.lockedOut) await this.request("/start", "POST", 2500);
         } catch {}
       });
     }, 3000);
@@ -149,10 +184,10 @@ export class TunnelSupervisorClient {
     } catch {}
   }
 
-  async start() {
+  async start(takeOver = false) {
     this.config.tunnelEnabled = true;
-    await this.ensureSupervisor();
-    const status = await this.request("/start", "POST", 3000);
+    await this.ensureSupervisor(takeOver);
+    const status = this.lockedOut ? this.status() : await this.request("/start", "POST", 3000);
     this.startPolling();
     return status;
   }
@@ -161,6 +196,7 @@ export class TunnelSupervisorClient {
     this.config.tunnelEnabled = false;
     try {
       if (await this.reachable()) await this.request("/stop", "POST", 3000);
+      else if (this.lockedOut) this.stopLockedSupervisor("stop");
       else this.fallbackStopFromFreshStatus();
     } catch (error) {
       this.fallbackStopFromFreshStatus();

@@ -1,6 +1,7 @@
 // v0.28.5: chống file thừa do AI tạo ra.
 // - Harness tự dọn: thư mục tạm của chính nó trong %TEMP% (quá 24 giờ, xóa hẳn: chỉ là rác chạy thử),
-//   bản sao lưu trước khi ghi đè quá 14 ngày (cho vào Thùng rác), thư mục tạm theo việc (scratchRoot\<việc>) để yên 3 ngày (Thùng rác).
+//   bản sao lưu trước khi ghi đè quá 14 ngày (cho vào Thùng rác), thư mục tạm theo việc (scratchRoot\<việc>) để yên 3 ngày (Thùng rác),
+//   kết quả dài và nhật ký chạy nền của code_run (resultDir) quá 3 ngày (Thùng rác), câu trả lời giữ cho MCP tasks quá 8 ngày (Thùng rác).
 // - Xóa hàng loạt: fs_delete_many op=xem liệt kê trước, AI kiểm, rồi op=xoa với mã; tất cả vào Thùng rác.
 // - Lệnh terminal xóa hàng loạt (ký tự đại diện, -Recurse, vòng lặp, ống |) bị chặn trừ trong thư mục tạm.
 // - Tệp nhật ký (NHAT_KY*, SO_LOI*...) chỉ được nối thêm: fs_append, không đọc rồi ghi đè.
@@ -20,6 +21,10 @@ export function scratchRootFor(config: { scratchRoot?: string; dataDir: string }
 const HARNESS_TEMP = /^(?:nhd-[a-z0-9-]+-|workstation-[a-z-]+-|code-mode-|code-only-|usage-|device-tools-|doc-tools-|access-mode-|terminal-[a-z-]+-|video-[a-z-]+-|beat-|web-search-|pending-index-|restore-runs-|sbce-[a-z-]+-|puppeteer_dev_chrome_profile-|zalo-winapp-test-)[A-Za-z0-9]{6}$/;
 /** Tên thư mục tạm do harness hoặc bộ test của nó tạo bằng mkdtemp (đuôi 6 ký tự ngẫu nhiên). */
 export function isHarnessTempName(name: string): boolean { return HARNESS_TEMP.test(name); }
+
+/** Tệp Harness tự đặt tên trong thư mục tạm. Văn bản và bản in mà AI để cùng chỗ thì không khớp nên được giữ nguyên. */
+const RESULT_NAME = /^(?:out_\d{17}_[0-9a-f]{8}\.(?:json|txt)|ps_[0-9a-f]{10}\.log)$/;
+const TASK_ANSWER_NAME = /^job_\d{8}_\d{6}_[0-9a-f]{6}\.answer\.json$/, TASK_ANSWER_DAYS = 8;
 
 const APPEND_ONLY_NAME = /(?:^|[\\/])(?:NHAT_KY|SO_LOI|SO_VIEC|[^\\/]*nhat[_ -]?ky|[^\\/]*so[_ -]loi)[^\\/]*\.(?:md|txt|log|jsonl)$/i;
 /** Tệp nhật ký dùng chung: chỉ được nối thêm. */
@@ -94,11 +99,11 @@ function treeStats(path: string, cap = 20_000): { bytes: number; newest: number 
 const mb = (b: number) => Math.round(b / 1048576 * 10) / 10;
 
 export interface HousekeepingOptions {
-  backupDir: string; dataDir: string; tempDir?: string; scratchRoot?: string;
+  backupDir: string; dataDir: string; tempDir?: string; scratchRoot?: string; resultDir?: string;
   tempMaxAgeHours?: number; backupMaxAgeDays?: number; scratchIdleDays?: number;
   recycle?: (paths: string[]) => RecycleResult | Promise<RecycleResult>; now?: () => number;
 }
-export interface HousekeepingReport { at: string; temp_xoa: number; temp_mb: number; sao_luu_thung_rac: number; sao_luu_mb: number; viec_thung_rac: string[]; loi: string[]; ms: number }
+export interface HousekeepingReport { at: string; temp_xoa: number; temp_mb: number; sao_luu_thung_rac: number; sao_luu_mb: number; viec_thung_rac: string[]; ket_qua_thung_rac: number; loi: string[]; ms: number }
 
 /** Tự dọn tệp thừa của harness. Chạy 3 phút sau khi khởi động rồi mỗi 6 giờ. */
 export class Housekeeping {
@@ -110,7 +115,7 @@ export class Housekeeping {
   async run(): Promise<HousekeepingReport> {
     const started = Date.now(), now = (this.o.now ?? Date.now)();
     const recycle = this.o.recycle ?? moveToRecycleBin;
-    const r: HousekeepingReport = { at: new Date(now).toISOString(), temp_xoa: 0, temp_mb: 0, sao_luu_thung_rac: 0, sao_luu_mb: 0, viec_thung_rac: [], loi: [], ms: 0 };
+    const r: HousekeepingReport = { at: new Date(now).toISOString(), temp_xoa: 0, temp_mb: 0, sao_luu_thung_rac: 0, sao_luu_mb: 0, viec_thung_rac: [], ket_qua_thung_rac: 0, loi: [], ms: 0 };
     const tempDir = this.o.tempDir ?? tmpdir();
     const tempCut = now - (this.o.tempMaxAgeHours ?? 24) * 3_600_000;
     let tempBytes = 0;
@@ -147,6 +152,13 @@ export class Housekeeping {
       const res = await recycle(idle);
       r.viec_thung_rac = res.ok.map(p => basename(p));
       for (const f of res.failed.slice(0, 5)) r.loi.push("việc " + basename(f.path) + ": " + f.error);
+    }
+    const older = (dir: string, name: RegExp, cut: number) => list(dir).filter(n => name.test(n)).map(n => join(dir, n)).filter(p => { try { return lstatSync(p).mtimeMs < cut; } catch { return false; } });
+    const oldResults = [...older(this.o.resultDir ?? "", RESULT_NAME, scratchCut), ...older(join(this.o.dataDir, "code-jobs"), TASK_ANSWER_NAME, now - TASK_ANSWER_DAYS * 86_400_000)];
+    if (oldResults.length) {
+      const res = await recycle(oldResults.slice(0, 5_000));
+      r.ket_qua_thung_rac = res.ok.length;
+      for (const f of res.failed.slice(0, 5)) r.loi.push("kết quả " + basename(f.path) + ": " + f.error);
     }
     r.ms = Date.now() - started;
     this.last = r;

@@ -12,7 +12,7 @@ import { recentRuns, rememberRun } from "../code-run-recent.js";
 import type { PythonToolCall } from "../python-run.js";
 import { suggestToolNames } from "../tool-catalog.js";
 import { baoKhiXong, type BaoCall } from "../bao-khi-xong.js";
-import { CODE_JOB_LIMITS, cancelCodeJob, codeJobResult, codeJobImages, codeJobStatus, listCodeJobs, runInsideJob, runOrDetach, startCodeJob, waitCodeJob } from "../code-job.js";
+import { CODE_JOB_LIMITS, cancelCodeJob, codeJobResult, codeJobImages, codeJobStatus, keepJobAnswer, listCodeJobs, runInsideJob, runOrDetach, startCodeJob, waitCodeJob, type CodeJobOutput } from "../code-job.js";
 import { describeTools } from "../code-run-helpers.js";
 import { listSavedScripts, readSavedScript, savedScriptNames, saveScript } from "../code-run-scripts.js";
 import { failure, readOnly, result, type ToolRegistryContext } from "./shared.js";
@@ -24,6 +24,8 @@ export type CodeRunWiring = {
   readsText?: () => boolean;
   /** 0.41.0: phải trả lời lượt gọi trong bao nhiêu mili giây, tùy nền tảng AI và đường truyền. */
   answerMs?: () => number;
+  /** 0.41.1: client này nhận kết quả việc dài qua MCP tasks. Script quá giờ thì báo mã việc nền ở đây thay vì bảo AI đi hỏi. */
+  onTask?: (jobId: string) => void;
   listTools: () => Promise<any[]>;
   innerCall: (name: string, args: Record<string, unknown>, extra: any) => Promise<any>;
   audit?: (detail: Record<string, unknown>) => void;
@@ -56,6 +58,7 @@ const SAVED_CHARS = 200;
 const LONG_RESULT = "Long values: fs_read resultFile.";
 const DETACH = "Past 50 s the script keeps running and you get job_id: code_job_wait({job_id}).";
 const detachNote = (ms: number = CODE_RUN_LIMITS.answerWithinMs) => `After ${Math.round(ms / 1_000)} s a script goes on and you get a job_id.`;
+const TASK_NOTE = "A long script goes on as a background task and its result comes to you by itself: do not poll or run it again.";
 
 const DESCRIPTION = [
   "Run async JS that chains READ-ONLY local tools; only the returned value comes back.",
@@ -180,7 +183,7 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
   // Tên đủ nói việc; cách dùng lấy bằng scripts.list().
   const savedNote = saved ? ` Saved scripts first: scripts.list('keyword'), scripts.name(args): ${saved.length > SAVED_CHARS ? saved.slice(0, saved.lastIndexOf(",", SAVED_CHARS)) + "…" : saved}.` : "";
   ctx.server.registerTool("code_run", {
-    description: open ? `${config.knowledgeLocalDir ? START : ""}${EVERYDAY} ${detachNote(wiring.answerMs?.())} Payments, transfers and purchases blocked${credentialGuardActive(config) ? ", password/OTP fields blocked" : ""}.${savedNote}` : DESCRIPTION,
+    description: open ? `${config.knowledgeLocalDir ? START : ""}${EVERYDAY} ${wiring.onTask ? TASK_NOTE : detachNote(wiring.answerMs?.())} Payments, transfers and purchases blocked${credentialGuardActive(config) ? ", password/OTP fields blocked" : ""}.${savedNote}` : DESCRIPTION,
     // Không ghi trần vào lược đồ: Antigravity tự kiểm tham số trước khi gửi, xin max_result_chars 60.000 thay vì 50.000 là mất trắng
     // một lượt cùng cả script vừa viết. runCodeScript tự đưa về mức cho phép.
     inputSchema: {
@@ -205,23 +208,29 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
         ...(extra?.sendRequest ? { sendRequest: (...a: any[]) => connected ? extra.sendRequest(...a) : Promise.reject(new Error("Lượt gọi đã đóng.")) } : {}) };
       const text = wiring.readsText?.() === true, answerMs = wiring.answerMs?.() ?? answerWithinMs();
       const key = codeRunSession(extra?._meta, extra?.requestInfo?.headers) ?? `${wiring.clientName?.() ?? ""}|${input.task ?? ""}`;
+      const answer = async ({ run, images = [], imageCount = 0 }: CodeJobOutput) => {
+        if (text) {
+          const reply = await textReply(run, input, imageCount - images.length, key);
+          rememberRun(key, input, run.ok, reply);
+          return { ...(run.ok ? {} : { isError: true }), content: [{ type: "text" as const, text: reply }, ...images as any[]] };
+        }
+        rememberRun(key, input, run.ok, run.ok ? run.value : run.error);
+        const output = result(imageCount > images.length ? { ...run, imagesDropped: imageCount - images.length } : run);
+        const content = [...output.content, ...images as any[]];
+        return run.ok ? { ...output, content } : { ...output, content, isError: true };
+      };
       const ended = await runOrDetach({ dataDir: config.dataDir, task: input.task || "code_run", afterMs: answerMs, signal: extra?.signal, onDetach: () => { connected = false; },
         run: ({ signal, onEvent }) => execute(input, { ...quiet, signal }, { signal, onEvent, detachable: true, answerMs, key }) });
+      if ("job" in ended && wiring.onTask) {
+        void keepJobAnswer(config.dataDir, ended.job.job_id, ended.ended.then(answer).catch(failure));
+        wiring.onTask(ended.job.job_id);
+      }
       // Đường truyền có thể đứt đúng lúc này: last() phải nói được là script còn chạy, không thì AI chạy lại từ đầu.
       if ("job" in ended) rememberRun(key, input, true, { con_chay: true, job_id: ended.job.job_id, cho: `code_job_wait({job_id:"${ended.job.job_id}"})` });
       if ("job" in ended && text) return { content: [{ type: "text" as const, text: `${runningJob(ended.job)}\nWait for it: return await tools.code_job_wait({job_id:"${ended.job.job_id}"}). Stop it: tools.code_job({op:"cancel",job_id}).` }] };
       if ("job" in ended) return result({ ok: true, done: false, status: "running", ...ended.job,
         note: `Script vẫn đang chạy, KHÔNG chạy lại. ${BAO_HINT(ended.job.job_id)} Dừng: tools.code_job({op:"cancel",job_id}).` });
-      const { run, images = [], imageCount = 0 } = ended.output;
-      if (text) {
-        const reply = await textReply(run, input, imageCount - images.length, key);
-        rememberRun(key, input, run.ok, reply);
-        return { ...(run.ok ? {} : { isError: true }), content: [{ type: "text" as const, text: reply }, ...images as any[]] };
-      }
-      rememberRun(key, input, run.ok, run.ok ? run.value : run.error);
-      const output = result(imageCount > images.length ? { ...run, imagesDropped: imageCount - images.length } : run);
-      const content = [...output.content, ...images as any[]];
-      return run.ok ? { ...output, content } : { ...output, content, isError: true };
+      return await answer(ended.output);
     } catch (e) { return failure(e); }
   });
 }

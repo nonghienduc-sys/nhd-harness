@@ -118,7 +118,7 @@ function settle(dataDir: string, job: Live) {
  * It is not held to maxRunning: refusing would mean killing work that is half done.
  */
 export async function runOrDetach({ dataDir, task, run, afterMs, signal, onDetach }: CodeJobStart & { afterMs: number; signal?: AbortSignal; onDetach?: () => void }):
-  Promise<{ output: CodeJobOutput } | { job: ReturnType<typeof view> }> {
+  Promise<{ output: CodeJobOutput } | { job: ReturnType<typeof view>; ended: Promise<CodeJobOutput> }> {
   const job = newJob(task);
   const cancel = () => job.abort.abort();
   signal?.addEventListener("abort", cancel, { once: true });
@@ -135,8 +135,40 @@ export async function runOrDetach({ dataDir, task, run, afterMs, signal, onDetac
   onDetach?.();
   live.set(job.job_id, job);
   try { save(dataDir, job); } catch { /* vẫn theo dõi được trong bộ nhớ */ }
-  void work.then(() => settle(dataDir, job));
-  return { job: view(job) };
+  const ended = work.then(({ output, error }) => { settle(dataDir, job); if (output) return output; throw error; });
+  ended.catch(() => undefined);
+  return { job: view(job), ended };
+}
+
+/** Câu trả lời trọn vẹn của việc nền, đúng như AI đã nhận nếu script xong sớm. null là việc xong rồi nhưng câu trả lời còn đang viết. */
+const answers = new Map<string, object | null>();
+const answerFile = (dataDir: string, id: string) => join(folder(dataDir), `${id}.answer.json`);
+
+export async function keepJobAnswer(dataDir: string, id: string, answer: Promise<object>) {
+  answers.set(id, null);
+  const value = await answer;
+  answers.set(id, value);
+  try {
+    const file = answerFile(dataDir, id), temp = `${file}.tmp`;
+    writeFileSync(temp, JSON.stringify(value), "utf8");
+    renameSync(temp, file);
+    // Đã nằm trên đĩa: bộ nhớ chỉ giữ vài câu mới nhất.
+    for (const old of [...answers.keys()].slice(0, -5)) if (answers.get(old)) answers.delete(old);
+  } catch { /* vẫn còn trong bộ nhớ */ }
+}
+
+export type JobTask = { createdAt: string; lastUpdatedAt: string; statusMessage?: string } &
+  ({ status: "working" | "cancelled" } | { status: "completed"; result: object } | { status: "failed"; error: { code: number; message: string } });
+
+/** Việc nền nhìn như một MCP task. Báo lỗi khi không có việc này. */
+export async function jobTask(dataDir: string, id: string): Promise<JobTask> {
+  const job = await find(dataDir, id);
+  const times = { createdAt: job.bat_dau, lastUpdatedAt: job.ket_thuc ?? new Date("lastAt" in job ? job.lastAt : job.bat_dau).toISOString() };
+  if (job.trang_thai === "bi_ngat") return { ...times, status: "failed", error: { code: -32603, message: job.loi! } };
+  if (job.trang_thai === "da_huy") return { ...times, status: "cancelled" };
+  const answer = answers.has(id) ? answers.get(id) : await readFile(answerFile(dataDir, id), "utf8").then(text => JSON.parse(text) as object, () => undefined);
+  if (job.trang_thai === "dang_chay" || answer === null) return { ...times, status: "working", statusMessage: `${job.so_lenh} lệnh` };
+  return { ...times, status: "completed", result: answer ?? { content: [{ type: "text", text: JSON.stringify(job.ket_qua ?? { loi: job.loi }) }], ...(job.trang_thai === "xong" ? {} : { isError: true }) } };
 }
 
 const seconds = (ms: number) => Math.round(ms / 100) / 10;

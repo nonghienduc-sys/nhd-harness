@@ -14,6 +14,8 @@ export type ClientProfileSettings = {
   answerMs?: Partial<Record<ClientFamily, number>>;
   /** Nhóm nhận câu trả lời qua luồng SSE: phần đầu gửi ngay, có nhịp giữ đường truyền, nên chờ được lâu hơn. */
   stream?: ClientFamily[];
+  /** 0.41.1: nói bản giao thức MCP 2026-07-28, nơi client tự nhận kết quả việc dài (xem mcp-modern.ts). Đã bật mà muốn tắt thì đặt false, đừng xóa. */
+  tasks?: boolean;
 };
 
 const FAMILIES: readonly [ClientFamily, RegExp][] = [
@@ -29,7 +31,7 @@ export function clientFamily(name?: string | null): ClientFamily | null {
   return text ? FAMILIES.find(([, pattern]) => pattern.test(text))?.[0] ?? null : null;
 }
 
-export const DEFAULT_CLIENT_PROFILE: Required<ClientProfileSettings> = {
+export const DEFAULT_CLIENT_PROFILE: Required<Omit<ClientProfileSettings, "tasks">> = {
   output: "auto", textClients: [], jsonClients: [],
   // ChatGPT và Codex cắt ở 60 giây. Antigravity đi qua cầu stdio trên máy, trần 180 giây. Claude tính 60 giây tới lúc
   // máy chủ bắt đầu trả lời, nên chỉ chờ lâu được khi có luồng SSE.
@@ -43,7 +45,7 @@ const PLAIN_MS = 50_000;
 
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((x): x is string => typeof x === "string" && !!x.trim()).map(x => x.trim().toLowerCase()) : [];
 
-export function resolveClientProfile(input?: ClientProfileSettings): Required<ClientProfileSettings> {
+export function resolveClientProfile(input?: ClientProfileSettings): typeof DEFAULT_CLIENT_PROFILE & Pick<ClientProfileSettings, "tasks"> {
   const answerMs: Partial<Record<ClientFamily, number>> = { ...DEFAULT_CLIENT_PROFILE.answerMs };
   for (const [family] of FAMILIES) {
     const ms = Number(input?.answerMs?.[family]);
@@ -53,6 +55,7 @@ export function resolveClientProfile(input?: ClientProfileSettings): Required<Cl
   return {
     output: input?.output === "json" ? "json" : "auto", textClients: strings(input?.textClients), jsonClients: strings(input?.jsonClients), answerMs,
     stream: Array.isArray(input?.stream) ? input.stream.filter(f => known.has(f)) : [...DEFAULT_CLIENT_PROFILE.stream],
+    ...(typeof input?.tasks === "boolean" ? { tasks: input.tasks } : {}),
   };
 }
 
@@ -85,7 +88,7 @@ export function replyLimit(name: string | null | undefined, asked?: number): Rep
 /** Giữ lại các khóa hợp lệ của một lần đổi cài đặt; null xóa phần đó về mặc định. */
 export function mergeClientProfile(current: ClientProfileSettings | undefined, change: Record<string, unknown>): ClientProfileSettings {
   const next: Record<string, unknown> = { ...(current ?? {}) };
-  for (const key of ["output", "textClients", "jsonClients", "answerMs", "stream"] as const) {
+  for (const key of ["output", "textClients", "jsonClients", "answerMs", "stream", "tasks"] as const) {
     if (!(key in change)) continue;
     if (change[key] === null) delete next[key];
     else next[key] = key === "answerMs" ? { ...(current?.answerMs ?? {}), ...(change[key] as object) } : change[key];

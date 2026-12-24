@@ -27,11 +27,14 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
   const wait = (ms) => ask({ type: "wait", ms: Number(ms) || 0 });
   const help = (...names) => ask({ type: "help", names: names.flat().map(String) });
   const isRead = (name, args) => READS.has(name) || (name === "coc_coc_tab" && args && args.action === "list");
-  const retry = async (name, args = {}, { times = 4, delay = 700 } = {}) => {
+  // retry("fs_read", args) hoặc retry(tools.fs_read, args). mark là dấu riêng cho tiến trình cha, như ở open().
+  const retry = async (tool, args = {}, { times = 4, delay = 700, mark } = {}) => {
+    const name = typeof tool === "function" ? tool.toolName : tool;
+    if (!name) throw new Error("retry() cần một tool đọc: retry('fs_read', {path}).");
     if (!isRead(name, args)) throw new Error("retry() chỉ dùng cho lệnh đọc; " + name + " có thể làm hai lần. Gọi một lần rồi đọc lại để kiểm.");
     const max = Math.min(10, Math.max(1, Number(times) || 1));
     for (let i = 1; ; i++) {
-      try { return await callTool(name, args); }
+      try { return await callTool(name, args, mark); }
       catch (e) { if (i >= max || !TRANSIENT.test(msg(e))) throw e; }
       await wait(delay);
     }
@@ -54,6 +57,8 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
   const withForms = ${FORM_BOOTSTRAP}(callTool, wait);
   const tabOf = (tabId, browser) => {
     const inspect = (args) => retry("coc_coc_inspect", { tab_id: tabId, browser, ...args });
+    // Ba hàm đọc trang tự báo hoặc tự lật phần còn lại, nên tiến trình cha không ghi [incomplete] cho chúng nữa.
+    const page = (args) => retry("coc_coc_inspect", { tab_id: tabId, browser, op: "snapshot", ...args }, { mark: { paged: true } });
     const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.floor(Number(v) || lo)));
     let warned = false;
     return withForms({
@@ -61,7 +66,7 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
       // v0.28.2: read() is the first 20 000 chars and says so in the logs when the page is longer.
       read: async (maxChars = 20000, { from = 0 } = {}) => {
         const at = Math.max(0, Math.floor(Number(from) || 0));
-        const r = await inspect({ op: "snapshot", max_chars: clamp(maxChars, 1000, 100000), ...(at ? { from: at } : {}) });
+        const r = await page({ max_chars: clamp(maxChars, 1000, 100000), ...(at ? { from: at } : {}) });
         if (at && r.from === undefined) throw new Error("Tiện ích Chrome chưa đọc tiếp từ giữa trang được (cần bản 0.5.28). Dùng t.read(100000) để lấy 100.000 ký tự đầu.");
         const text = String(r.text ?? "").slice(0, Math.max(0, maxChars));
         const total = Number(r.totalChars) || 0;
@@ -74,7 +79,7 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
       readAll: async ({ max = 1000000 } = {}) => {
         let out = "";
         for (let i = 0; i < 100 && out.length < max; i++) {
-          const r = await inspect({ op: "snapshot", max_chars: 100000, ...(out.length ? { from: out.length } : {}) });
+          const r = await page({ max_chars: 100000, ...(out.length ? { from: out.length } : {}) });
           if (out.length && r.from === undefined) { console.log("Tiện ích Chrome cũ: chỉ đọc được " + out.length + " ký tự đầu."); break; }
           const part = String(r.text ?? "");
           out += part;
@@ -99,7 +104,7 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
       waitText: async (text, ms = 15000) => {
         const until = Date.now() + ms, want = [text].flat(), hit = (s) => want.some((w) => w instanceof RegExp ? s.search(w) >= 0 : s.includes(String(w)));
         for (;;) {
-          const s = String((await inspect({ op: "snapshot", max_chars: 100000 })).text ?? "");
+          const s = String((await page({ max_chars: 100000 })).text ?? "");
           if (hit(s)) return s;
           if (Date.now() >= until) throw new Error("Chờ " + ms + " ms không thấy: " + want.join(" | ") + ". Đầu trang: " + s.slice(0, 300));
           await wait(700);

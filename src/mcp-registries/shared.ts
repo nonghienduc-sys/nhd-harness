@@ -1,4 +1,7 @@
-﻿import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+﻿import { existsSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { missingPath } from "../files.js";
 import type { WorkstationRuntime } from "../workstation-runtime.js";
 import type { ToolGovernorService } from "../tool-governor.js";
 import type { RuntimeIdentityService } from "../runtime-identity.js";
@@ -26,7 +29,10 @@ export function compactResult(value: unknown) {
 }
 
 export function failure(error: unknown) {
-  return { isError: true, content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }] };
+  const { code, path, syscall } = (error ?? {}) as NodeJS.ErrnoException;
+  // spawn cũng báo ENOENT, nhưng path khi đó là tên chương trình.
+  const missing = code === "ENOENT" && path && isAbsolute(path) && !syscall?.startsWith("spawn") && !existsSync(path);
+  return { isError: true, content: [{ type: "text" as const, text: missing ? missingPath(path) : error instanceof Error ? error.message : String(error) }] };
 }
 
 export function resultWithImages(value: any) {

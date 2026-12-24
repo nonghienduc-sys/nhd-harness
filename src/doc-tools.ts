@@ -5,6 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
 import { isOpenAccess } from "./access-mode.js";
 import { DocToolError, runDocTool } from "./doc-python.js";
+import { missingPath } from "./files.js";
 import { safeProcessEnvironment } from "./terminal.js";
 import { copyBytes, freePath, WORD_INPUTS, WORD_JOB_LIMITS, wordJobsFor, type JobControl, type WordJobView, type WordStep } from "./word-job.js";
 import type { AppConfig } from "./config.js";
@@ -36,7 +37,7 @@ export class DocTools {
 
   private source(path: string, kinds: string[]): string {
     const full = this.files.resolvePath(path);
-    if (!existsSync(full) || !statSync(full).isFile()) throw new DocToolError("FILE_NOT_FOUND", `Không thấy tệp: ${full}`);
+    if (!existsSync(full) || !statSync(full).isFile()) throw new DocToolError("FILE_NOT_FOUND", existsSync(full) ? `Đây là thư mục, không phải tệp: ${full}` : missingPath(full));
     if (!kinds.includes(extname(full).toLowerCase())) throw new DocToolError("FILE_KIND", `Cần tệp ${kinds.join(", ")}: ${basename(full)}`);
     return full;
   }

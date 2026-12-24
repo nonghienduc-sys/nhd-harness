@@ -1,3 +1,18 @@
+## 0.41.1 (24/12/2026)
+
+Sửa các lỗi lộ ra khi thử lại mọi nhóm tool trên bản 0.41.0, và một hướng mới để Claude khỏi tốn lượt hỏi thăm việc dài.
+
+- Claude tự nhận kết quả của script dài (src/mcp-modern.ts, tắt sẵn). Trước đây script chạy quá 50 giây chỉ trả job_id, rồi AI phải gọi code_job_wait trung bình hai lượt để hỏi, mỗi lượt đọc lại cả cuộc trò chuyện. Harness nay nói được bản giao thức MCP 2026-07-28 cùng phần mở rộng tasks: script dài trả về một "task", ứng dụng tự hỏi thăm mà không dùng tới AI, xong thì đưa thẳng kết quả. Bấm Dừng thì script dừng thật, kể cả qua tunnel. Kết quả giữ 8 ngày, đọc lại được sau khi Harness khởi động lại. Đã thử bằng client chính thức 2.6.0 và bộ kiểm chính thức của MCP. Bật nóng: PATCH /api/config {clientProfile:{tasks:true}}; tắt bằng false để chat đang chạy không đứt; chưa bật thì Harness trả lời y như trước. GET /api/harnesses, mục modern, cho biết ứng dụng nào đã hỏi bản mới.
+- Cổng MCP trên máy (39104) từ chối yêu cầu mang Origin của trang web lạ. Cổng này không có mật khẩu vì chỉ nghe trên máy, nhưng một trang web trỏ tên miền của nó về 127.0.0.1 vẫn gọi tới được. Cầu stdio, tunnel và script trên máy không gửi Origin nên không đổi gì.
+- Tab Chrome để nền lâu bị đóng băng không còn làm lệnh đọc trang, chụp hay bấm treo tới hết giờ: Tiện ích đánh thức tab trước khi làm. Tiện ích 0.5.47.
+- Tệp không có: lỗi nói rõ đường dẫn, thư mục nào có thật gần nhất và tên gần giống trong đó, thay cho câu ENOENT trần. fs_stat vẫn báo lỗi như cũ khi tệp không có, vì nhiều script đã lưu dựa vào đó.
+- Ghi chú [incomplete] không còn hiện khi chính script xin ít (max_chars, limit nhỏ) hay khi đọc từng phần bằng t.read, t.readAll, t.waitText.
+- retry(tools.fs_stat, args) chạy được; trước đây chỉ nhận tên tool dạng chữ. Lệnh ghi vẫn bị từ chối.
+- Kết quả dài và nhật ký chạy nền do Harness tự đặt tên trong thư mục tạm được dọn vào Thùng rác sau 3 ngày. Tệp của người dùng và của AI ở cùng chỗ giữ nguyên.
+- Kho nhớ dự án không còn nhận tệp nháp hoặc tệp nằm ngoài dự án; context_recall không chỉ rõ dự án thì ghi chú là đang đọc dự án nào.
+- Tự đồng bộ chỉ mục tài liệu không đọc lại mãi các tệp không đọc được (PDF ảnh quét, tệp quá dài) sau mỗi lần khởi động.
+- Đường tunnel đang chạy bằng khóa của lần trước: Harness nối vào để xem trạng thái ngay (attached) thay vì thử mở lại 15 giây rồi ghi start_failed; nút Dừng nay dừng được thật.
+
 ## 0.41.0 (24/12/2026)
 
 Code mode đo lại bằng Antigravity thật trên 11 loại việc có đáp án sẵn (tệp, nhật ký dài, Excel, Word, PDF, sửa mã, tra web, lệnh chạy lâu, đường dẫn sai dấu, tài liệu dài, gộp biên bản). Bản 0.40.2 tốn token hơn cả cách gọi từng tool; các sửa dưới đây lấy từ chỗ tốn thật trong nhật ký.

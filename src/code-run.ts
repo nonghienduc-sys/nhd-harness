@@ -137,7 +137,7 @@ export const CONTEXT_BOOTSTRAP = String.raw`(() => {
   const toJson = (x) => typeof x === "function" ? undefined : JSON.stringify(x, plain);
   const show = (x) => { if (typeof x === "string") return x; try { return toJson(x) ?? String(x); } catch { return String(x); } };
   const toolNames = __TOOL_NAMES__;
-  const toolFn = (name) => (args) => callTool(name, args);
+  const toolFn = (name) => Object.assign((args) => callTool(name, args), { toolName: name });
   globalThis.tools = new Proxy({}, { get: (_t, name) => typeof name === "string" ? toolFn(name) : undefined,
     ownKeys: () => toolNames.slice(), has: (_t, name) => toolNames.includes(name),
     getOwnPropertyDescriptor: (_t, name) => toolNames.includes(name) ? { value: toolFn(name), enumerable: true, configurable: true, writable: false } : undefined });
@@ -395,7 +395,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
       if (logs.length < CODE_RUN_LIMITS.maxLogLines) logs.push(note.slice(0, CODE_RUN_LIMITS.maxLogChars));
       emit({ type: "log", text: note });
     };
-    const runCall = async (id: unknown, index: number, call: CodeRunCall, asked: Record<string, unknown>, tab: "own" | "keep" | undefined) => {
+    const runCall = async (id: unknown, index: number, call: CodeRunCall, asked: Record<string, unknown>, tab: "own" | "keep" | undefined, paged: boolean) => {
       const { name } = call;
       const t0 = Date.now();
       const record = (resultChars: number | undefined, ok: boolean, error?: string) => {
@@ -431,7 +431,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
         }
         if (name === "coc_coc_tab" && args.action === "close" && out.ok && (out.value as any)?.ok !== false) keptTabs.delete(Number(args.tab_id));
         if (out.ok && options.whole) { lastValues.delete(name); lastValues.set(name, out.value); }
-        const target = `${name} ${String(args.path ?? args.url ?? args.tab_id ?? args.query ?? "").slice(0, 200)}`.trim(), missing = out.ok ? partialNote(out.value) : null;
+        const target = `${name} ${String(args.path ?? args.url ?? args.tab_id ?? args.query ?? "").slice(0, 200)}`.trim(), missing = out.ok && !paged ? partialNote(out.value, args) : null;
         if (missing) partial.set(target, `${target}: ${missing}`); else partial.delete(target);
         if (!out.ok && deps.describe && /invalid arguments|input validation/i.test(out.error ?? "")) {
           const usage = await deps.describe([name]).catch(() => []);
@@ -469,7 +469,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
         const call: CodeRunCall = { name, status: "not_started", ok: false, ms: 0 };
         const index = calls.push(call) - 1;
         emit({ type: "call", index, name, args });
-        schedule(() => runCall(m.id, index, call, args, m.own === true ? "own" : m.keep === true ? "keep" : undefined));
+        schedule(() => runCall(m.id, index, call, args, m.own === true ? "own" : m.keep === true ? "keep" : undefined, m.paged === true));
       } else if (m.type === "wait") {
         // Không chiếm chỗ lệnh song song và không tính vào max_calls; trần thời gian chung vẫn áp dụng.
         const ms = Math.min(MAX_WAIT_MS, Math.max(0, Number(m.ms) || 0));
@@ -534,14 +534,20 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
 }
 
 /** 0.41.0: kết quả bị cắt hay dừng giữa chừng. Script thường đếm luôn trên phần đã có mà không biết là thiếu. */
-export function partialNote(value: unknown): string | null {
+export function partialNote(value: unknown, args: Record<string, unknown> = {}): string | null {
   if (!value || typeof value !== "object") return null;
   const v = value as Record<string, any>;
+  if (v.timed_out !== true && askedForLittle(args)) return null;
   const sheet = Array.isArray(v.sheets) ? v.sheets.find((s: any) => s?.truncated === true) : undefined;
   if (sheet) return `sheet ${sheet.name}: only ${sheet.rows?.length} of ${sheet.total_rows} rows`;
   if (v.truncated !== true && v.timed_out !== true) return null;
   if (typeof v.note === "string" && v.note) return v.note.slice(0, 200);
   return v.timed_out === true ? "stopped by its time limit" : "result was cut";
+}
+
+/** 0.41.1: xin 3 dòng khớp hay 500 ký tự thì AI biết là chưa hết. Xin thật nhiều mà vẫn bị cắt thì nó tưởng đã đủ, vẫn phải báo. */
+function askedForLittle(args: Record<string, unknown>): boolean {
+  return Object.entries(args).some(([key, most]) => typeof most === "number" && (key === "max_chars" ? most < 20_000 : /^(limit|max_(hits|results|rows|pages))$/.test(key) && most < 100));
 }
 
 const PATH_KEY = /(path|file|cwd|root|dir|folder|dest|destination|output)$|(^|_)(out|tep|input)$/i;

@@ -119,7 +119,7 @@ function publicTerminalSession(session: TerminalSessionView) {
 // v0.24.14: bắt tay ngữ cảnh dùng chung giữa các request (server stateless).
 let sharedContextHandshake: ContextHandshakeService | null = null;
 
-export type McpRequestContext = { connectionKey?: string | null; clientIdentityKey?: string | null; agent?: string | null; brainOnly?: boolean; /** Lượt gọi tool của client này được trả lời qua luồng SSE. */ streaming?: boolean; /** Thời gian chờ do chính client khai. */ answerMs?: number };
+export type McpRequestContext = { connectionKey?: string | null; clientIdentityKey?: string | null; agent?: string | null; brainOnly?: boolean; /** Lượt gọi tool của client này được trả lời qua luồng SSE. */ streaming?: boolean; /** Thời gian chờ do chính client khai. */ answerMs?: number; /** Client nhận kết quả việc dài qua MCP tasks (mcp-modern.ts). */ onTask?: (jobId: string) => void; /** Tên client nằm ngay trong yêu cầu này (bản giao thức 2026-07-28), khỏi tra sổ dùng chung. */ client?: { name: string; version: string } | null };
 
 export function createWorkstationMcp(runtimeContext: WorkstationRuntime, requestContext: McpRequestContext = {}) {
   const {
@@ -131,7 +131,7 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
   // Modes 1 and 3 already restrict the tool set and must keep harness_mode reachable.
   const codeOnlyNow = (clientName?: string | null) => codeOnlyActive(config, clientName) && !isBrainOnlyActive() && !isBrainDetached();
   const server = new McpServer({ name: "chatgpt-workstation-bridge", version: VERSION }, {
-    instructions: SERVER_INSTRUCTIONS_FOR(config, codeOnlyNow(getMcpClient(requestContext.clientIdentityKey ?? null)?.name ?? requestContext.agent)),
+    instructions: SERVER_INSTRUCTIONS_FOR(config, codeOnlyNow((requestContext.client ?? getMcpClient(requestContext.clientIdentityKey ?? null))?.name ?? requestContext.agent)),
   });
   const workstationRouter = new WorkstationRouter();
   const runtimeIdentity = new RuntimeIdentityService();
@@ -163,7 +163,7 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
       const identityKey = requestContext.clientIdentityKey ?? null;
       const localClient = server.server.getClientVersion();
       if (identityKey && localClient) rememberMcpClient(identityKey, localClient);
-      const client = localClient ?? getMcpClient(identityKey);
+      const client = localClient ?? requestContext.client ?? getMcpClient(identityKey);
       const callInfo = () => ({ ts, tool: name, ms: performance.now() - callStarted, client, args: args[0] });
       const run = async () => {
         try { assertPaymentTool(name, args[0]); } catch (error) { return failure(error); }
@@ -253,7 +253,7 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
 
   const currentClientName = () => {
     const localClient = server.server.getClientVersion();
-    return localClient?.name ?? getMcpClient(requestContext.clientIdentityKey ?? null)?.name
+    return (localClient ?? requestContext.client ?? getMcpClient(requestContext.clientIdentityKey ?? null))?.name
       ?? (typeof requestContext.agent === "string" && requestContext.agent ? requestContext.agent : undefined);
   };
   // v0.24.44: code_run gọi tool khác qua đường gọi bình thường (gắn muộn, sau khi có originalCall).
@@ -262,6 +262,7 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
     clientName: () => currentClientName(),
     readsText: () => readsText(config.clientProfile, currentClientName()),
     answerMs: () => answerMsFor(config.clientProfile, currentClientName(), requestContext.streaming === true, requestContext.answerMs),
+    onTask: requestContext.onTask,
     listTools: async () => getFullTools ? getFullTools() : [],
     innerCall: (name, args, extra) => { if (!codeRunInnerCall) throw new Error("code_run chưa sẵn sàng"); return codeRunInnerCall(name, args, extra); },
     audit: (detail) => store.audit?.("code_run", detail.ok ? "ok" : "error", detail),

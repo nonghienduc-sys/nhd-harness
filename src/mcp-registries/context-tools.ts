@@ -228,7 +228,8 @@ export function registerContextTools(ctx: ToolRegistryContext) {
     server.registerTool("context_recall", { description: "Retrieve the most relevant bounded memory items for a specific question across structured facts, semantic/operational checkpoints, project chat journal, episodic events, decisions and durable tasks. Prefer this over loading broad memory when the user asks about a particular prior detail.", inputSchema: { root: z.string().optional(), query: z.string().min(1).max(2000), limit: z.number().int().min(1).max(30).optional() }, annotations: readOnly }, async ({ root, query, limit }) => {
       try {
         const recalled = workspaceMemory.recall(root, query, limit ?? 12);
-        if (!root || !ctx.projectRag) return result(recalled);
+        if (!root) return result({ ...recalled, note: "Chỉ tìm trong dự án mở gần nhất (root ở trên). Dự án khác: op=find_project rồi truyền root." });
+        if (!ctx.projectRag) return result(recalled);
         try {
           const evidence = await ctx.projectRag.query(root, query, Math.min(6, limit ?? 6), 4200);
           return result({ ...recalled, projectRag: evidence });

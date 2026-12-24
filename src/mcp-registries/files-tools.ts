@@ -154,7 +154,7 @@ export function registerFilesTools(ctx: ToolRegistryContext) {
         let memoryUpdate: unknown = null;
         if (workspaceMemory && (kind === "write" || kind === "move")) {
           const location = String(applied.destination ?? applied.path ?? "");
-          try { memoryUpdate = workspaceMemory.recordWorkingState(undefined, { path: location, operation: `fs_${kind}`, status: "verified", artifact: location, source: `fs_apply_${kind}` }, task_run_id); } catch {}
+          try { memoryUpdate = workspaceMemory.recordFileWrite(location, kind, task_run_id); } catch {}
         }
         return result({ ...applied, memoryUpdate });
       } catch (e) { return failure(e); }

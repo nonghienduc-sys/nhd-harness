@@ -26,6 +26,31 @@ export function findNamePattern(name: string): RegExp {
   if (!/[*?]/.test(text)) return new RegExp(escaped, "iu");
   return new RegExp("^" + escaped.replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "iu");
 }
+
+/** Các cặp chữ liền nhau của tên đã bỏ dấu, để so hai tên giống nhau bao nhiêu phần. */
+function letterPairs(name: string): Set<string> {
+  const text = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return new Set(Array.from({ length: Math.max(1, text.length - 1) }, (_, i) => text.slice(i, i + 2)));
+}
+
+/**
+ * v0.41.1: câu báo cho một đường dẫn không có. Sai một dấu trong tên tệp tiếng Việt thì AI phải tốn thêm một lượt liệt kê thư mục,
+ * nên nói luôn thư mục nào có thật và tên nào trong đó gần giống. Giữ chữ ENOENT vì script cũ dò chữ này.
+ */
+export function missingPath(path: string): string {
+  let folder = dirname(path);
+  while (!existsSync(folder) && dirname(folder) !== folder) folder = dirname(folder);
+  const asked = letterPairs(relative(folder, path).split(sep)[0]);
+  let names: string[] = [];
+  try { names = readdirSync(folder).filter(name => !SECRET_NAME.test(name)); } catch { /* ổ đĩa không có hoặc thư mục không đọc được */ }
+  const near = names.map(name => {
+    const pairs = letterPairs(name);
+    return { name, alike: 2 * [...asked].filter(pair => pairs.has(pair)).length / (asked.size + pairs.size) };
+  }).filter(item => item.alike > 0.5).sort((a, b) => b.alike - a.alike).slice(0, 3);
+  return `Không thấy (ENOENT): ${path}.` + (near.length ? ` Trong ${folder} có: ${near.map(item => item.name).join("; ")}.`
+    : folder !== dirname(path) && existsSync(folder) ? ` Thư mục có thật gần nhất: ${folder}.` : "");
+}
+
 // Thư mục chỉ chứa thư viện hay bộ nhớ đệm: bỏ qua khi quét cả cây cho nhanh.
 const FIND_LIMIT = 20_000;
 const FIND_SKIP_DIR = /^(?:site-packages|__pycache__|\.venv|venv|\.tox|\.mypy_cache|\.pytest_cache|\.gradle|\.m2|\.nuget)$/i;
@@ -180,7 +205,7 @@ export class FileService {
   read(path: string, startLine = 1, endLine = 400, maxChars = 100_000) {
     const target = this.resolvePath(path);
     const stat = statSync(target);
-    if (!stat.isFile()) throw new Error("Path is not a file.");
+    if (!stat.isFile()) throw new Error(`Path is not a file: ${target}`);
     if (stat.size > 10 * 1024 * 1024) throw new Error("File is too large for direct text read.");
     return this.readWithMeta(path, startLine, endLine, maxChars).text;
   }
@@ -189,7 +214,7 @@ export class FileService {
   readWithMeta(path: string, startLine = 1, endLine = startLine + 399, maxChars = 100_000) {
     const target = this.resolvePath(path);
     const stat = statSync(target);
-    if (!stat.isFile()) throw new Error("Path is not a file.");
+    if (!stat.isFile()) throw new Error(`Path is not a file: ${target}`);
     if (stat.size > 10 * 1024 * 1024) throw new Error("File is too large for direct text read.");
     const lines = readFileSync(target, "utf8").split(/\r?\n/), picked = lines.slice(startLine - 1, endLine);
     const masked = redactWithFlag(picked.join("\n"));

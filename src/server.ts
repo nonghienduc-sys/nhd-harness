@@ -17,10 +17,12 @@ import { FileService } from "./files.js";
 import { TerminalService } from "./terminal.js";
 import { OfficeService } from "./office.js";
 import { TunnelSupervisorClient } from "./tunnel-client.js";
+import { longResultDir } from "./word-job.js";
+import { answerModern, modernClaim, noteModern, modernSeen, servesModern } from "./mcp-modern.js";
 import { OpenAISecureTunnelService } from "./openai-secure-tunnel.js";
 import { FirstRunCloudflare, cloudflareSetupPlan } from "./setup-wizard.js";
 import { createOAuthRouter, validateBearer } from "./oauth.js";
-import { createWorkstationMcp, getWorkstationToolInventory } from "./mcp.js";
+import { createWorkstationMcp, getWorkstationToolInventory, type McpRequestContext } from "./mcp.js";
 import { configureMcpClientIdentityStore, getMcpClient, rememberMcpClient, resolveMcpClientIdentityKey } from "./mcp-client-identity.js";
 import { resolveContextDiet } from "./context-diet.js";
 import { resolveComposerDraftGuard } from "./composer-draft-guard.js";
@@ -152,7 +154,7 @@ const intake = new IntakeService(config, store);
 const pdf = new PdfService(config, store, files, intake);
 const video = new VideoService(config, store);
 // v0.28.5: tự dọn tệp thừa (tạm của harness, sao lưu cũ, thư mục tạm theo việc).
-const housekeeping = new Housekeeping({ backupDir: config.backupDir, dataDir: config.dataDir, scratchRoot: scratchRootFor(config) });
+const housekeeping = new Housekeeping({ backupDir: config.backupDir, dataDir: config.dataDir, scratchRoot: scratchRootFor(config), resultDir: longResultDir(config) });
 if (process.env.NHD_HOUSEKEEPING !== "off") housekeeping.start();
 // 0.24.33: owner-enabled auto-sync of project RAG stores (one shared watcher for all MCP sessions).
 const projectRagWatch = new ProjectRagWatcher(new ProjectRagService(config, files, pdf), { statePath: ragWatchStatePath(config.dataDir), store, gate: () => ({ emergencyStop: config.emergencyStop, writeEnabled: config.writeEnabled }) });
@@ -202,6 +204,7 @@ app.post("/api/coc-coc-bridge/image-result", localOnly, (request, response, next
 app.use(express.urlencoded({ extended: false, limit: "100kb" }));
 app.use(express.json({ limit: "6mb" }));
 
+const LOCAL_ORIGIN = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
 const isLocalHost = (request: Request) => /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(request.headers.host ?? "");
 const publicBase = () => tunnel.status().url ?? `http://${config.host}:${config.port}`;
 
@@ -238,17 +241,29 @@ async function handleMcpRequest(request: Request, response: Response, transportK
   if (clientIdentityKey && request.body?.method === "initialize") rememberMcpClient(clientIdentityKey, request.body?.params?.clientInfo);
   if (request.body?.method === "notifications/cancelled") runningCalls.get(runningCallKey(connectionIdHeader, request.body?.params?.requestId) ?? "")?.();
   const agent = (harnessIdHeader || userAgentHeader || transportKind).slice(0, 80);
+  const open = (more: McpRequestContext) => createWorkstationMcp(workstationRuntime, { connectionKey, clientIdentityKey, agent, brainOnly: isBrainOnlyTransport(transportKind), ...more });
+  const claim = modernClaim(request.body, request.headers);
+  if (claim) {
+    const served = servesModern(config.clientProfile, request.body.method);
+    if (noteModern(claim, request.body.method, served)) store.audit("mcp", "modern_seen", { client: claim.client, version: claim.version, method: request.body.method, tasks: claim.tasks, served });
+    if (served) {
+      // Nhiều chat dùng chung một khóa: ghi theo tên để hai ứng dụng gọi xen kẽ không ghi đè và ghi đĩa mỗi lượt.
+      if (claim.client) rememberMcpClient(`modern:${claim.client.name}`, claim.client);
+      try {
+        const reply = await answerModern(request.body, claim, { headers: request.headers, dataDir: config.dataDir,
+          open: onTask => open({ client: claim.client, agent: claim.client?.name ?? agent, onTask }) });
+        return reply.body ? response.status(reply.status).json(reply.body) : response.status(reply.status).end();
+      } catch (error) {
+        store.audit("mcp", "error", { transport: transportKind, modern: true, error: error instanceof Error ? error.message : String(error) });
+        return response.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: "Internal server error" }, id: request.body.id ?? null });
+      }
+    }
+  }
   // 0.41.0: câu trả lời JSON chỉ gửi byte đầu khi tool xong, nên client đếm giờ tới byte đầu sẽ cắt ở 60 giây.
   // Luồng SSE gửi phần đầu ngay và có nhịp giữ đường truyền.
   const answerMs = declaredAnswerMs(headerValue(request.headers["x-nhd-timeout-s"]));
   const streaming = streamsAnswer(config.clientProfile, getMcpClient(clientIdentityKey ?? null)?.name ?? agent, answerMs);
-  const server = createWorkstationMcp(workstationRuntime, {
-    connectionKey,
-    clientIdentityKey,
-    agent,
-    brainOnly: isBrainOnlyTransport(transportKind),
-    streaming, answerMs,
-  });
+  const server = open({ streaming, answerMs });
   // Chỉ một lượt gọi tool mới đáng mở luồng; danh mục tool và bắt tay trả lời ngay.
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: !streaming || request.body?.method !== "tools/call", keepAliveMs: 10_000 });
   const callKey = request.body?.method === "tools/call" ? runningCallKey(connectionIdHeader, request.body?.id) : null;
@@ -277,6 +292,9 @@ localMcpApp.disable("x-powered-by");
 localMcpApp.use(express.json({ limit: "6mb" }));
 localMcpApp.get("/health", (_request, response) => response.json({ ok:true, service:"NHD MCP Local Harness", version:VERSION, instanceId:config.instanceId, corePort:config.port, localHarnessPort:config.localHarnessPort, model:"multi-harness-single-core-v1" }));
 localMcpApp.all("/mcp", (request, response) => {
+  // 0.41.1: cổng này không có mật khẩu vì chỉ nghe trên máy, nhưng một trang web lạ vẫn gọi tới được bằng cách trỏ tên miền của nó về 127.0.0.1.
+  // Trình duyệt luôn kèm Origin khi gửi POST; cầu stdio, tunnel và script trên máy thì không.
+  if (request.headers.origin !== undefined && !LOCAL_ORIGIN.test(request.headers.origin)) return response.status(403).json({ jsonrpc: "2.0", error: { code: -32000, message: "Origin not allowed." }, id: null });
   const explicitTransport=headerValue(request.headers["x-nhd-transport"]);
   const userAgent=(headerValue(request.headers["user-agent"])||"").toLowerCase();
   const kind:HarnessTransport=explicitTransport==="stdio-proxy"?"stdio-proxy":userAgent.includes("tunnel-client")?"openai-secure-tunnel":"local-http";
@@ -482,7 +500,7 @@ app.post("/api/sbce/secret", async(request,response) => {
 });
 app.get("/api/health/live", (_request, response) => response.json({ ok:true, service:"ChatGPT Workstation MCP Bridge", version:VERSION, instanceId:config.instanceId, port:config.port, runtime:runtimeLifecycle.status(), at:new Date().toISOString() }));
 app.get("/api/health/fast", (_request, response) => response.json(healthSnapshot.snapshot()));
-app.get("/api/harnesses", (_request, response) => response.json(harnessConnections.status()));
+app.get("/api/harnesses", (_request, response) => response.json({ ...harnessConnections.status(), modern: modernSeen() }));
 app.post("/api/health/fast/refresh", async (_request, response) => { try { response.json(await healthSnapshot.refresh()); } catch(error){ response.status(503).json({ error:error instanceof Error ? error.message : String(error), snapshot:healthSnapshot.snapshot() }); } });
 app.get("/api/health", async (_request, response) => {
   const [officeStatus, screenStatus, desktopStatus, browserStatus, pdfStatus] = await Promise.all([
@@ -951,7 +969,7 @@ app.post("/api/setup/cloudflare/provision", async(request,response) => {
     try {
       config.tunnelEnabled=true;
       saveConfig(config);
-      await tunnel.start(); // Supervisor reloads saved Cloudflare config on /start.
+      await tunnel.start(true); // Supervisor reloads saved Cloudflare config on /start.
       startRequested=true;
     } catch(error) {
       config.tunnelEnabled=false;

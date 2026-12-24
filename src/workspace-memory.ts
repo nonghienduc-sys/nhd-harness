@@ -196,6 +196,8 @@ type WorkspaceChatMessageRow = {
   updated_at: string;
 };
 
+const SCRATCH_FOLDER = /[\\/](?:_tmp|_nhd_tmp|tmp|temp)[\\/]/i;
+
 export class WorkspaceContextService {
   readonly dbPath: string;
   private readonly db: DatabaseSync;
@@ -915,6 +917,16 @@ export class WorkspaceContextService {
     } finally {
       scopeGuard.releaseEphemeral();
     }
+  }
+
+  /**
+   * v0.41.1: ghi nhận một tệp vừa được fs_apply_* ghi, chỉ khi nó nằm trong một dự án đã biết. Trước đây tệp ngoài mọi dự án rơi vào
+   * dự án mở gần nhất, nên kết quả rà Fanpage thành "tài liệu đang làm" của dự án không liên quan. Tệp nháp cũng không phải tài liệu đang làm.
+   */
+  recordFileWrite(path: string, kind: "write" | "move", taskRunId?: string) {
+    const root = this.rootForLocation(path);
+    if (!root || !path.toLowerCase().startsWith(root.toLowerCase()) || SCRATCH_FOLDER.test(path.slice(root.length))) return null;
+    return this.recordWorkingState(root, { path, operation: `fs_${kind}`, status: "verified", artifact: path, source: `fs_apply_${kind}` }, taskRunId);
   }
 
   dailyProgress(rootInput?: string, dateInput?: string) {

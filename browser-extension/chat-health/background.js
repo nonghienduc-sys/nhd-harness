@@ -87,7 +87,7 @@ async function sendDomPulse(payload, tab) {
 async function sendDomResult(payload, imageResult = false) { return jsonFetch(imageResult ? '/api/coc-coc-bridge/image-result' : '/api/coc-coc-bridge/result', { method: 'POST', body: JSON.stringify(payload || {}) }); }
 async function closeDomTab(tabId) { if (Number.isInteger(tabId)) { try { await jsonFetch('/api/coc-coc-bridge/tab-closed', { method: 'POST', body: JSON.stringify({ tabId }) }); } catch {} } }
 
-function tabMeta(tab) { return { tabId: tab.id, windowId: tab.windowId, url: tab.url || '', title: tab.title || '', active: Boolean(tab.active), pinned: Boolean(tab.pinned), audible: Boolean(tab.audible), status: tab.status || '', incognito: Boolean(tab.incognito), discarded: Boolean(tab.discarded) }; }
+function tabMeta(tab) { return { tabId: tab.id, windowId: tab.windowId, url: tab.url || '', title: tab.title || '', active: Boolean(tab.active), pinned: Boolean(tab.pinned), audible: Boolean(tab.audible), status: tab.status || '', incognito: Boolean(tab.incognito), discarded: Boolean(tab.discarded), ...(tab.frozen ? { frozen: true } : {}) }; }
 async function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
 // Fixed CDP operations for explicit media attachment; no caller-supplied script.
@@ -565,7 +565,7 @@ async function executeSaveImage(command, tabId) {
   try {
     const tab = await chrome.tabs.get(tabId);
     const invalidTabReason = tab => tab.discarded ? 'tab_discarded' : !/^https?:\/\//i.test(tab.url || '') ? 'tab_not_http' : tab.url !== p.expectedUrl ? 'url_changed' : null;
-    const invalid = invalidTabReason(tab);
+    const invalid = invalidTabReason(tab) || (tab.frozen && await isAsleep(tab) ? 'tab_frozen' : null);
     if (invalid) return fail('image_read_failed',invalid);
     if (command.expiresAt && command.expiresAt <= Date.now()) return fail('image_read_failed','expired');
     release = await protectTab(tab);
@@ -1592,6 +1592,12 @@ async function restoreDiscardable(tabId) {
   protectedTabs.delete(tabId);
 }
 
+// 0.5.47: Chrome 132+ freezes background tabs. The page stays loaded but runs nothing, so a DOM
+// command would only wait out its timeout. Agent tabs are woken through their own debugger hold;
+// a user tab wakes only when the user opens it, so say so at once.
+const FROZEN_TAB = 'tab_sleeping: Chrome đang cho tab này ngủ nên trang không trả lời. Mở lại địa chỉ đó bằng withTab(url, ...) rồi đọc, hoặc bỏ qua tab này.';
+async function isAsleep(tab) { return !isOwnedAgentTab(tab, await getAgentWindow()); }
+
 function commandError(error) {
   const message = String(error?.message || error);
   return /^(tab_sleeping|bridge_missing|page_slow|unsaved_changes|close_not_confirmed):/.test(message) ? message : 'page_slow: ' + message;
@@ -1604,6 +1610,10 @@ async function executeDomCommand(command) {
   catch (error) { throw new Error('bridge_missing: ' + String(error?.message || error)); }
   if (tab.discarded) throw new Error('tab_sleeping: Cốc Cốc tab is discarded.');
   if (!/^https?:\/\//i.test(tab.url || '')) throw new Error('bridge_missing: Cốc Cốc DOM bridge accepts HTTP/HTTPS pages only.');
+  if (tab.frozen && await isAsleep(tab)) {
+    if (command.type !== 'page_info') throw new Error(FROZEN_TAB);
+    return { id: command.id, ok: true, result: { title: tab.title || '', url: tab.url || '', readyState: tab.status || '', visibilityState: 'hidden', focused: false, frozen: true, agentWindow: false } };
+  }
   const release = await protectTab(tab);
   await ensureAgentVisibleIfOwned(tabId);
   const message = { type: 'NHD_COC_COC_DOM_EXEC', command };

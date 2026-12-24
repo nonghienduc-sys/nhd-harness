@@ -32,6 +32,9 @@ export type RagWatchOptions = {
   debounceMs?: number; rescanMs?: number; maxQueue?: number;
   watchFn?: typeof watch;
 };
+/** Lỗi do chính nội dung tệp: đọc lại cũng hỏng y như vậy cho tới khi tệp đổi. Sửa phần đọc tệp thì tăng FAILED_RULES để thử lại hết. */
+const CONTENT_ERROR = /requires OCR|exceeds \S+ characters|No valid chunks|Invalid PDF structure/i;
+const FAILED_RULES = 1;
 const nowIso = () => new Date().toISOString();
 const inside = (root: string, full: string) => {
   const rel = relative(root, full);
@@ -53,6 +56,9 @@ export class ProjectRagWatcher {
   private readonly maxQueue: number;
   private readonly watchFn: typeof watch;
   private idleWaiters: Array<() => void> = [];
+  /** v0.41.1: tệp không nạp được và dấu cỡ:giờ sửa của nó, giữ qua lần khởi động lại. Trước đây 33 tệp quét ảnh bị đọc lại sau mỗi lần khởi động. */
+  private readonly unreadable = new Map<string, string>();
+  private unreadableChanged = false;
 
   constructor(private readonly rag: RagLike, private readonly options: RagWatchOptions) {
     this.debounceMs = options.debounceMs ?? 4000;
@@ -63,6 +69,7 @@ export class ProjectRagWatcher {
 
   /** Restore persisted projects (called once at startup). Invalid entries are skipped, not deleted. */
   restore() {
+    this.readUnreadable();
     for (const project of this.readState()) {
       try { this.start(project, false); } catch (error) { this.options.store.audit("project_rag_watch_restore", "failure", { root: project.root, error: String((error as Error)?.message ?? error) }); }
     }
@@ -137,7 +144,7 @@ export class ProjectRagWatcher {
     if (!existsSync(root)) throw new Error("Project directory does not exist.");
     project = { ...project, root };
     this.projects.set(root, project);
-    const rt: ProjectRuntime = this.runtime.get(root) ?? { watcher: null, mode: "off", lastSyncAt: null, lastEventAt: null, ingested: 0, unchanged: 0, removed: 0, failed: 0, errors: [], failedSig: new Map() };
+    const rt: ProjectRuntime = this.runtime.get(root) ?? { watcher: null, mode: "off", lastSyncAt: null, lastEventAt: null, ingested: 0, unchanged: 0, removed: 0, failed: 0, errors: [], failedSig: new Map([...this.unreadable].filter(([path]) => inside(root, path))) };
     this.runtime.set(root, rt);
     const onEvent = (type: string, filename: string | Buffer | null) => {
       rt.lastEventAt = nowIso();
@@ -224,6 +231,7 @@ export class ProjectRagWatcher {
       }
     } finally {
       this.running = false;
+      this.writeUnreadable();
       this.maybeIdle();
     }
   }
@@ -257,6 +265,7 @@ export class ProjectRagWatcher {
       return;
     }
     if (job.kind === "remove") {
+      this.markUnreadable(job.path!, null);
       const result = await this.rag.remove(job.root, job.path!);
       const removed = Number(result?.removed_chunks ?? 0);
       if (removed > 0) { rt.removed++; this.options.store.audit("project_rag_auto_remove", "success", { projectRoot: job.root, source: job.path, chunks: removed }); }
@@ -267,11 +276,13 @@ export class ProjectRagWatcher {
     try {
       const result = await this.rag.index(job.root, job.path!);
       rt.failedSig.delete(job.path!);
+      this.markUnreadable(job.path!, null);
       if (result?.unchanged) { rt.unchanged++; return; }
       rt.ingested++;
       this.options.store.audit("project_rag_auto_ingest", "success", { projectRoot: job.root, source: job.path, chunks: result?.chunks, actor: "rag-watch" });
     } catch (error) {
       rt.failedSig.set(job.path!, sig);
+      this.markUnreadable(job.path!, CONTENT_ERROR.test(String((error as Error)?.message ?? error)) ? sig : null);
       rt.failed++;
       this.options.store.audit("project_rag_auto_ingest", "failure", { projectRoot: job.root, source: job.path, error: String((error as Error)?.message ?? error).slice(0, 300), actor: "rag-watch" });
       this.recordError(job.root, job.path!, error);
@@ -289,6 +300,32 @@ export class ProjectRagWatcher {
     if (this.rescanTimer || this.rescanMs <= 0) return;
     this.rescanTimer = setInterval(() => { for (const root of this.projects.keys()) this.push({ kind: "sync", root }); }, this.rescanMs);
     (this.rescanTimer as any).unref?.();
+  }
+
+  private get unreadablePath() { return this.options.statePath.replace(/\.json$/i, "") + "-unreadable.json"; }
+
+  private markUnreadable(path: string, sig: string | null) {
+    if ((this.unreadable.get(path) ?? null) === sig) return;
+    if (sig === null) this.unreadable.delete(path); else this.unreadable.set(path, sig);
+    this.unreadableChanged = true;
+  }
+
+  private readUnreadable() {
+    try {
+      const data = JSON.parse(readFileSync(this.unreadablePath, "utf8"));
+      if (data?.rules !== FAILED_RULES) return;
+      for (const [path, sig] of Object.entries(data.files ?? {})) if (typeof sig === "string") this.unreadable.set(path, sig);
+    } catch { /* chưa có tệp, hoặc hỏng: chỉ là phải thử lại một lần */ }
+  }
+
+  private writeUnreadable() {
+    if (!this.unreadableChanged) return;
+    this.unreadableChanged = false;
+    try {
+      const temp = this.unreadablePath + ".tmp";
+      writeFileSync(temp, JSON.stringify({ rules: FAILED_RULES, files: Object.fromEntries(this.unreadable) }), "utf8");
+      renameSync(temp, this.unreadablePath);
+    } catch { /* không ghi được thì lần khởi động sau thử lại, như trước */ }
   }
 
   private readState(): WatchedProject[] {
