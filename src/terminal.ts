@@ -191,8 +191,7 @@ export class TerminalService {
     const criticalConfirmation: string | null = null;
     const requestedTimeoutSeconds = Math.min(Math.max(timeoutSeconds, 1), 1800);
     const effectiveTimeoutSeconds = requestedTimeoutSeconds;
-    const launchMode = inspection.standaloneScriptPath ? "utf8_encoded_script" : /[^\x00-\x7F]/.test(command) ? "utf8_encoded_command" : "command";
-    const pending = this.store.createPending("terminal", { command, cwd: workdir, timeoutSeconds: effectiveTimeoutSeconds, requestedTimeoutSeconds, launchMode, standaloneScriptPath: inspection.standaloneScriptPath, risk, riskScore: assessment.score, riskLevel: assessment.level, confirmationMode: effectiveConfirmationMode, riskReasons: assessment.reasons, commandHash, criticalConfirmation, environment: executionEnvironment, taskRunId: taskRunId ?? null, wordCleanup, taskAuthorizationId: taskAuthorization?.id ?? null }, commandHash);
+    const pending = this.store.createPending("terminal", { command, cwd: workdir, timeoutSeconds: effectiveTimeoutSeconds, requestedTimeoutSeconds, standaloneScriptPath: inspection.standaloneScriptPath, risk, riskScore: assessment.score, riskLevel: assessment.level, confirmationMode: effectiveConfirmationMode, riskReasons: assessment.reasons, commandHash, criticalConfirmation, environment: executionEnvironment, taskRunId: taskRunId ?? null, wordCleanup, taskAuthorizationId: taskAuthorization?.id ?? null }, commandHash);
     this.store.audit("terminal_preview", "pending", { actionId: pending.id, cwd: workdir, risk, riskScore: assessment.score, riskLevel: assessment.level, confirmationMode: assessment.confirmationMode, riskReasons: assessment.reasons, command: redact(command) });
     const advice = /\.docx\b/i.test(inspection.text) && /Document\s*\(|python-docx|from\s+docx\b|\.save\s*\(/i.test(inspection.text)
       ? "Với văn bản theo mẫu hãy dùng doc_from_template + doc_format_check."
@@ -214,7 +213,6 @@ export class TerminalService {
       environmentNames: Object.keys(executionEnvironment).sort(),
       timeoutSeconds: effectiveTimeoutSeconds,
       requestedTimeoutSeconds,
-      launchMode,
       terminalPolicy: "standard",
       taskRunId: taskRunId ?? null,
       taskAuthorizationId: taskAuthorization?.id ?? null,
@@ -310,10 +308,8 @@ export class TerminalService {
       return result;
     }
     const result = await new Promise<Record<string, unknown>>((resolvePromise) => {
-      const launchMode = String(pending.payload.launchMode ?? "utf8_encoded_command");
       const standaloneScriptPath = pending.payload.standaloneScriptPath == null ? null : String(pending.payload.standaloneScriptPath);
-      const launch = this.buildPowerShellLaunch(command, cwd, launchMode, standaloneScriptPath);
-      const child = this.spawnProcess("powershell.exe", launch.args, {
+      const child = this.spawnProcess("powershell.exe", this.powerShellArgs(command, cwd, standaloneScriptPath), {
         cwd,
         windowsHide: true,
         env: this.safeEnvironment(executionEnvironment),
@@ -437,7 +433,7 @@ export class TerminalService {
   private assertPowerShellPolicy(inspection: string) {
     if (isOpenAccess(this.config)) return;
     if (/(?:^|[^A-Za-z0-9_-])(?:Invoke-Expression|IEX)(?:\s|$|\()/im.test(inspection)) {
-      throw new Error("POWERSHELL_POLICY_BLOCKED: Invoke-Expression/IEX is not allowed. Use a direct command or a standalone UTF-8 .ps1 file; the terminal runner will execute standalone scripts via -EncodedCommand.");
+      throw new Error("POWERSHELL_POLICY_BLOCKED: Invoke-Expression/IEX is not allowed. Use a direct command or a standalone UTF-8 .ps1 file; the terminal runner reads it as UTF-8 and runs it.");
     }
   }
 
@@ -459,19 +455,19 @@ export class TerminalService {
     return { application, paths, source: "terminal_com_fallback" };
   }
 
-  private buildPowerShellLaunch(command: string, cwd: string, launchMode: string, standaloneScriptPath: string | null) {
-    if (launchMode === "command") {
-      return { args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-Command", UTF8_PREAMBLE + command] };
-    }
+  /**
+   * v0.41.2: always -Command. The command line is UTF-16, so Vietnamese survives as it is. Windows holds back a process
+   * whose -EncodedCommand it has not seen before for 2 to 5 s, and spawn() holds all of Harness for that long.
+   */
+  private powerShellArgs(command: string, cwd: string, standaloneScriptPath: string | null): string[] {
     let body = command;
-    if (launchMode === "utf8_encoded_script" && standaloneScriptPath) {
+    if (standaloneScriptPath) {
       const resolved = this.files.resolvePath(isAbsolutePath(standaloneScriptPath) ? standaloneScriptPath : resolvePath(cwd, standaloneScriptPath));
       body = readFileSync(resolved, "utf8").replace(/^\uFEFF/, "");
       assertPaymentAction(body, "command");
       this.assertPowerShellPolicy(body);
     }
-    const encoded = Buffer.from(UTF8_PREAMBLE + body, "utf16le").toString("base64");
-    return { args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-EncodedCommand", encoded] };
+    return ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-Command", UTF8_PREAMBLE + body];
   }
 
   cancel(runId: string) {

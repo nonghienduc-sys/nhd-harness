@@ -13,7 +13,7 @@ import { assertPaymentTool } from "./payment-policy.js";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { repairToolArgs } from "./code-run-args.js";
-import { HELPERS_BOOTSTRAP, installedChromeMajors, MAX_WAIT_MS, valueShape } from "./code-run-helpers.js";
+import { HELPERS_BOOTSTRAP, installedChromeMajors, valueShape } from "./code-run-helpers.js";
 import { SANDBOX_EXTRAS_BOOTSTRAP } from "./code-run-sandbox.js";
 import { resolveNodeRunner } from "./sbce-verify.js";
 
@@ -472,7 +472,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
         schedule(() => runCall(m.id, index, call, args, m.own === true ? "own" : m.keep === true ? "keep" : undefined, m.paged === true));
       } else if (m.type === "wait") {
         // Không chiếm chỗ lệnh song song và không tính vào max_calls; trần thời gian chung vẫn áp dụng.
-        const ms = Math.min(MAX_WAIT_MS, Math.max(0, Number(m.ms) || 0));
+        const ms = Math.max(0, Number(m.ms) || 0);
         if (ms > timeoutMs - (Date.now() - started) - 1_000) reserve(ms + 5_000);
         const left = timeoutMs - (Date.now() - started);
         // Chờ quá phần thời gian còn lại thì chắc chắn quá giờ: báo ngay thay vì treo đến hết giờ.

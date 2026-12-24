@@ -31,9 +31,9 @@ Ví dụ các cấu trúc phức tạp như table/shape/header/footer/field/cont
 
 ## PowerShell UTF-8 runner
 
-Terminal dùng hybrid launch để tránh overhead không cần thiết: command ASCII thông thường giữ `-Command` trực tiếp; command có Unicode và mọi standalone `.ps1` dùng UTF-16LE Base64 `-EncodedCommand` với preamble UTF-8 cho stdin/stdout.
+Từ 0.41.2 mọi command, kể cả có Unicode, và mọi standalone `.ps1` đi bằng `-Command` với preamble UTF-8 cho stdin/stdout. Dòng lệnh của Windows vốn là UTF-16 nên tiếng Việt giữ nguyên. Không dùng `-EncodedCommand`: mỗi lệnh mới kiểu đó bị trình diệt virus giữ lại 2 đến 5 giây, và cả Harness đứng theo.
 
-Standalone `.ps1` fallback được Node đọc bằng UTF-8 trước, loại BOM nếu có, rồi chính nội dung script được encode trực tiếp vào `-EncodedCommand`. Vì vậy Windows PowerShell không tự đọc file và không còn cơ hội diễn giải UTF-8 không BOM thành ANSI.
+Standalone `.ps1` fallback được Node đọc bằng UTF-8 trước, loại BOM nếu có, rồi chính nội dung script được truyền vào `-Command`. Vì vậy Windows PowerShell không tự đọc file và không còn cơ hội diễn giải UTF-8 không BOM thành ANSI.
 
 Để giữ runner xác định, `.ps1` chỉ được phép gọi như một standalone script không đối số, ví dụ:
 

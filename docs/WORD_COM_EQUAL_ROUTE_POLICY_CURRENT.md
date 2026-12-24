@@ -21,7 +21,7 @@ This change does **not** bypass MCP safety controls. The following remain in for
 - Task-scoped authorization rules.
 - `Invoke-Expression` / `IEX` remain blocked.
 - Standalone PowerShell script runner restrictions remain in force to avoid quoting/encoding ambiguity.
-- UTF-8-safe `EncodedCommand` behavior remains in force.
+- Commands and standalone `.ps1` files are read as UTF-8 and passed through `-Command`.
 - Ambiguous or failed actions are not automatically replayed.
 
 ## Route selection

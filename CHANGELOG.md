@@ -1,3 +1,10 @@
+## 0.41.2 (24/12/2026)
+
+- Một tab Chrome treo giữa lệnh không còn kẹt mãi. Trước đây hàng đợi của tab đó chờ câu trả lời không bao giờ tới: lệnh đóng tab cũng xếp sau nên tab nằm lại, và Tiện ích tưởng mình đang bận nên không tự nạp bản mới. Gặp thật ngày 24/12: một tab tìm kiếm kẹt từ 11:41, tới đêm Tiện ích của hồ sơ Chrome đó vẫn ở bản cũ. Nay lệnh đóng chạy ngay khi lệnh trước hết hạn, lệnh khác chờ thêm 30 giây để không chen vào chữ đang gõ dở. Tiện ích 0.5.48.
+- wait(ms) chờ đúng số mili giây được xin, miễn còn trong giờ của script (timeout_ms, tối đa 10 phút). Trước đây quá 60 giây thì lặng lẽ cắt còn 60 giây, nên script đọc trang khi trang chưa xong. Trong 2.407 lần chờ thật có 5 lần bị cắt như vậy.
+- Lệnh PowerShell có chữ tiếng Việt chạy nhanh hơn 2 đến 5 giây và không còn làm cả Harness đứng theo. Trước đây lệnh có dấu đi bằng -EncodedCommand; gặp lệnh kiểu này lần đầu thì Windows giữ lại để quét, mà Harness mở tiến trình ngay trên luồng chính nên mọi AI khác cũng phải chờ. Đo trên máy: 16 lệnh có dấu chặn tổng cộng 80 giây, nay dưới 6 giây, kết quả giống hệt. Từ 10/12 tới nay có 454 lệnh như vậy. Lệnh có dấu dài trên khoảng 12.000 ký tự trước đây không mở được (ENAMETOOLONG), nay chạy được. Sửa tệp Word, Excel đang mở cũng đi đường mới.
+- Script đọc được kết quả công cụ dưới vài tên AI hay đoán: content cho text, exitCode cho code, matches cho passages, result cho ket_qua. Trước đây nhận undefined mà không có báo gì.
+
 ## 0.41.1 (24/12/2026)
 
 Sửa các lỗi lộ ra khi thử lại mọi nhóm tool trên bản 0.41.0, và một hướng mới để Claude khỏi tốn lượt hỏi thăm việc dài.

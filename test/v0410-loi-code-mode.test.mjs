@@ -152,6 +152,15 @@ test("hàm bù không mở đường ra khỏi hộp cát", async () => {
   assert.deepEqual([...new Set(r.value)], ["undefinedundefined"]);
 });
 
+test("kết quả đọc được dưới tên AI hay đoán, mà JSON và Object.keys không đổi", async () => {
+  const real = { fs_read: { text: "chữ" }, fs_list: { entries: [{ name: "a" }] }, terminal_execute: { stdout: "ra", code: 3 }, coc_coc_tab: { items: [], tabs: [], text: "t", content: "của tool" } };
+  const deps = { checkTool: async () => null, callTool: async name => out(real[name]) };
+  const r = await runCodeScript({ code: `const [doc, ds, lenh, tab] = [await tools.fs_read({path:"a"}), await tools.fs_list({path:"a"}), await tools.terminal_execute({command:"a"}), await tools.coc_coc_tab({action:"list"})];
+    return { doan: [doc.content, lenh.exitCode, lenh.exit_code, tab.content, (ds.items || ds).entries.length], that: JSON.stringify(doc) + Object.keys(ds) + JSON.stringify({ ...lenh }) }` }, deps);
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(r.value, { doan: ["chữ", 3, 3, "của tool", 1], that: '{"text":"chữ"}entries{"stdout":"ra","code":3}' });
+});
+
 test("kết quả đọc được cả actionId lẫn action_id (7 trên 7 lượt chỉ đọc action_id đều hỏng)", async () => {
   const deps = { checkTool: async () => null, callTool: async name => out(name === "office_preview_export_pdf" ? { actionId: "a1", confirmationToken: "t" } : { tab_id: 5, tabs: [{ tabId: 6, title: "x" }], tab: { tabId: 7 } }) };
   const r = await script(`const p = await tools.office_preview_export_pdf({}); const t = await tools.coc_coc_tab({ action: "open" });

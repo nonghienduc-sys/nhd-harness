@@ -64,7 +64,7 @@ function fixture({ send = (_id, message) => success(message), tab = makeTab(), n
     await ready();
     nextResponse = cmds;
     await run('pollOnce()');
-    await run('Promise.all([...tabQueues.values()])');
+    await run('Promise.all([...tabQueues.values()].map(turn => turn.work))');
     return responses.at(-1);
   };
   const pulse = async cmds => {

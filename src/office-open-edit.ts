@@ -153,8 +153,7 @@ Done @{ ok = $true; via = 'office_dang_mo'; app = 'excel'; found = $true; replac
 export type OpenEditRunner = (script: string, specB64: string, timeoutMs: number) => Promise<string>;
 
 const defaultRunner: OpenEditRunner = (script, specB64, timeoutMs) => new Promise((done, fail) => {
-  const encoded = Buffer.from(script, "utf16le").toString("base64");
-  execFile("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], {
+  execFile("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
     windowsHide: true,
     timeout: timeoutMs,
     maxBuffer: 4 * 1024 * 1024,

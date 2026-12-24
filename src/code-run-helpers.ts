@@ -8,8 +8,6 @@ import { redactSecrets } from "./sbce-core.js";
 import { redact } from "./security.js";
 import { TOOL_FACADES } from "./tool-facades.js";
 
-export const MAX_WAIT_MS = 60_000;
-
 /** Tools that only read. retry() refuses anything else, because repeating a write can send twice. */
 export const RETRYABLE_TOOLS = [
   "coc_coc_browsers", "coc_coc_status", "coc_coc_inspect", "browser_status", "browser_inspect",
@@ -274,7 +272,7 @@ export const HELPER_DOCS: Record<string, string> = {
   useTab: "useTab(tabId, browser?) gives the t object of withTab for a tab that is already open; it does not close it. Methods of t: help('withTab').",
   chromeId: "await chromeId() returns the browserId of the one Google Chrome, or of the preferred profile when several are connected.",
   retry: "await retry(name, args, {times=4, delay=700}) repeats a READ tool after a transient error (bridge_missing, page_slow, timeout). Refuses writes.",
-  wait: "await wait(ms) pauses up to 60000 ms; it cannot wait past the code_run time left.",
+  wait: "await wait(ms) pauses the script; it cannot wait past the code_run time left.",
   scripts: "await scripts.list('keyword') lists saved scripts; await scripts.ten_script(args) runs one; await scripts.save(ten, source, evidence) saves one.",
   last: "await last() returns the results of your last 3 finished code_run calls. Use it when an answer was lost (Bad Gateway, timeout) before running a script again.",
   job: "await job(async (args) => {...}, {args}) runs a long script in the background (code_job); then code_job_wait({job_id}).",

@@ -1677,6 +1677,16 @@ async function dispatchCommand(command) {
   await sendDomResult(result, command.type === 'browser_command' && command.payload?.action === 'save_image');
 }
 
+// 0.5.48: a page that hangs, or that Chrome freezes mid-command, never answers. One such tab used to hold its queue
+// for good: it could not even be closed, and this extension never saw itself idle enough to load its own update.
+// The server stops waiting at expiresAt, so a turn ends soon after that. Typing on a slow page may still be
+// finishing then, hence the grace; closing the tab has nothing to collide with and goes at once.
+const HUNG_GRACE_MS = 30000;
+function settledBy(work, at) {
+  let timer;
+  const late = new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, at - Date.now())); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
 const tabQueues = new Map();
 function queueCommand(command) {
   // Explicit native-dialog recovery can unblock a previously stalled command.
@@ -1685,10 +1695,14 @@ function queueCommand(command) {
     return dispatchCommand(command).catch(() => {});
   }
   const tabId = command.type === 'browser_command' || command.type === 'screenshot' ? Number(command.payload?.tabId ?? command.tabId) : command.tabId;
-  const previous = tabQueues.get(tabId) || Promise.resolve();
-  const work = previous.catch(() => {}).then(() => dispatchCommand(command));
-  tabQueues.set(tabId, work);
-  void work.catch(() => {}).finally(() => { if (tabQueues.get(tabId) === work) tabQueues.delete(tabId); });
+  const ahead = tabQueues.get(tabId);
+  const expiresAt = Math.max(ahead?.expiresAt || 0, command.expiresAt || Date.now() + 60000);
+  const closing = command.type === 'browser_command' && command.payload?.action === 'close_tab';
+  const turn = !ahead ? Promise.resolve() : closing ? settledBy(ahead.work, ahead.expiresAt) : ahead.work;
+  const work = turn.catch(() => {}).then(() => settledBy(dispatchCommand(command), expiresAt + HUNG_GRACE_MS));
+  const entry = { work, expiresAt };
+  tabQueues.set(tabId, entry);
+  void work.catch(() => {}).finally(() => { if (tabQueues.get(tabId) === entry) tabQueues.delete(tabId); });
   return work;
 }
 
@@ -1814,8 +1828,8 @@ chrome.tabs.onCreated.addListener(() => { void syncTabs().catch(() => {}); });
 // a harness release reaches Chrome without a manual click in chrome://extensions.
 async function reloadIfDiskVersionChanged() {
   try {
+    // Every command holds one of these two until it ends or its time is up.
     if (pulseReleases.size || tabQueues.size) return;
-    for (const state of protectedTabs.values()) if (state?.count > 0) return;
     const response = await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' });
     const disk = await response.json();
     const loaded = chrome.runtime.getManifest().version;

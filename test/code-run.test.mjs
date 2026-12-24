@@ -102,9 +102,9 @@ test("code_run: quá giờ thì nói rõ đang kẹt ở đâu; wait dài hơn p
   const looping = await runCodeScript({ timeoutMs: 1500, code: `await tools.ro_a({}); while (true) {}` }, fakeDeps());
   assert.match(looping.error, /Kẹt ở: (không có tool hay wait nào đang chạy: mã tự tính\/lặp sau khi tool ro_a xong|chưa gọi tool nào)/);
   const t0 = Date.now();
-  const longWait = await runCodeScript({ timeoutMs: 5000, code: `try { await wait(50000); return "da_cho"; } catch (e) { return String(e.message || e); }` }, fakeDeps());
+  const longWait = await runCodeScript({ timeoutMs: 5000, code: `try { await wait(90000); return "da_cho"; } catch (e) { return String(e.message || e); }` }, fakeDeps());
   assert.equal(longWait.ok, true);
-  assert.match(String(longWait.value), /wait\(50000\) dài hơn thời gian còn lại/);
+  assert.match(String(longWait.value), /wait\(90000\) dài hơn thời gian còn lại/);
   assert.ok(Date.now() - t0 < 4000);
   const shortWait = await runCodeScript({ timeoutMs: 5000, code: `await wait(200); return "da_cho"` }, fakeDeps());
   assert.equal(shortWait.value, "da_cho");

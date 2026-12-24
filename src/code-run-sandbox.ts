@@ -1,7 +1,6 @@
 // Phần bù cho vm context trống của code_run. AI viết theo thói quen Node/trình duyệt, còn context chỉ có ECMAScript:
 // setTimeout, Buffer, btoa, log hay gọi thẳng fs_list(...) đều ra ReferenceError (18 trên 411 lượt hỏng từ 13/12/2026).
 // Mọi thứ ở đây viết bằng JS thuần trong context: không nhận đối tượng nào của host, đồng hồ vẫn do tiến trình cha giữ.
-import { MAX_WAIT_MS } from "./code-run-helpers.js";
 
 /**
  * Chạy trong vm context sau HELPERS_BOOTSTRAP. `ask(m)` gửi thư cho tiến trình cha, `toolFn(name)` tạo hàm gọi công cụ.
@@ -11,14 +10,14 @@ export const SANDBOX_EXTRAS_BOOTSTRAP = String.raw`((ask, toolNames, toolFn) => 
   const define = (target, name, value) => Object.defineProperty(target, name, { value, enumerable: false, configurable: true, writable: true });
   const missing = (name, value) => { if (!(name in globalThis)) define(globalThis, name, value); };
 
-  // Đồng hồ: chờ bằng thư "wait" như wait(ms), mỗi thư tối đa ${MAX_WAIT_MS} ms. Hẹn lâu hơn phần giờ còn lại thì
+  // Đồng hồ: chờ bằng thư "wait" như wait(ms), mỗi thư tối đa một phút để clearTimeout còn kịp. Hẹn lâu hơn phần giờ còn lại thì
   // tiến trình cha từ chối: chờ ngắn dần tới sát hạn rồi chạy tiếp, để script còn kịp trả phần đã có.
   let timers = 0; const live = new Set();
   missing("setTimeout", (fn, ms = 0, ...args) => {
     if (typeof fn !== "function") throw new TypeError("setTimeout cần một hàm.");
     const id = ++timers; live.add(id);
     (async () => {
-      let left = Math.max(0, Number(ms) || 0), step = ${MAX_WAIT_MS};
+      let left = Math.max(0, Number(ms) || 0), step = 60000;
       do {
         const part = Math.min(left, step);
         try { await ask({ type: "wait", ms: part }); left -= part; }
@@ -131,6 +130,9 @@ export const SANDBOX_EXTRAS_BOOTSTRAP = String.raw`((ask, toolNames, toolFn) => 
 
   // Kết quả công cụ lẫn hai kiểu tên: xem trước trả actionId nhưng áp dụng lại đòi action_id; mở tab trả tab_id, liệt kê
   // tab trả tabId. Đọc kiểu nào cũng ra; tên phụ không hiện trong Object.keys, JSON hay {...r}.
+  // Tên AI hay đoán cho cùng một thứ cũng vậy: fs_read trả text, script đọc content thì trước đây nhận undefined.
+  // Không thêm items cho danh sách: script vẫn viết r.items || r rồi đọc entries ở bước sau.
+  const guesses = [["text", "content"], ["passages", "matches"], ["code", "exitCode"], ["code", "exit_code"], ["ket_qua", "result"]];
   const twins = new Map();
   const twin = (k) => {
     if (!twins.has(k)) twins.set(k, /^[a-z]\w*_[a-z0-9]\w*$/.test(k) ? k.replace(/_+([a-z0-9])/g, (_, c) => c.toUpperCase())
@@ -142,6 +144,7 @@ export const SANDBOX_EXTRAS_BOOTSTRAP = String.raw`((ask, toolNames, toolFn) => 
   return (value) => {
     if (!isRow(value)) return value;
     both(value);
+    for (const [real, guess] of guesses) if (real in value && !(guess in value)) define(value, guess, value[real]);
     for (const part of Object.values(value)) for (const row of Array.isArray(part) ? part : [part]) if (isRow(row)) both(row);
     return value;
   };
