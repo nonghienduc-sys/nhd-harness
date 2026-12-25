@@ -83,4 +83,9 @@ try{
 } finally {
   if($proc -and -not $proc.HasExited){try{Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue}catch{}}
   foreach($n in $names){[Environment]::SetEnvironmentVariable($n,$old[$n],'Process')}
+  # Passed: drop the smoke data (about 26 MB per release). Failed: keep it so the logs can be read.
+  if($ok){
+    if($proc){[void]$proc.WaitForExit(5000)}
+    for($i=0;$i -lt 20 -and (Test-Path -LiteralPath $dataDir);$i++){Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue;if(Test-Path -LiteralPath $dataDir){Start-Sleep -Milliseconds 250}}
+  }
 }
