@@ -56,6 +56,7 @@ __pycache__/
 /scripts/*
 !/scripts/admin-document-layout-fixture.mjs
 !/scripts/admin-docx-backend.mjs
+!/scripts/antigravity-long-chat.mjs
 !/scripts/atomic-release.mjs
 !/scripts/audit-summary.mjs
 !/scripts/build-admin-skill-registry.mjs
