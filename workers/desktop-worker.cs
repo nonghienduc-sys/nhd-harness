@@ -265,10 +265,16 @@ namespace NhdPc
         [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
         [DllImport("user32.dll")] public static extern bool GetKeyboardState(byte[] s);
         [DllImport("user32.dll")] public static extern bool SetKeyboardState(byte[] s);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SetPropW(IntPtr h, string name, IntPtr v);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetPropW(IntPtr h, string name);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr RemovePropW(IntPtr h, string name);
         [DllImport("user32.dll")] public static extern short GetKeyState(int vk);
         [DllImport("user32.dll")] public static extern uint MapVirtualKeyW(uint code, uint type);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern short VkKeyScanW(char c);
         [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr h);
+        [DllImport("user32.dll")] static extern IntPtr SetActiveWindow(IntPtr h);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowExW(int ex, string cls, string name, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+        [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr h, int i);
         [DllImport("user32.dll")] public static extern int SetWindowLongW(IntPtr h, int i, int v);
         [DllImport("user32.dll")] public static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
@@ -336,6 +342,39 @@ namespace NhdPc
         }
         /** Chờ ứng dụng làm xong những thông điệp vừa gửi. Mỗi lần nó hỏi hàng đợi là một lượt gửi này đi qua, mà WinForms và MFC hỏi hai lần cho một thông điệp. */
         public static void Flush(IntPtr h, int posted = 1) { IntPtr r; for (int i = 0; i < Math.Min(posted, 400) * 2 + 2; i++) if (SendMessageTimeoutW(h, 0, IntPtr.Zero, IntPtr.Zero, 2, 1500, out r) == IntPtr.Zero) return; }
+        /**
+         * Cho luồng giao diện của ứng dụng thôi giữ một cửa sổ đang hoạt động, đúng như khi người dùng chuyển sang ứng dụng khác. Trả false khi không làm được.
+         * Gõ vào một cửa sổ nền làm luồng của nó coi cửa sổ ấy là đang hoạt động. Còn để vậy mà cửa sổ bị thu nhỏ thì lần mở ra sau, dù là lệnh mở không kích hoạt, nó vẫn nhảy lên trước mặt người dùng.
+         * SetActiveWindow(NULL) không có tác dụng, nên trao cho một cửa sổ ẩn của chính bộ điều khiển rồi tách hai luồng ra.
+         */
+        public static bool Calm(IntPtr h)
+        {
+            uint pid, them = GetWindowThreadProcessId(h, out pid), me = GetCurrentThreadId(); var g = new GUITHREAD(); g.size = Marshal.SizeOf(typeof(GUITHREAD)); IntPtr r;
+            if (!GetGUIThreadInfo(them, ref g) || GetWindowThreadProcessId(GetForegroundWindow(), out pid) == them) return false; if (g.active == IntPtr.Zero) return true;
+            if (SendMessageTimeoutW(h, 0, IntPtr.Zero, IntPtr.Zero, 2, 1000, out r) == IntPtr.Zero) return false; // đang kẹt: nối hai luồng vào thì kẹt theo
+            IntPtr spare = CreateWindowExW(0x80, "Static", "", 0x80000000, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); if (spare == IntPtr.Zero) return false;
+            try { if (!AttachThreadInput(me, them, true)) return false; try { SetActiveWindow(spare); } finally { AttachThreadInput(me, them, false); } } finally { DestroyWindow(spare); }
+            return GetGUIThreadInfo(them, ref g) && g.active == IntPtr.Zero;
+        }
+        /** Lớp cửa sổ có giữ cờ UISF_ACTIVE không: WinForms, Win32, Office có; WPF tự xử lý nên không. */
+        static readonly Dictionary<string, bool> echoes = new Dictionary<string, bool>();
+        static long Cue(IntPtr h) { IntPtr r; return SendMessageTimeoutW(h, 0x129, IntPtr.Zero, IntPtr.Zero, 2, 1500, out r) == IntPtr.Zero ? -1 : r.ToInt64() & 4; }
+        /**
+         * Chờ ứng dụng lấy hết những thông điệp đã xếp hàng, bằng một dấu mốc xếp sau cùng mà hỏi lại được từ ngoài: cờ UISF_ACTIVE, không vẽ gì khác đi, gọi hai lần thì trở về như cũ.
+         * Đếm lượt như Flush không đủ với Excel, Word: lúc bận chúng ngó hàng đợi nhiều lần rồi mới lấy phím ra. null: cửa sổ không giữ dấu mốc; false: quá hạn mà ứng dụng chưa lấy tới.
+         */
+        public static bool? Drain(IntPtr h, int ms)
+        {
+            string cls = Class(h).Split(';')[0]; if (cls.StartsWith("HwndWrapper[")) return null; bool known, echo; lock (echoes) known = echoes.TryGetValue(cls, out echo); if (known && !echo) return null;
+            long was = Cue(h); if (was < 0) return false; if (!Post(h, 0x128, (was == 0 ? 1 : 2) | 4 << 16, 0)) return false; int asks = 0;
+            for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < ms; asks++)
+            {
+                long now = Cue(h); if (now >= 0 && now != was) { if (!known) lock (echoes) echoes[cls] = true; return true; }
+                if (!known && asks > 2000 && sw.ElapsedMilliseconds > 500) { lock (echoes) echoes[cls] = false; return null; }
+                if (known && asks > 50 || now < 0) Thread.Sleep(1);
+            }
+            return false;
+        }
     }
 
     /** Một cửa sổ cấp cao nhất. */
@@ -413,7 +452,7 @@ namespace NhdPc
         static void Loop()
         {
             Worker.Dpi(); Win.MSG m; Win.PeekMessageW(out m, IntPtr.Zero, 0, 0, 0); thread = Win.GetCurrentThreadId();
-            Win.EventProc front = delegate(IntPtr hook, uint ev, IntPtr h, int obj, int child, uint th, uint time) { Hold.Changed(h); if (Win.GetForegroundWindow() == h) Lift.Drop(h); }; Win.SetWinEventHook(3, 3, IntPtr.Zero, front, 0, 0, 2); up.Set();
+            Win.EventProc front = delegate(IntPtr hook, uint ev, IntPtr h, int obj, int child, uint th, uint time) { Hold.Changed(h); if (Win.GetForegroundWindow() == h) { Stage.Taken(h); Lift.Drop(h); } }; Win.SetWinEventHook(3, 3, IntPtr.Zero, front, 0, 0, 2); up.Set();
             proc = delegate(IntPtr hook, uint ev, IntPtr h, int obj, int child, uint th, uint time)
             {
                 if (obj == -9 || obj == -8) return; // con trỏ chuột và dấu nhắc nhấp nháy
@@ -482,16 +521,86 @@ namespace NhdPc
         public void Dispose() { Check(); lock (live) live.Remove(this); }
     }
 
+    /**
+     * Ghi ngay trên cửa sổ rằng nó vốn thế nào và tiến trình nào đang mượn, để bộ điều khiển bị tắt ngang (hết bộ nhớ, bị tắt theo Harness) thì bộ chạy sau trả lại được.
+     * Thiếu chỗ này, cửa sổ Zalo của người dùng từng kẹt lại trong suốt: bấm vào thanh tác vụ mà không thấy gì (25/12/2026).
+     */
+    public static class Loan
+    {
+        const string By = "NhdBy", Since = "NhdSince", Ex = "NhdEx", At = "NhdAt", Small = "NhdSmall", Awake = "NhdAwake"; static readonly string[] all = { Ex, At, Small, Awake, Since, By };
+        static readonly int me = Process.GetCurrentProcess().Id; static readonly long born = Process.GetCurrentProcess().StartTime.ToFileTimeUtc();
+        /** Thư mục đặt tệp báo cho Harness: tệp mang mã một tiến trình đã tắt nghĩa là còn cửa sổ phải trả lại. */
+        public static string Marks = ""; static readonly HashSet<IntPtr> held = new HashSet<IntPtr>();
+        static string Mark(int pid) { return Path.Combine(Marks, "nhd-cua-so-" + pid + ".txt"); }
+        static void Put(IntPtr h, string name, long value)
+        {
+            lock (held) if (held.Add(h) && held.Count == 1 && Marks != "") try { File.WriteAllText(Mark(me), ""); } catch (Exception) { }
+            Win.SetPropW(h, Since, (IntPtr)born); Win.SetPropW(h, By, (IntPtr)me); Win.SetPropW(h, name, (IntPtr)value);
+        }
+        /** Sắp đổi kiểu cửa sổ, và dời chỗ nếu có. Số 0 nghĩa là không có, nên mọi giá trị đều được cộng thêm cho khác 0. */
+        public static void Lifted(IntPtr h, int ex, bool moved, RECT was) { if (moved) Put(h, At, (was.left + 100000L) * 1000000 + was.top + 100000); Put(h, Ex, 1L << 32 | (uint)ex); }
+        public static void Opened(IntPtr h) { Put(h, Small, 1); }
+        public static void Woken(IntPtr h) { Put(h, Awake, 1); }
+        public static void Lowered(IntPtr h) { foreach (string name in new[] { Ex, At }) Win.RemovePropW(h, name); End(h); }
+        public static void Slept(IntPtr h) { Win.RemovePropW(h, Awake); End(h); }
+        public static void Closed(IntPtr h) { Win.RemovePropW(h, Small); End(h); }
+        static void End(IntPtr h)
+        {
+            foreach (string name in new[] { Ex, Small, Awake }) if (Win.GetPropW(h, name) != IntPtr.Zero) return;
+            Win.RemovePropW(h, By); Win.RemovePropW(h, Since); lock (held) if (held.Remove(h) && held.Count == 0 && Marks != "") try { File.Delete(Mark(me)); } catch (Exception) { }
+        }
+        static bool Alive(int pid, long since) { try { using (var p = Process.GetProcessById(pid)) return since == 0 || Math.Abs(p.StartTime.ToFileTimeUtc() - since) < 10000000; } catch (Exception) { return false; } }
+        /** Trả lại những cửa sổ mà một bộ điều khiển khác mượn rồi tắt ngang. Bộ ấy còn chạy thì để yên. */
+        public static void Heal()
+        {
+            Win.EnumWindows(delegate(IntPtr h, IntPtr l)
+            {
+                long by = Win.GetPropW(h, By).ToInt64(); if (by == 0 || Alive((int)by, Win.GetPropW(h, Since).ToInt64())) return true;
+                long ex = Win.GetPropW(h, Ex).ToInt64(), at = Win.GetPropW(h, At).ToInt64(); bool front = Win.GetForegroundWindow() == h; if (Win.GetPropW(h, Small) != IntPtr.Zero && !front) Win.ShowWindow(h, 7);
+                if (ex != 0)
+                {
+                    Win.SetWindowPos(h, (IntPtr)(-2), at == 0 ? 0 : (int)(at / 1000000 - 100000), at == 0 ? 0 : (int)(at % 1000000 - 100000), 0, 0, 0x211 | (at == 0 ? 2u : 0));
+                    Win.SetLayeredWindowAttributes(h, 0, 255, 2); Win.SetWindowLongW(h, -20, unchecked((int)(uint)(ex & 0xffffffff))); Win.RedrawWindow(h, IntPtr.Zero, IntPtr.Zero, 0x485);
+                }
+                if (Win.GetPropW(h, Awake) != IntPtr.Zero && !front) Stage.Calm(h);
+                foreach (string name in all) Win.RemovePropW(h, name); return true;
+            }, IntPtr.Zero);
+            if (Marks != "") try { foreach (string f in Directory.GetFiles(Marks, "nhd-cua-so-*.txt")) { int pid; if (int.TryParse(Regex.Match(Path.GetFileName(f), @"\d+").Value, out pid) && pid != me && !Alive(pid, 0)) File.Delete(f); } } catch (Exception) { }
+        }
+    }
+
+    /**
+     * Ứng dụng còn đang làm hay đã nghỉ, đo bằng thời gian bộ xử lý của nó và mọi tiến trình con.
+     * Chromium dựng trang ở một tiến trình riêng: cửa sổ vẫn trả lời ngay và không báo gì, trong khi trang còn cả hàng phím chưa nhận.
+     */
+    class Toil
+    {
+        readonly List<Process> all = new List<Process>(); readonly Stopwatch clock = Stopwatch.StartNew(); double cpu, at;
+        public Toil(uint pid)
+        {
+            var kin = new HashSet<uint> { pid }; var map = Win.Processes(); for (int had = 0; had != kin.Count; ) { had = kin.Count; foreach (var x in map) if (kin.Contains(x.Value.Key)) kin.Add(x.Key); }
+            foreach (uint id in kin) try { all.Add(Process.GetProcessById((int)id)); } catch (Exception) { } cpu = Sum(); at = clock.Elapsed.TotalMilliseconds;
+        }
+        double Sum() { double sum = 0; foreach (var p in all) try { sum += p.TotalProcessorTime.TotalMilliseconds; } catch (Exception) { } return sum; }
+        /** Phần của một nhân đã dùng kể từ lần hỏi trước. */
+        public double Share() { double sum = Sum(), now = clock.Elapsed.TotalMilliseconds, part = (sum - cpu) / Math.Max(1, now - at); cpu = sum; at = now; return part; }
+    }
+
     /** Đưa một cửa sổ lên trên cùng trong chốc lát mà người dùng không thấy (gần như trong suốt) và không mất tiêu điểm, rồi trả về đúng chỗ cũ. */
     class Lift : IDisposable
     {
         static readonly List<Lift> live = new List<Lift>(); readonly IntPtr h, above; readonly int ex; readonly RECT was; readonly uint move = 2; bool done;
-        Lift(IntPtr top, bool through, int dx, int dy)
+        Lift(IntPtr top, bool through, int dx, int dy, int? real = null)
         {
-            h = top; Win.GetWindowRect(top, out was); ex = Win.GetWindowLongW(top, -20); if (dx != 0 || dy != 0) move = 0;
+            h = top; Win.GetWindowRect(top, out was); ex = real ?? Win.GetWindowLongW(top, -20); if (dx != 0 || dy != 0) move = 0;
             for (above = Win.GetWindow(top, 3); above != IntPtr.Zero && ((Win.GetWindowLongW(above, -20) & 8) != 0 || !Win.IsWindowVisible(above)); ) above = Win.GetWindow(above, 3);
-            lock (live) live.Add(this); Win.SetWindowLongW(top, -20, ex | 0x80000 | (through ? 0x20 : 0)); Win.SetLayeredWindowAttributes(top, 0, 1, 2); Win.SetWindowPos(top, (IntPtr)(-1), was.left + dx, was.top + dy, 0, 0, 0x211 | move);
+            lock (live) live.Add(this); Loan.Lifted(top, ex, move == 0, was); Win.SetWindowLongW(top, -20, through ? Clear(top, ex) : ex | 0x80000); Win.SetLayeredWindowAttributes(top, 0, 1, 2); Win.SetWindowPos(top, (IntPtr)(-1), was.left + dx, was.top + dy, 0, 0, 0x211 | move);
         }
+        /**
+         * Trong suốt, chuột đi xuyên qua, và không được nhận tiêu điểm: người dùng vừa đóng hay thu nhỏ cửa sổ của họ thì Windows trao tiêu điểm cho cửa sổ trên cùng, lúc ấy chính là cửa sổ đang nâng.
+         * Kiểu không nhận tiêu điểm làm mất nút trên thanh tác vụ, nên cửa sổ có nút thì phải kèm kiểu bắt buộc có nút.
+         */
+        static int Clear(IntPtr top, int ex) { return ex | 0x08080020 | (Win.GetWindow(top, 4) == IntPtr.Zero && (ex & 0x80) == 0 ? 0x40000 : 0); }
         /** Cửa sổ đã trong suốt hay luôn nằm trên cùng thì không làm được. */
         static bool Can(IntPtr top) { return (Win.GetWindowLongW(top, -20) & 0x80008) == 0 && !Win.IsIconic(top); }
         /** Không còn điểm nào của cửa sổ lộ ra trên màn hình. */
@@ -540,12 +649,22 @@ namespace NhdPc
         public static bool Here(IntPtr top) { lock (live) foreach (var x in live) if (x.h == top && x.move == 0) return true; return false; }
         /** Chromium bị che ngay lúc mở thì không dựng trang: cho nó nghĩ mình đang hiện. Cú bấm của người dùng vẫn đi xuyên qua. */
         public static Lift Show(IntPtr top) { return Can(top) ? new Lift(top, true, 0, 0) : null; }
+        /** Cửa sổ đang thu nhỏ: làm trong suốt trước rồi mới mở ra, kẻo nó hiện lên màn hình người dùng trong chốc lát. */
+        public static Lift Open(IntPtr top)
+        {
+            int ex = Win.GetWindowLongW(top, -20); if ((ex & 0x80008) != 0) { Start.Restore(top); return null; }
+            Loan.Lifted(top, ex, false, new RECT()); Win.SetWindowLongW(top, -20, Clear(top, ex)); Win.SetLayeredWindowAttributes(top, 0, 1, 2); Start.Restore(top); return new Lift(top, true, 0, 0, ex);
+        }
+        /** Đã trả lại, kể cả khi do người dùng vừa mở cửa sổ. */
+        public bool Over { get { return done; } }
         public void Dispose()
         {
-            lock (live) { if (done) return; done = true; live.Remove(this); } if (!Win.IsWindow(h)) return; Win.SetWindowPos(h, (IntPtr)(-2), was.left, was.top, 0, 0, 0x211 | move); if (above != IntPtr.Zero && Win.IsWindow(above)) Win.SetWindowPos(h, above, 0, 0, 0, 0, 0x213);
+            lock (live) { if (done) return; done = true; live.Remove(this); } if (!Win.IsWindow(h)) { Loan.Lowered(h); return; } Win.SetWindowPos(h, (IntPtr)(-2), was.left, was.top, 0, 0, 0x211 | move);
+            // Người dùng vừa tự mở đúng cửa sổ này thì để nó ở trên, không trả về dưới những cửa sổ khác.
+            if (above != IntPtr.Zero && Win.IsWindow(above) && Win.GetForegroundWindow() != h) Win.SetWindowPos(h, above, 0, 0, 0, 0, 0x213);
             // Hộp thoại mở ra đúng lúc cửa sổ đang được nâng cũng nằm trên cùng: đưa xuống theo, nằm ngay trên cửa sổ của nó.
             if (own && above != IntPtr.Zero && Win.IsWindow(above)) { var with = Top.Group(h); for (int i = with.Count - 1; i >= 0; i--) if (with[i].h != h && with[i].cls != "#32768") { Win.SetWindowPos(with[i].h, (IntPtr)(-2), 0, 0, 0, 0, 0x213); Win.SetWindowPos(with[i].h, above, 0, 0, 0, 0, 0x213); } }
-            Win.SetLayeredWindowAttributes(h, 0, 255, 2); Win.SetWindowLongW(h, -20, ex); Win.RedrawWindow(h, IntPtr.Zero, IntPtr.Zero, 0x485);
+            Win.SetLayeredWindowAttributes(h, 0, 255, 2); Win.SetWindowLongW(h, -20, ex); Win.RedrawWindow(h, IntPtr.Zero, IntPtr.Zero, 0x485); Loan.Lowered(h);
         }
         /** Trả lại mọi cửa sổ đang nâng: khi tiến trình này tắt, hoặc khi người dùng vừa mở đúng cửa sổ đó. */
         public static void Drop(IntPtr only) { Lift[] all; lock (live) all = live.ToArray(); foreach (var x in all) if (only == IntPtr.Zero || x.h == only) x.Dispose(); }
@@ -558,35 +677,50 @@ namespace NhdPc
         static readonly Dictionary<IntPtr, Held> on = new Dictionary<IntPtr, Held>(); static Timer tick;
         static long Now { get { return Stopwatch.GetTimestamp() * 1000 / Stopwatch.Frequency; } }
         static IntPtr Page(IntPtr main) { uint pid; return Top.ChildOf(main, "Chrome_RenderWidgetHostHWND", out pid); }
-        public static void Enter(IntPtr main)
+        /** Cửa sổ đang thu nhỏ cũng được mở ra để làm việc rồi thu nhỏ lại: xong việc thì màn hình của người dùng như chưa có gì. */
+        public static void Enter(IntPtr main, bool restore)
         {
-            IntPtr page = Page(main); if (page == IntPtr.Zero) return; bool wait = false;
+            bool web = Win.Class(main).StartsWith("Chrome_WidgetWin_"), wait = false;
             lock (on)
             {
-                Held h; on.TryGetValue(main, out h);
-                if ((h == null || h.lift == null) && Lift.Covered(main)) { if (h == null) on[main] = h = new Held(); if (Win.IsIconic(main)) { h.iconic = true; Start.Restore(main); } h.lift = Lift.Show(main); wait = true; }
+                Held h; on.TryGetValue(main, out h); if (h != null && h.lift != null && h.lift.Over) h.lift = null;
+                // Đang thu nhỏ thì Chromium gỡ khung chứa trang ra khỏi cửa sổ, nên khi đó nhận ra nó bằng lớp của chính cửa sổ.
+                if (Win.IsIconic(main) && (web || restore))
+                {
+                    if (h == null) on[main] = h = new Held(); h.iconic = true; Loan.Opened(main);
+                    // Người dùng thu nhỏ nó giữa chừng: trả lại hết rồi mượn lại từ đầu.
+                    if (h.awake) { Calm(main); h.awake = false; Loan.Slept(main); } if (h.lift != null) { h.lift.Dispose(); h.lift = null; }
+                    if (web) h.lift = Lift.Open(main); else Start.Restore(main); wait = web;
+                }
+                else if (web && (h == null || h.lift == null) && Page(main) != IntPtr.Zero && Lift.Covered(main)) { if (h == null) on[main] = h = new Held(); h.lift = Lift.Show(main); wait = true; }
                 if (h == null) return; h.users++; Tick();
             }
             // Khung chứa trang chỉ hiện lại khi Chromium đã nhận ra cửa sổ đang hiện.
-            for (int i = 0; wait && i < 75 && !Win.IsWindowVisible(page); i++) Thread.Sleep(20);
+            for (int i = 0; wait && i < 75 && !Win.IsWindowVisible(Page(main)); i++) Thread.Sleep(20);
         }
+        /** Người dùng vừa tự mở cửa sổ này: từ giờ nó là của họ, đừng thu nhỏ lại nữa. */
+        public static void Taken(IntPtr main) { lock (on) { Held h; if (!on.TryGetValue(main, out h) || !h.iconic) return; h.iconic = false; } Loan.Closed(main); }
         static void Tick() { if (tick == null) tick = new Timer(delegate { Sweep(false); }, null, 500, 500); }
-        public static void Leave(IntPtr main) { lock (on) { Held h; if (on.TryGetValue(main, out h)) { if (h.users > 0) h.users--; h.until = Now + 3000; } } }
+        public static void Leave(IntPtr main) { lock (on) { Held h; if (on.TryGetValue(main, out h)) { if (h.users > 0) h.users--; h.until = Now + (h.iconic && h.lift == null ? 60000 : 3000); } } }
         /**
          * Phím và chuột gửi vào nền làm trang tưởng cửa sổ đang có tiêu điểm, và cứ tưởng vậy mãi: Zalo khi đó coi tin mới đến là đã xem, không báo cho người dùng.
          * Nên báo hẳn hoi cho riêng nó là có tiêu điểm trước khi gõ, rồi báo thôi khi việc xong. Cửa sổ người dùng đang dùng không đổi.
          */
         public static void Wake(IntPtr top, bool again = false)
         {
-            if (top == IntPtr.Zero || Win.GetForegroundWindow() == top || !Win.Class(top).StartsWith("Chrome_WidgetWin_")) return;
-            lock (on) { Held h; if (!on.TryGetValue(top, out h)) { on[top] = h = new Held(); Tick(); } h.until = Math.Max(h.until, Now + 20000); if (h.awake && !again) return; h.awake = true; }
+            if (top == IntPtr.Zero || Win.GetForegroundWindow() == top || Win.IsIconic(top) || !Win.Class(top).StartsWith("Chrome_WidgetWin_")) return;
+            lock (on) { Held h; if (!on.TryGetValue(top, out h)) { on[top] = h = new Held(); Tick(); } h.until = Math.Max(h.until, Now + 20000); if (h.awake && !again) return; h.awake = true; Loan.Woken(top); }
             Tell(top, 1);
         }
         static void Tell(IntPtr top, int active) { IntPtr r; Win.SendMessageTimeoutW(top, 6, (IntPtr)active, IntPtr.Zero, 2, 1500, out r); }
+        public static void Calm(IntPtr top) { if (!Win.Calm(top)) Tell(top, 0); }
         static void Sweep(bool all)
         {
             var done = new List<KeyValuePair<IntPtr, Held>>(); lock (on) foreach (var x in new List<KeyValuePair<IntPtr, Held>>(on)) if (all || x.Value.users <= 0 && Now > x.Value.until) { on.Remove(x.Key); done.Add(x); }
-            foreach (var x in done) { if (x.Value.awake && Win.GetForegroundWindow() != x.Key) Tell(x.Key, 0); if (x.Value.lift != null) x.Value.lift.Dispose(); if (x.Value.iconic && Win.GetForegroundWindow() != x.Key) Win.ShowWindow(x.Key, 7); }
+            // Trả hình dạng cửa sổ trước: lúc tắt chỉ có chưa tới một giây, mà câu báo thôi tiêu điểm có thể phải chờ ứng dụng.
+            // Vốn thu nhỏ thì thu nhỏ lại trong lúc còn trong suốt, để không thoáng hiện lên màn hình.
+            foreach (var x in done) { if (x.Value.iconic && Win.IsWindow(x.Key) && Win.GetForegroundWindow() != x.Key) Win.ShowWindow(x.Key, 7); if (x.Value.lift != null) x.Value.lift.Dispose(); if (x.Value.iconic) Loan.Closed(x.Key); }
+            foreach (var x in done) if (x.Value.awake) { if (Win.GetForegroundWindow() != x.Key) Calm(x.Key); Loan.Slept(x.Key); }
         }
         public static void End() { Sweep(true); Lift.Drop(IntPtr.Zero); }
     }
@@ -721,7 +855,15 @@ namespace NhdPc
             for (int k = 0, m = kids.get_Length(); k < m; k++) Levels(kids.GetElement(k), n.i, n.host, n.top, all, seen, s, until, max);
         }
 
+        /** Hộp thoại mở ra hay đóng lại đúng lúc đang đọc thì danh sách cửa sổ lấy lúc đầu không còn đúng: đọc lại một lần. */
         public static Snap Look(IntPtr main, bool full = false)
+        {
+            bool open = Win.IsWindowEnabled(main); var s = Read(main, full);
+            if (Win.IsWindow(main) && Win.IsWindowEnabled(main) != open) s = Read(main, full);
+            else if (s.nodes.Exists(delegate(Node n) { return !s.tops.Exists(delegate(Top t) { return t.h == n.top; }); })) s.tops = Top.Group(main);
+            return Keep(s);
+        }
+        static Snap Read(IntPtr main, bool full)
         {
             var sw = Stopwatch.StartNew(); var s = new Snap(); s.main = main; s.nodes = new List<Node>(); s.tops = Top.Group(main); var seen = new HashSet<IntPtr>(); bool part; lock (heavy) part = !full && (heavy.Contains(main) || Win.Rows(main) > LISTMAX);
             // Hộp thoại đang mở dở: cửa sổ chính đã khóa mà hộp chưa hiện. Chờ nó hiện, kẻo đọc ra một cửa sổ khóa mà không biết vì sao.
@@ -753,7 +895,7 @@ namespace NhdPc
                 }
             Refine(s.nodes); s.ms = sw.ElapsedMilliseconds;
             if (!part && s.ms > 1000 && s.nodes.Count > 300) lock (heavy) { if (heavy.Count > 100) heavy.Clear(); heavy.Add(main); }
-            return Keep(s);
+            return s;
         }
         static Snap Keep(Snap s) { lock (snaps) { s.id = ++nextId; snaps.AddFirst(s); while (snaps.Count > 12) snaps.RemoveLast(); } return s; }
         /** Tìm mọi điều khiển có chữ này trong tên hay giá trị, kể cả dòng đang khuất, mà không phải đọc cả cây. */
@@ -898,8 +1040,20 @@ namespace NhdPc
         /** Đọc lại đúng một điều khiển. */
         public static Node Fresh(Node n)
         {
-            try { var x = Make(n.e.BuildUpdatedCache(one)); x.host = n.host; x.top = n.top; x.i = n.i; x.parent = n.parent; x.label = n.label; if (n.name == "" && x.Box && x.Native) x.name = ""; return x; }
-            catch (COMException) { throw new Exception("STALE: điều khiển này không còn trên cửa sổ."); }
+            // Điều khiển đã mất: có khi BuildUpdatedCache báo ngay, có khi vẫn trả về một phần tử mà đọc thuộc tính nào cũng lỗi.
+            Node x = null; try { x = Make(n.e.BuildUpdatedCache(one)); } catch (COMException) { if (n.rich) try { x = Heir(n); } catch (COMException) { } }
+            if (x == null) throw new Exception("STALE: điều khiển này không còn trên cửa sổ.");
+            x.host = n.host; x.top = n.top; x.i = n.i; x.parent = n.parent; x.label = n.label; if (n.name == "" && x.Box && x.Native) x.name = ""; return x;
+        }
+        /** Trang web dựng lại khung soạn thành một khung khác: Zalo làm vậy mỗi lần xuống dòng. Khung thay nó có cùng mã (hay cùng kiểu) và nằm chồng lên chỗ cũ. */
+        static Node Heir(Node n)
+        {
+            if (n.aid == "" && n.cls == "") return null; var hit = ui.ElementFromHandle(n.top).FindAllBuildCache(4, n.aid != "" ? ui.CreatePropertyCondition(AID, n.aid) : ui.CreatePropertyCondition(CLS, n.cls), one); Node best = null;
+            for (int i = 0; i < hit.get_Length(); i++)
+            {
+                var x = Make(hit.GetElement(i)); if (!x.rich || Math.Abs(x.r.left - n.r.left) > 60 || x.r.top > n.r.bottom + 60 || x.r.bottom < n.r.top - 60) continue; if (best == null || x.focus && !best.focus) best = x;
+            }
+            if (best != null) { n.e = best.e; n.r = best.r; } return best;
         }
         public static T Pattern<T>(Node n, int id) where T : class { try { return n.e.GetCurrentPattern(id) as T; } catch (COMException) { return null; } catch (InvalidCastException) { return null; } }
         public static string AllText(Node n, int max)
@@ -951,16 +1105,16 @@ namespace NhdPc
         {
             Exception err = null; var done = new ManualResetEvent(false); var before = new HashSet<IntPtr>(); foreach (var t in Top.Group(main)) before.Add(t.h); bool enabled = Win.IsWindowEnabled(main);
             var th = new Thread(delegate() { Worker.Dpi(); try { work(); } catch (Exception x) { err = x; } done.Set(); }); th.IsBackground = true; th.Start();
-            for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < 5000; ) { if (done.WaitOne(sw.ElapsedMilliseconds < 200 ? 10 : 40)) { if (err != null) Took(err, main, before); return; } if (sw.ElapsedMilliseconds > 60 && Opened(main, before, enabled)) return; }
+            for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < 5000; ) { if (done.WaitOne(sw.ElapsedMilliseconds < 200 ? 10 : 40)) { if (err != null) Took(err, main, before, enabled); return; } if (sw.ElapsedMilliseconds > 60 && Opened(main, before, enabled)) return; }
             throw new Exception("SLOW: đã gửi lệnh nhưng ứng dụng 5 giây chưa trả lời, có thể vẫn đang chạy. Đọc lại cửa sổ trước khi bấm nữa.");
         }
 
-        /** Nút biến mất đúng lúc bấm. Có cửa sổ hay hộp thoại vừa đóng theo thì cú bấm đã có tác dụng ("Don't Save" của Word đóng luôn cả cửa sổ); không thì chưa rõ, và không được tự bấm lại. */
-        static void Took(Exception err, IntPtr main, HashSet<IntPtr> before)
+        /** Nút biến mất đúng lúc bấm, hay ứng dụng mải làm nên chưa trả lời. Có cửa sổ, hộp thoại vừa đóng hay mở theo thì cú bấm đã có tác dụng ("Don't Save" của Word đóng luôn cả cửa sổ, "Enable Editing" của Excel thay cửa sổ khác); không thì chưa rõ, và không được tự bấm lại. */
+        static void Took(Exception err, IntPtr main, HashSet<IntPtr> before, bool wasEnabled)
         {
-            if (!Vanished(err)) throw err;
-            for (int i = 0; i < 20; i++, Thread.Sleep(25)) { if (!Win.IsWindow(main) || !Win.IsWindowVisible(main)) return; foreach (IntPtr h in before) if (!Win.IsWindow(h) || !Win.IsWindowVisible(h)) return; }
-            throw new Exception("LOST: nút này biến mất đúng lúc bấm, chưa chắc cú bấm đã có tác dụng. Đọc lại cửa sổ trước khi bấm nữa.");
+            bool slow = Ui.IsTimeout(err); if (!Vanished(err) && !slow) throw err;
+            for (int i = 0; i < (slow ? 160 : 20); i++, Thread.Sleep(25)) { if (!Win.IsWindow(main) || !Win.IsWindowVisible(main) || slow && Opened(main, before, wasEnabled)) return; foreach (IntPtr h in before) if (!Win.IsWindow(h) || !Win.IsWindowVisible(h)) return; }
+            throw new Exception(slow ? "SLOW: đã gửi lệnh nhưng ứng dụng chưa trả lời, có thể vẫn đang chạy. Đọc lại cửa sổ trước khi bấm nữa." : "LOST: nút này biến mất đúng lúc bấm, chưa chắc cú bấm đã có tác dụng. Đọc lại cửa sổ trước khi bấm nữa.");
         }
         public static bool Vanished(Exception x) { var c = x as COMException; uint code = c == null ? 0 : (uint)c.ErrorCode; return code == 0x80040201 || code == 0x800706BA || code == 0x800706BE || code == 0x80010108 || code == 0x80004005; }
 
@@ -1130,14 +1284,62 @@ namespace NhdPc
             }
             var v = n.canValue && !n.ro ? Ui.Pattern<IValue>(n, 10002) : null; if (n.fw == "WPF") text = text.Replace("\r\n", "\n").Replace("\n", "\r\n");
             if (v != null && !n.rich && !(n.fw == "Chrome" && n.type != 50004)) { Focus(n); v.SetValue(text); return "value"; }
+            // Gõ lại đúng thứ đang có thì lúc đọc không biết là chữ cũ hay chữ mới, mà cũng chẳng để làm gì.
+            if (n.rich && text != "" && Already(Now(n) as string, text)) return "type";
             if (!Focus(n)) throw new Exception("NOTEXT: ô này không nhận chữ khi cửa sổ ở nền.");
-            IntPtr h = Target(n); Chord(h, "CTRL+A"); if (text == "") { Chord(h, "DELETE"); return "type"; } Type(h, text, n.rich); return "type";
+            IntPtr h = Target(n); Chord(h, "CTRL+A"); if (text == "") { Chord(h, "DELETE"); return "type"; } Type(h, text, n.rich ? n : null, true); return "type";
         }
-        /** Gõ từng chữ. Trong chỗ soạn tin của ứng dụng web, Enter thường là gửi, nên xuống dòng bằng Shift+Enter. */
-        public static void Type(IntPtr h, string text, bool rich)
+        /** Khung soạn đang giữ sẵn đúng từng dòng này, kể cả dòng trống. */
+        static bool Already(string now, string text)
         {
-            var lines = text.Replace("\r\n", "\n").Split('\n');
-            for (int i = 0; i < lines.Length; i++) { if (i > 0) { if (rich) Chord(h, "SHIFT+ENTER"); else Win.Post(h, 0x102, 13, 1); } foreach (char c in lines[i]) Win.Post(h, 0x102, c, 1); Win.Flush(h, Math.Min(lines[i].Length, 400)); }
+            var a = (now ?? "").Replace("\r", "").TrimEnd('\n', ' ').Split('\n'); var b = text.Replace("\r", "").TrimEnd('\n', ' ').Split('\n'); if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (Ui.Clean(a[i]) != Ui.Clean(b[i])) return false; return true;
+        }
+        /** Gõ từng chữ. Trong chỗ soạn tin của ứng dụng web (note), Enter thường là gửi, nên xuống dòng bằng Shift+Enter. whole: chữ này thay hết chữ cũ trong khung. */
+        public static void Type(IntPtr h, string text, Node note, bool whole)
+        {
+            var lines = text.Replace("\r\n", "\n").Split('\n'); landed = false;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (note != null && Win.IsIconic(note.top)) return; // người dùng vừa thu nhỏ: trang ngừng nhận chữ, nơi gọi sẽ mở lại rồi gõ lại từ đầu
+                if (i > 0 && note == null) Win.Post(h, 0x102, 13, 1); else if (i > 0) { landed |= Came(note, whole ? string.Join("\n", lines, 0, i) : lines[i - 1], whole); int had = Breaks(note); Chord(h, "SHIFT+ENTER"); Until(note, 20000, delegate { return Breaks(note) > had && Ui.Has(note); }); }
+                // Hàng đợi của một cửa sổ chỉ chứa 10.000 thông điệp, quá thì chữ rơi: gõ từng đoạn, ứng dụng lấy hết rồi mới gõ tiếp.
+                for (int at = 0; at < lines[i].Length; at += 2000)
+                {
+                    int many = Math.Min(2000, lines[i].Length - at); for (int k = 0; k < many; k++) Win.Post(h, 0x102, lines[i][at + k], 1);
+                    if (many < 400 || Win.Drain(h, 20000) == null) Win.Flush(h, many);
+                }
+            }
+        }
+        static int Breaks(Node n) { int many = 0; try { foreach (char c in Ui.AllText(Ui.Fresh(n), 2000000)) if (c == '\n') many++; } catch (Exception) { } return many; }
+        /** Lần gõ này đã thấy những dòng đầu nằm trong khung soạn trước khi xuống dòng. */
+        [ThreadStatic] static bool landed;
+        /** Khung soạn đã nhận đủ những dòng vừa gõ: phím xuống dòng gửi sau đó mới không chen vào giữa hàng chữ còn đang chờ. */
+        static bool Came(Node n, string text, bool whole)
+        {
+            string want = Flat(text); bool yes = false; if (want == "") return false;
+            Until(n, 20000 + text.Length * 100, delegate { string now = Flat(Ui.AllText(Ui.Fresh(n), 2000000)); return yes = whole ? now == want : now.EndsWith(want, StringComparison.Ordinal); }); return yes;
+        }
+        /** Lần gõ trước đã rơi chữ: lần này đợi ứng dụng lâu hơn trước khi tin rằng nó đã nghỉ. */
+        [ThreadStatic] public static bool Patient;
+        /**
+         * Đợi một điều xảy ra trong khung soạn của ứng dụng web. Ứng dụng đã nghỉ mà vẫn chưa thấy thì thôi: có nơi đổi ":)" thành hình, có nơi không kể dòng trống ở cuối.
+         * Cần nhất là sau mỗi lần xuống dòng: Zalo dựng lại cả khung, mất hơn 0,1 giây, và chữ gõ đúng lúc ấy mất hết mà không báo gì.
+         */
+        static void Until(Node n, int most, Func<bool> done)
+        {
+            uint pid; Win.GetWindowThreadProcessId(n.top, out pid); Toil toil = null;
+            for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < most && !Win.IsIconic(n.top); )
+            {
+                Thread.Sleep(10); try { if (done()) return; } catch (Exception) { }
+                if (sw.ElapsedMilliseconds > (Patient ? 2500 : 400)) { if (toil == null) toil = new Toil(pid); Thread.Sleep(100); if (toil.Share() < 0.3) return; }
+            }
+        }
+        /** Đợi ô này thôi đổi và ứng dụng nghỉ hẳn: phím của lần gõ hỏng còn trong hàng đợi mà gõ lại ngay thì hai lần chen vào nhau. */
+        public static void Still(Node n, uint pid)
+        {
+            var toil = new Toil(pid); object seen = Now(n); int calm = 0;
+            for (var sw = Stopwatch.StartNew(); calm < 3 && sw.ElapsedMilliseconds < 10000; ) { Thread.Sleep(100); object now = Now(n); calm = toil.Share() < 0.3 && Equals(now, seen) ? calm + 1 : 0; seen = now; }
         }
         /** Ô chọn trên trang web: gõ tên mục khi ô đang đóng là chọn được, khỏi bung danh sách ra màn hình. */
         static bool WebChoose(Node n, string text)
@@ -1323,18 +1525,44 @@ namespace NhdPc
         static void Digits(Node n, string s) { foreach (char c in s) Win.Post(n.hwnd, 0x102, c, 1); Win.Flush(n.hwnd, s.Length); }
         static string Shown(IntPtr h) { var s = new StringBuilder(4000); IntPtr r; Win.GetText(h, 0x0D, (IntPtr)4000, s, 2, 1500, out r); return s.ToString(); }
         static string Flat(object o) { return Fold((o as string ?? "").Replace("\r", "").Trim('\n', ' ')); }
-        /** Chromium báo giá trị mới chậm hơn trang vài chục ms: đợi tới khi đọc lại đúng thứ vừa điền, quá nửa giây thì trả về thứ đang có. */
-        public static object Settled(Node n, string value)
+        /** Ô đang giữ đúng chữ vừa điền. */
+        public static bool Full(object now, string value) { return now is string && Flat(now) == Flat(value); }
+        /**
+         * Chromium báo giá trị mới chậm hơn trang vài chục ms: đợi tới khi đọc lại đúng thứ vừa điền.
+         * Quá nửa giây mà chưa đủ chữ thì xem ứng dụng còn đang xử lý hay đã nghỉ. Máy chậm thì trang có khi mất vài giây mới nhận hết hàng phím; tưởng chữ bị rơi rồi gõ lại là chữ chồng lên chữ.
+         */
+        public static object Settled(Node n, string value, uint pid)
         {
-            object now = Now(n); if (n.fw != "Chrome") return now;
-            for (int i = 0; i < 25 && now is string && Flat(now) != Flat(value); i++) { Thread.Sleep(20); now = Now(n); } return now;
+            object now = Now(n), seen = now; if (n.fw != "Chrome") return now; string want = Ui.Clean(value); Toil toil = null; double still = 0, most = Math.Min(90000, 30000 + value.Length * 100.0);
+            // Lúc đầu đòi đúng cả dấu và chữ hoa: chữ cũ có khi chỉ khác chữ mới ở mỗi cái dấu.
+            for (var sw = Stopwatch.StartNew(); now is string && Ui.Clean((string)now) != want && !(sw.ElapsedMilliseconds >= 500 && Full(now, value)) && sw.ElapsedMilliseconds < most; now = Now(n))
+            {
+                if (sw.ElapsedMilliseconds < 500) { Thread.Sleep(20); continue; }
+                if (toil == null) toil = new Toil(pid); Thread.Sleep(200); double share = toil.Share(); if (!Equals(seen, now)) { seen = now; still = 0; continue; }
+                // Nghỉ hẳn thì thôi sau 0,4 giây. Còn làm lai rai (ảnh động, đồng bộ) mà chữ không đổi thì 3 giây. Đang chạy hết sức thì đợi tiếp.
+                still = share > 0.7 ? 0 : still + 200; if (still >= (share > 0.15 ? 3000 : 400)) break;
+            }
+            return now;
         }
 
-        /** Trang web làm rơi chữ vừa gõ: ô ngày ra ngày khác, ô chữ chỉ còn đoạn cuối hoặc trống. */
+        /** Trang web làm rơi chữ vừa gõ: ô ngày ra ngày khác, ô chữ thiếu một đoạn ở đầu, ở cuối, một dòng ở giữa, hoặc trống. */
         public static bool Lost(Node n, string how, string value, object now)
         {
-            if (n.fw != "Chrome" || !(now is string)) return false; string a = Flat(now), b = Flat(value);
-            return how == "date" ? a != b : how == "type" && a.Length < b.Length && b.EndsWith(a, StringComparison.Ordinal);
+            if (n.fw != "Chrome" || !(now is string)) return false; string a = Flat(now), b = Flat(value); if (how == "date") return a != b; if (how != "type" || a.Length >= b.Length || !Within(a, b)) return false;
+            // Hụt vài ký tự ở giữa là ứng dụng đổi ":)" thành hình, không phải rơi chữ.
+            if (a.Length + 4 > b.Length && !b.EndsWith(a, StringComparison.Ordinal) && !b.StartsWith(a, StringComparison.Ordinal)) return false;
+            // Dòng đầu đã vào ô rồi biến mất thì không gõ lại: có khi nó đã được gửi đi, gõ lại là gửi hai lần.
+            var left = Rows((string)now); var want = Rows(value); if (want.Count > 1 && (left.Count == 0 ? landed : Gone(left, want) || !Within(left[0], want[0]))) throw new Exception("UNSURE: các dòng đầu không còn trong ô, có thể ứng dụng này coi xuống dòng là gửi và đã gửi chúng. Đọc lại màn hình trước khi làm tiếp, đừng điền lại.");
+            return true;
+        }
+        /** a là b bị rơi mất vài chữ, thứ tự còn nguyên. */
+        static bool Within(string a, string b) { int at = 0; for (int i = 0; i < b.Length && at < a.Length; i++) if (a[at] == b[i]) at++; return at == a.Length; }
+        static List<string> Rows(string s) { var rows = new List<string>(); foreach (string x in (s ?? "").Replace("\r", "\n").Split('\n')) if (Fold(x) != "") rows.Add(Fold(x)); return rows; }
+        /** Trong ô còn đúng những dòng cuối của chữ vừa gõ: các dòng đầu đã đi đâu mất ngay chỗ xuống dòng. */
+        static bool Gone(List<string> a, List<string> b)
+        {
+            if (a.Count >= b.Count) return false;
+            for (int i = 0; i < a.Count; i++) if (a[i] != b[b.Count - a.Count + i]) return false; return true;
         }
 
         public static string Set(Node n, string value, IntPtr main)
@@ -1395,14 +1623,18 @@ namespace NhdPc
             if (!ctrl && !shift && !alt) { Key(h, vk); Win.Flush(h, 2); return; }
             uint pid, them = Win.GetWindowThreadProcessId(h, out pid), me = Win.GetCurrentThreadId(); if (!Win.AttachThreadInput(me, them, true)) throw new Exception("KEY: ứng dụng không cho gửi phím tắt, có thể đang chạy quyền quản trị.");
             // Người dùng vừa gõ ở cửa sổ khác thì Windows còn nợ hàng đợi này một lần cập nhật phím, và lần đó xóa mất CTRL ta sắp đặt: hỏi một câu để nó cập nhật xong trước.
-            Win.GetKeyState(0x11); Win.Post(h, 0, 0, 0); Win.Flush(h, 2); var old = new byte[256]; Win.GetKeyboardState(old); bool lost;
+            Win.GetKeyState(0x11); bool? ready = Win.Drain(h, 20000); if (ready == false) { Win.AttachThreadInput(me, them, false); throw new Exception("BUSY: ứng dụng đang bận, 20 giây chưa nhận phím. Chưa gửi gì."); }
+            if (ready == null) { Win.Post(h, 0, 0, 0); Win.Flush(h, 2); } var old = new byte[256]; Win.GetKeyboardState(old); bool lost, late = false;
             try
             {
                 var s = (byte[])old.Clone(); s[0x10] = s[0xA0] = (byte)(shift ? 0x80 : 0); s[0x11] = s[0xA2] = (byte)(ctrl ? 0x80 : 0); s[0x12] = s[0xA4] = (byte)(alt ? 0x80 : 0); Win.SetKeyboardState(s);
                 int scan = (int)Win.MapVirtualKeyW((uint)vk, 0), ext = vk >= 33 && vk <= 46 ? 1 << 24 : 0; uint down = alt ? 0x104u : 0x100u, up = alt ? 0x105u : 0x101u; int a = alt ? 1 << 29 : 0;
-                Win.Post(h, down, vk, 1 | scan << 16 | ext | a); Win.Flush(h); var now = new byte[256]; Win.GetKeyboardState(now); lost = ctrl && now[0x11] < 0x80 || shift && now[0x10] < 0x80 || alt && now[0x12] < 0x80; Win.Post(h, up, vk, unchecked((int)0xC0000001) | scan << 16 | ext | a); Win.Flush(h);
+                Win.Post(h, down, vk, 1 | scan << 16 | ext | a);
+                // Nhả CTRL trước khi ứng dụng kịp lấy phím thì CTRL+S thành chữ "s" gõ vào ô.
+                if (ready == null) Win.Flush(h); else late = Win.Drain(h, 20000) == false && Win.IsWindow(h); var now = new byte[256]; Win.GetKeyboardState(now); lost = ctrl && now[0x11] < 0x80 || shift && now[0x10] < 0x80 || alt && now[0x12] < 0x80; Win.Post(h, up, vk, unchecked((int)0xC0000001) | scan << 16 | ext | a); Win.Flush(h);
             }
             finally { Win.SetKeyboardState(old); Win.AttachThreadInput(me, them, false); }
+            if (late) throw new Exception("UNSURE: ứng dụng bận hơn 20 giây nên không chắc đã nhận đủ " + text + ". Đọc lại cửa sổ trước khi gửi nữa.");
             if (lost) throw new Exception("UNSURE: người dùng bấm phím đúng lúc gửi " + text + ", không chắc ứng dụng nhận đủ. Đọc lại cửa sổ trước khi gửi nữa.");
         }
         /** Cửa sổ con đang giữ con trỏ gõ trong luồng của ứng dụng, không có thì cửa sổ chính. */
@@ -1701,6 +1933,26 @@ namespace NhdPc
         public static string File(Top t)
         {
             object win; try { return t.cls == "XLMAIN" ? (string)Get(Get(Active(t.h, out win, true), "Parent"), "FullName") : t.cls == "OpusApp" ? (string)Get(Document(t.h), "FullName") : ""; } catch (Exception) { return ""; }
+        }
+        /**
+         * Sau CTRL+S: chờ tài liệu tự nhận là đã lưu. Phím bị bỏ qua (con trỏ ở ngăn khác, ứng dụng vừa bận) thì lưu bằng lệnh của chính nó, kẻo tưởng đã lưu mà mất.
+         * null: không phải tài liệu Excel, Word đã có tệp, hay cửa sổ đang hỏi lại điều gì; khi đó đọc cửa sổ là rõ.
+         */
+        public static object Save(IntPtr main)
+        {
+            string cls = Win.Class(main); if (cls != "XLMAIN" && cls != "OpusApp") return null;
+            try
+            {
+                object win, doc = cls == "XLMAIN" ? Get(Active(main, out win), "Parent") : Document(main); if ((string)Get(doc, "Path") == "" || (bool)Get(doc, "ReadOnly")) return null;
+                for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < 1500; Thread.Sleep(60))
+                {
+                    if (!Win.IsWindowEnabled(main)) return null;
+                    if ((bool)Get(doc, "Saved")) { for (; cls == "OpusApp" && sw.ElapsedMilliseconds < 8000 && Num(Get(Get(doc, "Application"), "BackgroundSavingStatus")) > 0; Thread.Sleep(60)) { } return true; }
+                }
+                if (!Regex.IsMatch((string)Get(doc, "FullName"), @"\.(xls[xmb]|doc[xm])$", RegexOptions.IgnoreCase)) return false;
+                Do(doc, "Save"); return true;
+            }
+            catch (Exception) { return null; }
         }
         static object Named(object sheet, string name)
         {
@@ -2117,7 +2369,7 @@ namespace NhdPc
         public static bool Restore(IntPtr h)
         {
             if (!Win.IsIconic(h)) return false; uint pid; Win.GetWindowThreadProcessId(h, out pid); Pulse.Watch(pid);
-            using (new Hold(delegate(IntPtr f) { return f == h; })) { Win.ShowWindow(h, 4); Win.SetWindowPos(h, (IntPtr)1, 0, 0, 0, 0, 0x13); Pulse.Settle(pid, 80, 100, 1500); } return true;
+            using (new Hold(delegate(IntPtr f) { return f == h; })) { Win.Calm(h); Win.ShowWindow(h, 4); Win.SetWindowPos(h, (IntPtr)1, 0, 0, 0, 0, 0x13); Pulse.Settle(pid, 80, 100, 1500); } return true;
         }
     }
 
@@ -2130,7 +2382,7 @@ namespace NhdPc
 
         public static void Serve(TextReader input, TextWriter output, int idleMs)
         {
-            Win.Awake(); lastAsk = Stopwatch.GetTimestamp(); var json = new JavaScriptSerializer(); json.MaxJsonLength = int.MaxValue;
+            Win.Awake(); Dpi(); Loan.Heal(); lastAsk = Stopwatch.GetTimestamp(); var json = new JavaScriptSerializer(); json.MaxJsonLength = int.MaxValue;
             Say(output, new Dictionary<string, object> { { "kind", "ready" }, { "worker", "desktop" }, { "pid", Process.GetCurrentProcess().Id } });
             var idle = new Timer(delegate { if (busy == 0 && (Stopwatch.GetTimestamp() - Interlocked.Read(ref lastAsk)) * 1000.0 / Stopwatch.Frequency > idleMs) { Stage.End(); Environment.Exit(0); } }, null, 5000, 5000);
             for (string line; (line = input.ReadLine()) != null; )
@@ -2250,7 +2502,7 @@ namespace NhdPc
         /** Những cửa sổ của ứng dụng ngay trước lệnh cuối cùng làm trên một cửa sổ, để biết cửa sổ nào hiện ra sau đó. */
         sealed class Past
         {
-            public uint pid; public string cls, name; public long at = Stopwatch.GetTimestamp(); public HashSet<IntPtr> had; public readonly HashSet<IntPtr> told = new HashSet<IntPtr>(); public readonly Dictionary<IntPtr, long> late = new Dictionary<IntPtr, long>();
+            public uint pid; public string cls, name; public bool reading; public long at = Stopwatch.GetTimestamp(); public HashSet<IntPtr> had; public readonly HashSet<IntPtr> told = new HashSet<IntPtr>(); public readonly Dictionary<IntPtr, long> late = new Dictionary<IntPtr, long>();
             /** Cửa sổ tài liệu của Office chỉ được thay bằng cửa sổ của đúng tài liệu ấy. */
             public bool Paper { get { return cls == "XLMAIN" || cls == "OpusApp" || cls == "PPTFrameClass"; } }
             public static string First(string title) { return Regex.Split(title ?? "", @"\s+-\s+")[0].Trim(); }
@@ -2259,7 +2511,7 @@ namespace NhdPc
         static readonly Dictionary<IntPtr, Past> before = new Dictionary<IntPtr, Past>();
         static Past Mark(IntPtr main, uint pid, HashSet<IntPtr> now)
         {
-            var self = new Top(main); var p = new Past { pid = pid, cls = self.cls, name = Past.First(self.title), had = new HashSet<IntPtr>(now) };
+            var self = new Top(main); var p = new Past { pid = pid, cls = self.cls, name = Past.First(self.title), reading = self.title.Contains("Protected View"), had = new HashSet<IntPtr>(now) };
             lock (before)
             {
                 // Word chỉ đổi cửa sổ khi lệnh trước đã trả lời xong: cửa sổ hiện ra từ lúc đó mà chưa ai được báo thì trong 10 giây vẫn tính là mới.
@@ -2271,17 +2523,18 @@ namespace NhdPc
         /**
          * Cửa sổ vừa đóng sau một lệnh, và đúng một cửa sổ mới của cùng tiến trình hiện ra thay nó: Excel bỏ chế độ chỉ xem, màn đăng nhập nhường
          * cho cửa sổ chính. Còn cửa sổ khác của ứng dụng thì đó thường chỉ là một cửa sổ con vừa đóng: không chờ lâu.
+         * Bỏ chế độ chỉ xem thì Office chắc chắn mở lại tài liệu, có điều máy đang nặng thì mất tới 7 giây.
          */
         static Dictionary<string, object> Next(IntPtr old)
         {
             var r = new Dictionary<string, object>(); Past p; lock (before) if (!before.TryGetValue(old, out p)) return r;
-            if (!Past.Within(p.at, 15) || Win.IsWindow(old) && Win.IsWindowVisible(old)) return r;
+            if (!Past.Within(p.at, p.reading ? 40 : 15) || Win.IsWindow(old) && Win.IsWindowVisible(old)) return r;
             for (var sw = Stopwatch.StartNew(); ; Thread.Sleep(50))
             {
                 var born = new List<Top>(); bool left = false;
                 foreach (var t in Top.All()) if (t.pid == p.pid && t.IsApp && t.Main) { if (p.had.Contains(t.h)) left = true; else if (!p.Paper || t.cls == p.cls && Past.First(t.title) == p.name) born.Add(t); }
                 if (born.Count == 1 && sw.ElapsedMilliseconds > 100) { var t = born[0]; lock (Start.Mine) if (Start.Mine.Contains(old)) Start.Mine.Add(t.h); r["window"] = new Dictionary<string, object> { { "w", t.h.ToInt64() }, { "title", t.title }, { "app", t.App }, { "pid", t.pid } }; return r; }
-                if (sw.ElapsedMilliseconds > (left ? 500 : 3000)) return r; if (!left) try { using (Process.GetProcessById((int)p.pid)) { } } catch (ArgumentException) { return r; }
+                if (sw.ElapsedMilliseconds > (p.reading ? 15000 : left ? 500 : 3000)) return r; if (!left) try { using (Process.GetProcessById((int)p.pid)) { } } catch (ArgumentException) { return r; }
             }
         }
 
@@ -2296,21 +2549,26 @@ namespace NhdPc
             }
             if (op == "which") return Start.Which(Str(q, "file"), Str(q, "args"));
             if (op == "open") return Start.Open(Str(q, "file"), Str(q, "args"), Str(q, "dir"), Int(q, "ms", 15000));
+            if (op == "heal") { Loan.Heal(); return new Dictionary<string, object>(); }
             if (op == "next") return Next((IntPtr)Convert.ToInt64(q["w"], CultureInfo.InvariantCulture));
             IntPtr main = Hwnd(q); uint pid; Win.GetWindowThreadProcessId(main, out pid);
-            Stage.Enter(main); try { return On(op, q, main, pid); } finally { Stage.Leave(main); }
+            Stage.Enter(main, Yes(q, "restore")); try { return On(op, q, main, pid); } finally { Stage.Leave(main); }
         }
-        /** rest: chờ tới khi ứng dụng có gì đổi, tối đa chừng ấy. calm: chờ tới khi nó vẽ xong, tối đa chừng ấy. */
-        static void Rest(uint pid, int rest, int calm)
+        /** rest: chờ tới khi ứng dụng có gì đổi, tối đa chừng ấy; trang web còn đang chạy hết sức thì tới 5 giây. calm: chờ tới khi nó vẽ xong, tối đa chừng ấy. */
+        static void Rest(uint pid, int rest, int calm, bool web)
         {
-            if (rest > 0) { var t = Stopwatch.StartNew(); do Thread.Sleep(10); while (t.ElapsedMilliseconds < rest && Pulse.Quiet(pid) > t.ElapsedMilliseconds + 5); }
+            if (rest > 0)
+            {
+                var t = Stopwatch.StartNew(); var toil = web ? new Toil(pid) : null; long most = rest;
+                do { Thread.Sleep(10); if (toil != null && t.ElapsedMilliseconds >= most && most < 5000 && toil.Share() > 0.7) most += 200; } while (t.ElapsedMilliseconds < most && Pulse.Quiet(pid) > t.ElapsedMilliseconds + 5);
+            }
             if (calm > 0) Pulse.Settle(pid, 20, 60, calm);
         }
         static object On(string op, Dictionary<string, object> q, IntPtr main, uint pid)
         {
             if (op == "look")
             {
-                Pulse.Watch(pid); if (Yes(q, "restore")) Start.Restore(main); Rest(pid, Int(q, "rest", 0), Int(q, "calm", 0)); if (Str(q, "find") != "") return View(Ui.Search(main, Str(q, "find"))); object u; var want = q.TryGetValue("until", out u) && u != null ? new List<object>((IEnumerable<object>)u) : null; int ms = Int(q, "ms", 0); bool gone = Yes(q, "gone");
+                Pulse.Watch(pid); if (Yes(q, "restore")) Start.Restore(main); Rest(pid, Int(q, "rest", 0), Int(q, "calm", 0), Win.Class(main).StartsWith("Chrome_WidgetWin_")); if (Str(q, "find") != "") return View(Ui.Search(main, Str(q, "find"))); object u; var want = q.TryGetValue("until", out u) && u != null ? new List<object>((IEnumerable<object>)u) : null; int ms = Int(q, "ms", 0); bool gone = Yes(q, "gone");
                 for (var sw = Stopwatch.StartNew(); ; )
                 {
                     var s = Ui.Look(main, Yes(q, "full")); if (!Win.IsWindow(main)) throw new Exception("GONE: cửa sổ này đã đóng."); if (want == null) return View(s); bool hit = Match(s, want) != gone;
@@ -2340,7 +2598,7 @@ namespace NhdPc
         }
         static Dictionary<string, object> Change(string op, Dictionary<string, object> q, IntPtr main, uint pid, Hold hold)
         {
-            var r = new Dictionary<string, object>();
+            var r = new Dictionary<string, object>(); Act.Patient = false;
             if (op == "close")
             {
                 bool own; lock (Start.Mine) own = Start.Mine.Contains(main) || Int(q, "pid", -1) == (int)pid; if (!own && !Yes(q, "own")) throw new Exception("USER_WINDOW: cửa sổ này mở từ trước, có thể người dùng đang dùng. Chỉ đóng khi họ bảo.");
@@ -2362,20 +2620,25 @@ namespace NhdPc
             }
             if ((n == null || n.type != 50011) && !Yes(q, "inside")) Act.Shut(main);
             string value = Str(q, "value"); var had = new HashSet<IntPtr>(); foreach (var t in Top.All()) if (t.pid == pid && t.IsApp) had.Add(t.h); // Word dựng sẵn một khung chưa có tên: chưa tính là đã có
-            var past = Mark(main, pid, had);
+            var past = Mark(main, pid, had); var toil = op != "set" && (n != null ? n.fw == "Chrome" : Win.Class(Active(main)).StartsWith("Chrome_WidgetWin_")) ? new Toil(pid) : null;
             if (op == "click") r["how"] = n != null ? Act.Click(n, Str(q, "how"), main, from) : Point(q, main);
             else if (op == "set")
             {
                 if (n == null) throw new Exception("WINDOW: thiếu ô cần điền.");
+                object was = null;
                 for (int tries = 1; ; tries++)
                 {
-                    string how = Act.Set(n, value, main); r["how"] = how; Pulse.Settle(pid, 5, 15, 250); string want = n.fw == "Chrome" && how == "date" ? Act.Plain(value) : value; r["now"] = Act.Settled(n, want);
-                    if (tries > 2 || !Act.Lost(n, how, want, r["now"])) break; r["again"] = tries; Thread.Sleep(150); if (n.rich) Act.Rouse(n);
+                    string how = Act.Set(n, value, main); r["how"] = how; Pulse.Settle(pid, 5, 15, 250); string want = n.fw == "Chrome" && how == "date" ? Act.Plain(value) : value; r["now"] = Act.Settled(n, want, pid);
+                    // Người dùng vừa thu nhỏ cửa sổ giữa chừng: trang web ngừng nhận chữ, mở lại (trong suốt) rồi gõ lại từ đầu.
+                    bool small = n.fw == "Chrome" && Win.IsIconic(main) && !Act.Full(r["now"], want), lost = Act.Lost(n, how, want, r["now"]);
+                    // Gõ lại mà vẫn hụt y như lần trước thì không phải do rơi chữ, gõ thêm cũng vậy.
+                    if (tries > 2 || !small && (!lost || how == "type" && was as string != "" && Equals(was, r["now"]))) break; was = r["now"]; r["again"] = tries; Act.Patient = true;
+                    if (small) { Stage.Enter(main, true); Stage.Leave(main); } Act.Still(n, pid); if (n.rich) { Stage.Wake(n.top); Act.Rouse(n); }
                 }
                 if (Act.Holds(n, value, r["now"])) r["same"] = true;
             }
-            else if (op == "keys") { Stage.Wake(Active(main)); if (n != null) Act.Focus(n); IntPtr h = n != null ? Act.Target(n) : Act.Ready(Active(main)); foreach (string k in value.Split(' ')) if (k != "") Act.Chord(h, k); }
-            else if (op == "type") { Stage.Wake(Active(main)); if (n != null) Act.Focus(n); IntPtr h = n != null ? Act.Target(n) : Act.Ready(Active(main)); Act.Type(h, value, n != null && n.rich); }
+            else if (op == "keys") { Stage.Wake(Active(main)); if (n != null) Act.Focus(n); IntPtr h = n != null ? Act.Target(n) : Act.Ready(Active(main)); foreach (string k in value.Split(' ')) if (k != "") Act.Chord(h, k); if (Regex.IsMatch(value, @"(^|\s)(ctrl|control)\+s\s*$", RegexOptions.IgnoreCase)) { object saved = Office.Save(main); if (saved != null) r["saved"] = saved; } }
+            else if (op == "type") { Stage.Wake(Active(main)); if (n != null) Act.Focus(n); IntPtr h = n != null ? Act.Target(n) : Act.Ready(Active(main)); Act.Type(h, value, n != null && n.rich ? n : null, false); }
             else if (op == "cells") foreach (var x in Office.Write(main, (Dictionary<string, object>)q["cells"], Yes(q, "replace"))) r[x.Key] = x.Value;
             else if (op == "select") r["selected"] = Office.Select(main, value);
             else if (op == "edit") foreach (var x in Office.Edit(main, new List<object>((IEnumerable<object>)q["edits"]))) r[x.Key] = x.Value;
@@ -2387,18 +2650,23 @@ namespace NhdPc
                 else { RECT b; if (n != null) b = n.r; else Win.GetWindowRect(main, out b); int x = Int(q, "x", (b.left + b.right) / 2), y = Int(q, "y", (b.top + b.bottom) / 2); Act.Wheel(n != null ? n.top : Top.At(main, x, y).h, x, y, -dy); }
             }
             else throw new Exception("OP: không biết lệnh " + op + ".");
-            if (Int(q, "settle", 1) != 0) Pulse.Settle(pid, op == "set" ? 5 : 40, op == "set" ? 20 : 70, Int(q, "settle_ms", 1200));
+            if (Int(q, "settle", 1) != 0)
+            {
+                int most = Int(q, "settle_ms", 1200); var sw = Stopwatch.StartNew(); Pulse.Settle(pid, op == "set" ? 5 : 40, op == "set" ? 20 : 70, most);
+                // Trang web đang chạy hết sức thì chưa kịp báo gì: đợi thêm, kẻo AI tưởng cú bấm không ăn mà bấm lần nữa.
+                if (toil != null) while (sw.ElapsedMilliseconds < most && toil.Share() > 0.7) Pulse.Settle(pid, 50, 50, (int)Math.Max(50, most - sw.ElapsedMilliseconds));
+            }
             if (op == "click" && n != null && n.type == 50011 && Str(q, "how") == "") try { Act.Shut(main); } catch (COMException x) { if (!Act.Vanished(x)) throw; }
             var born = new List<object>(); IntPtr root = Win.GetAncestor(main, 3); var self = new Top(main); foreach (var t in Top.All()) if (t.pid == pid && t.IsApp && !had.Contains(t.h) && Win.GetAncestor(t.h, 3) != root && (t.cls != "ApplicationFrameWindow" || t.Own == self.Own)) { born.Add(new Dictionary<string, object> { { "w", t.h.ToInt64() }, { "title", t.title }, { "app", t.App }, { "pid", t.pid } }); lock (Start.Mine) Start.Mine.Add(t.h); if (!past.Paper) lock (before) past.told.Add(t.h); }
             if (born.Count > 0) r["opened"] = born;
             if (Yes(q, "after")) After(r, main);
             return r;
         }
-        /** Đọc lại cửa sổ sau một lệnh đã làm xong. Cửa sổ có thể đang đóng đúng lúc đọc: đừng để người gọi tưởng lệnh chưa chạy mà bấm thêm lần nữa. */
+        /** Đọc lại cửa sổ sau một lệnh đã làm xong. Cửa sổ có thể đang đóng, hay ứng dụng còn đang làm, đúng lúc đọc: đừng để người gọi tưởng lệnh chưa chạy mà bấm thêm lần nữa. */
         static void After(Dictionary<string, object> r, IntPtr main)
         {
-            for (int tries = 0; Win.IsWindow(main) && Win.IsWindowVisible(main); tries++)
-                try { var v = View(Ui.Look(main)); if (!Win.IsWindow(main) || !Win.IsWindowVisible(main)) break; r["look"] = v; return; } catch (COMException x) { if (!Act.Vanished(x)) throw; if (tries > 20) return; Thread.Sleep(50); }
+            for (var sw = Stopwatch.StartNew(); Win.IsWindow(main) && Win.IsWindowVisible(main); )
+                try { var v = View(Ui.Look(main)); if (!Win.IsWindow(main) || !Win.IsWindowVisible(main)) break; r["look"] = v; return; } catch (COMException x) { bool slow = Ui.IsTimeout(x); if (!slow && !Act.Vanished(x)) throw; if (sw.ElapsedMilliseconds > (slow ? 8000 : 2000)) return; Thread.Sleep(50); }
             r["gone"] = true;
         }
         /** Hộp thoại đang mở thì phím và menu thuộc về nó. */

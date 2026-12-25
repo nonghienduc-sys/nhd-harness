@@ -147,6 +147,12 @@ test("the window that replaces one the AI opened is the AI's too, one that repla
   const mine = guarded({ ask: next }); await mine.service.act({ op: "open", file: "D:\\so_kho.xlsx" });
   assert.equal((await mine.service.look({ op: "next", w: 1 })).window.w, 2);
   await mine.service.act({ op: "close", w: 2 });
+  // Excel mải thay cửa sổ nên cửa sổ cũ đã mất khỏi danh sách trước khi script hỏi cửa sổ thay nó.
+  const late = guarded({ ask: next }); await late.service.act({ op: "open", file: "D:\\so_kho.xlsx" }); await late.service.look({ op: "windows" });
+  await late.service.look({ op: "next", w: 1 }); await late.service.act({ op: "close", w: 2 });
+  // Hay chính lệnh vừa làm trả lời rằng cửa sổ đã đóng.
+  const press = guarded({ ask: (p) => p.op === "select" ? { gone: true } : p.op === "windows" && !press.ops().includes("select") ? undefined : next(p) }); await press.service.act({ op: "open", file: "D:\\so_kho.xlsx" });
+  await press.service.act({ op: "select", w: 1, value: "A1" }); await press.service.look({ op: "next", w: 1 }); await press.service.act({ op: "close", w: 2 });
   const user = guarded({ ask: next }); await user.service.look({ op: "next", w: 1 });
   await assert.rejects(user.service.act({ op: "close", w: 2 }), /USER_WINDOW/);
   const pay = guarded({ ask: (p) => p.op === "next" ? { window: { w: 2, app: "chrome", title: "x", pid: 42 } } : undefined });

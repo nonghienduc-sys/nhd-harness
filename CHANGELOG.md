@@ -1,3 +1,23 @@
+## 0.42.3 (25/12/2026)
+
+Cửa sổ của người dùng luôn trở lại đúng như cũ, phím tắt không bị rơi khi máy chậm, và vài chỗ chưa mượt thấy được khi dùng 0.42.2 với Zalo thật, với tệp Excel tải từ mạng và với mô hình Gemini Helium.
+
+- Cửa sổ Chromium (Zalo, Discord...) bị che hay thu nhỏ được làm trong suốt trong lúc AI đọc nó. Trước đây bộ điều khiển bị tắt ngang đúng lúc ấy thì cửa sổ kẹt lại trong suốt: bấm vào thanh tác vụ mà không thấy gì. Nay hình dạng cũ được ghi ngay trên cửa sổ, và bộ điều khiển chạy sau trả lại đúng chỗ, đúng cỡ trong khoảng một giây. Harness thấy bộ điều khiển tắt bất thường thì gọi việc này ngay, mỗi lần khởi động cũng kiểm một lần.
+- Cửa sổ đang thu nhỏ thì làm xong được thu nhỏ lại, kể cả khi nó vốn phóng to. Trước đây nó bị mở ra rồi nằm lại sau các cửa sổ khác. Người dùng tự bấm mở giữa chừng thì cửa sổ hiện ngay và để yên như vậy.
+- Người dùng đóng hay thu nhỏ cửa sổ đang dùng thì Windows không còn đưa cửa sổ AI đang đọc lên trước mặt họ.
+- Cửa sổ AI đã gõ vào rồi bị thu nhỏ thì lần AI mở lại sau đó không còn nhảy lên trước. Gõ ở nền làm luồng của ứng dụng coi cửa sổ ấy là đang hoạt động, và Windows đưa nó lên trước dù lệnh mở là lệnh không kích hoạt; nay xong việc thì trạng thái ấy được gỡ hẳn, đúng như khi người dùng chuyển sang ứng dụng khác.
+- Phím Ctrl, Shift, Alt được giữ tới khi ứng dụng đã lấy phím đi kèm. Trước đây Excel, Word lúc máy chậm lấy phím sau khi Ctrl đã nhả, nên Ctrl+S thành gõ chữ "S" và tài liệu không được lưu mà không ai báo; Shift+Enter trong ô soạn tin cũng có thể mất Shift. Ứng dụng bận quá 20 giây thì báo BUSY và chưa gửi phím nào.
+- Tin nhiều dòng trong Zalo giờ đủ dòng. Mỗi lần xuống dòng, Zalo bỏ khung soạn cũ và dựng khung mới sau khoảng 0,15 giây; chữ gõ vào khung cũ mất hết mà không báo gì, nên trước đây chỉ còn dòng đầu. Nay bộ điều khiển đợi khung mới có con trỏ rồi mới gõ tiếp, và đọc lại đúng khung mới.
+- Ứng dụng chậm thì chờ nó nhận xong chữ, đo bằng mức bận của chính nó, thay vì gõ lại đè lên phần đang vào. Người dùng thu nhỏ cửa sổ giữa lúc AI đang gõ thì vẫn gõ đủ. Rơi mất một dòng ở giữa thì gõ lại cả tin và đợi lâu hơn ở mỗi chỗ xuống dòng. Các dòng đầu đã vào ô rồi biến mất thì báo rằng ứng dụng có thể đã gửi chúng, không gõ lại.
+- Đoạn chữ dài trên 10.000 ký tự được gõ từng phần, vì hàng đợi của một cửa sổ Windows chỉ chứa 10.000 thông điệp, quá thì rơi.
+- Bấm vào một ứng dụng web đang bận thì chờ nó làm xong rồi mới kể thay đổi, không còn báo "không có gì đổi" quá sớm.
+- w.keys('CTRL+S') trong Excel, Word tự kiểm lại và trả saved. Phím không ăn thì lưu thẳng qua ứng dụng.
+- Xóa bản nháp trong ô soạn tin (w.fill({'Nội dung': ''})) không còn báo lỗi oan khi ô trống lại mang tên khác.
+- Bấm Enable Editing xong thì cửa sổ mới của Excel, Word vẫn là cửa sổ của AI nên AI tự đóng được, và máy chậm thì được chờ tới 15 giây. Trước đây cửa sổ cũ biến mất trước khi script hỏi tới, và cửa sổ thay nó bị coi là của người dùng.
+- Ứng dụng trả lời chậm sau một cú bấm (Office đang thay cửa sổ) mà đã có cửa sổ đóng hay mở ra thì tính là đã bấm, không còn báo "chưa chắc".
+- Hộp hỏi xác nhận mở ra đúng lúc bộ điều khiển đang đọc cửa sổ thì được đọc lại và kể là dialog. Trước đây lần đầu trong một ứng dụng WPF vừa mở, chữ của hộp ấy nằm lẫn trong changes nên AI không biết phải trả lời nó.
+- help('window'), help('app'), help('w') trả cách dùng openApp; help('tab'), help('t') trả cách dùng withTab. Trước đây các tên ấy bị báo là không có công cụ.
+
 ## 0.42.2 (25/12/2026)
 
 Excel và Word đọc, ghi được cả tài liệu đang mở trong một lệnh, openApp mở được mọi ứng dụng Microsoft Store, và Antigravity thấy luật của Harness mà không mất lượt AI nào để mở tệp hướng dẫn.

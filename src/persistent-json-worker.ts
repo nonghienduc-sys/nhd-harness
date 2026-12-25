@@ -45,8 +45,11 @@ export class PersistentJsonWorker {
     readonly executable: string,
     readonly args: string[],
     readonly cwd = process.cwd(),
-    /** closeMs: stop() closes stdin first and gives the worker this long to clean up before it is killed. */
-    private readonly options: { env?: NodeJS.ProcessEnv; closeMs?: number } = {},
+    /**
+     * closeMs: stop() closes stdin first and gives the worker this long to clean up before it is killed.
+     * onLost: the worker went away without its own clean-up, either on its own (a crash, killed from outside) or because closeMs ran out.
+     */
+    private readonly options: { env?: NodeJS.ProcessEnv; closeMs?: number; onLost?: () => void } = {},
   ) {}
 
   status(): PersistentJsonWorkerStatus {
@@ -94,6 +97,7 @@ export class PersistentJsonWorker {
     child.stdout.on("data", (chunk: string) => this.consume(chunk));
     child.stderr.on("data", (chunk: string) => { this.stderr = (this.stderr + chunk).slice(-20_000); });
     child.once("exit", (code, signal) => {
+      if (code !== 0) setImmediate(() => this.options.onLost?.());
       if (this.child !== child) return;
       this.child = null;
       this.ready = false;

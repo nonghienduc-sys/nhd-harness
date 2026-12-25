@@ -140,6 +140,8 @@ test("a chat app: the hint drawn inside a box is its name, also after the text h
   assert.deepEqual([tim, soan], ["An", "Dạ chị,\nmai em qua"]);
   await w.click("Bình · 7 phút");
   assert.match(await w.form(), /\[search-input\] \[text\] = "An"\nNội dung \[rich text\] = "Dạ chị,/, "xong việc điền thì không gọi theo tên cũ nữa: có thể đã sang người khác");
+  // Xóa hết chữ thì lời nhắc hiện lại làm tên: vẫn phải nhận ra đó là ô vừa xóa. Zalo thật, 25/12/2026.
+  await w.fill({ "Nội dung": "" }, { replace: true }); assert.equal(soan, "");
 });
 
 test("w.form(query) answers at once with the table row too, a grid without a header line is still a table", async () => {
@@ -477,9 +479,29 @@ test("a worker client passes its own environment, lets the worker finish and sur
   } finally { delete process.env.BI_MAT; rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
+test("a window left see-through by a worker that died is handed back at once, a clean stop calls nobody", async () => {
+  const script = `process.stdout.write(JSON.stringify({kind:"ready",pid:process.pid})+"\\n");process.stdin.setEncoding("utf8");process.stdin.on("data",(d)=>{const m=JSON.parse(d);if("exit" in m.payload)process.exit(m.payload.exit);process.stdout.write(JSON.stringify({kind:"response",id:m.id,ok:true,result:{}})+"\\n");});process.stdin.on("end",()=>process.exit(0));`;
+  let lost = 0; const pause = (ms) => new Promise((r) => setTimeout(r, ms)), worker = new PersistentJsonWorker("thu", process.execPath, ["-e", script], tmpdir(), { closeMs: 3000, onLost: () => lost++ });
+  await assert.rejects(worker.request({ exit: 0 }), /exited/); await pause(50); assert.equal(lost, 0, "tự tắt lúc rảnh");
+  await assert.rejects(worker.request({ exit: 7 }), /exited/); await pause(50); assert.equal(lost, 1, "chết ngang");
+  await worker.request({}); worker.stop(); await pause(400); assert.equal(lost, 1, "được bảo tắt");
+
+  const marks = mkdtempSync(join(tmpdir(), "nhd-dau-")), sent = [], audit = []; let broken = false;
+  const service = new DesktopAppService(OPEN, { audit: (...row) => audit.push(row) }, { marks, worker: { status: () => ({ pid: 42 }), stop() {}, request: async (payload) => { if (broken) throw new Error("không chạy được"); sent.push(payload.op); return {}; } } });
+  try {
+    writeFileSync(join(marks, "ghi chú 77.txt"), ""); assert.equal(await service.heal(), false);
+    writeFileSync(join(marks, "nhd-cua-so-42.txt"), ""); assert.equal(await service.heal(), false, "bộ đang chạy tự trả lấy"); assert.deepEqual(sent, []);
+    writeFileSync(join(marks, "nhd-cua-so-77.txt"), ""); assert.equal(await service.heal(), true); assert.deepEqual(sent, ["heal"]);
+    broken = true; assert.equal(await service.heal(), false); assert.equal(audit.at(-1)[1], "failed");
+  } finally { rmSync(marks, { recursive: true, force: true }); }
+});
+
 test("help and the hint lead to openApp and useApp", () => {
   assert.match(describeTools([], ["w.fill"])[0], /^w\.fill/);
   assert.match(describeTools([], ["useApp"])[0], /already open/);
+  // Helium hỏi help('window'), help('app') rồi mất thêm lượt vì bị trả lời là không có.
+  for (const name of ["window", "app", "w"]) assert.equal(describeTools([], [name])[0], HELPER_DOCS.openApp, name);
+  for (const name of ["tab", "t"]) assert.equal(describeTools([], [name])[0], HELPER_DOCS.withTab, name);
   for (const name of Object.keys(APP_DOCS)) assert.ok(HELPER_DOCS.openApp.includes(APP_DOCS[name]), name);
   assert.ok(HELPER_DOCS.openApp.length < 2_400, `help('openApp') dài ${HELPER_DOCS.openApp.length}`);
   const run = { ok: true, value: 1, logs: [], calls: [{ name: "desktop_windows" }], callCount: 2 };

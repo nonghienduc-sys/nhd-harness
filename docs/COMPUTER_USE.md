@@ -1,4 +1,4 @@
-# Dùng ứng dụng Windows trong code_run (0.42.2)
+# Dùng ứng dụng Windows trong code_run (0.42.3)
 
 Computer use kiểu cổ điển chụp màn hình, gửi ảnh cho AI, AI nghĩ, bấm một cái, rồi chụp lại. Phần lớn thời gian là AI nghĩ, và mỗi cú bấm tốn một lượt đọc lại cả cuộc trò chuyện. Ở đây cửa sổ được đọc thành chữ (nhãn, giá trị ô, nút, bảng, menu), nên AI viết cả việc trong một script; mỗi lệnh tự kiểm rồi trả về những gì vừa đổi. Chỗ ứng dụng tự vẽ thì chữ được đọc từ hình ngay trên máy, không gửi ảnh cho AI.
 
@@ -70,7 +70,17 @@ Không dùng chuột, bàn phím thật và không giành cửa sổ đang dùng
 
 Vài ứng dụng chỉ nhận cú bấm khi chỗ bấm không bị che (nhãn, ảnh, nút trong ô bảng của WinForms, nhiều chỗ của WPF): cửa sổ được làm gần trong suốt, đưa tạm lên trong tích tắc, bấm xong trả về chỗ cũ.
 
-Ứng dụng làm bằng trang web (Electron, WebView2) cần biết mình đang có tiêu điểm thì mới nhận chữ: có ứng dụng nhắn tin khóa hẳn chỗ soạn khi mất tiêu điểm. Trước khi gõ, bộ điều khiển báo cho riêng cửa sổ đó là nó đang có tiêu điểm; 3 giây sau lệnh cuối thì báo thôi. Bỏ bước báo thôi là ứng dụng cứ tưởng người dùng đang nhìn vào nó, tin mới đến sẽ bị tính là đã xem và không hiện thông báo.
+Ứng dụng làm bằng trang web (Electron, WebView2) ngừng dựng trang khi bị che hay thu nhỏ. Trong lúc làm việc, cửa sổ ấy được làm trong suốt, đặt trên cùng, chuột đi xuyên qua và không nhận tiêu điểm; ba giây sau lệnh cuối thì trả về chỗ cũ, vốn thu nhỏ thì thu nhỏ lại. Ứng dụng thường đang thu nhỏ thì được mở ra ở dưới cùng và thu nhỏ lại sau một phút không dùng. Người dùng tự mở cửa sổ đó giữa chừng thì nó hiện ngay và để yên.
+
+Hình dạng cũ được ghi ngay trên cửa sổ (thuộc tính `NhdEx`, `NhdAt`, `NhdSmall`, `NhdAwake`) kèm mã tiến trình đang mượn, và có một tệp `nhd-cua-so-<mã>.txt` trong thư mục tạm. Bộ điều khiển bị tắt ngang thì bộ chạy sau đọc lại các dấu ấy và trả cửa sổ về đúng như cũ, trong khoảng một giây. Thiếu bước này, một cửa sổ có thể kẹt lại trong suốt: bấm vào thanh tác vụ mà không thấy gì.
+
+Ứng dụng làm bằng trang web cũng cần biết mình đang có tiêu điểm thì mới nhận chữ: có ứng dụng nhắn tin khóa hẳn chỗ soạn khi mất tiêu điểm. Trước khi gõ, bộ điều khiển báo cho riêng cửa sổ đó là nó đang có tiêu điểm; 3 giây sau lệnh cuối thì báo thôi. Bỏ bước báo thôi là ứng dụng cứ tưởng người dùng đang nhìn vào nó, tin mới đến sẽ bị tính là đã xem và không hiện thông báo.
+
+Báo thôi phải là thật. Mỗi luồng giao diện của Windows giữ một "cửa sổ đang hoạt động" riêng, kể cả khi ứng dụng nằm ở nền, và gõ vào cửa sổ nào là luồng ấy nhận cửa sổ đó. Còn để vậy mà cửa sổ bị thu nhỏ thì `ShowWindow(SW_SHOWNOACTIVATE)` lần sau vẫn đưa nó lên trước mặt người dùng. `SetActiveWindow(NULL)` không có tác dụng, nên `Win.Calm` nối vào luồng ấy, trao trạng thái cho một cửa sổ ẩn của bộ điều khiển rồi tách ra. Mọi lần mở một cửa sổ đang thu nhỏ đều làm bước này trước.
+
+Chữ cũng đi bằng tin nhắn cửa sổ, nên ứng dụng nhận xong lúc nào là tùy nó. Bộ điều khiển theo dõi mức dùng CPU của cả nhóm tiến trình thuộc ứng dụng: còn bận thì chờ, đã nghỉ mà ô chưa đúng thì mới gõ lại. Trong ô soạn tin, xuống dòng là Shift+Enter; Zalo dựng lại cả khung soạn sau mỗi lần xuống dòng và bỏ mọi chữ gõ trong khoảng 0,15 giây ấy, nên bộ điều khiển đợi khung thay thế (cùng mã, nằm chồng lên chỗ cũ) có con trỏ rồi mới gõ dòng tiếp theo. Đọc lại mà thiếu chữ thì gõ lại cả tin, đợi mỗi chỗ xuống dòng tới 2,5 giây, tối đa ba lần. Riêng khi dòng đầu đã vào ô rồi biến mất thì dừng và báo `UNSURE`: có ứng dụng coi xuống dòng là gửi, gõ lại sẽ gửi hai lần. Ô đang giữ sẵn đúng từng dòng cần điền thì không gõ lại.
+
+Phím tắt đi bằng tin nhắn cửa sổ, còn trạng thái Ctrl, Shift, Alt đi bằng bảng phím của luồng ứng dụng. Ứng dụng bận lấy phím chậm, nên các phím ấy được giữ tới khi một dấu mốc gửi sau phím đã được ứng dụng xử lý. `w.keys('CTRL+S')` trong Excel, Word còn đọc lại xem tài liệu đã lưu chưa (`saved`).
 
 ## Mở ứng dụng
 

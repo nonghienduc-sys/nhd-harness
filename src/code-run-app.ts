@@ -13,7 +13,7 @@ export const APP_DOCS: Record<string, string> = {
   fill: "w.fill({'Label':value,...}) as t.fill: text, numbers, dates 25/12/2026, dropdowns (item text), switches (true/false); reads all back and throws on the first problem. A document or message box that holds text you did not write needs {replace:true}. Excel cells are labels too: {'B2':3,'D5':'=SUM(D2:D4)','A7':[[row],[row]]}; was = old content",
   edit: "w.edit([{old,new,all?}]) replaces text in a Word document, keeps its format; old must occur exactly once, or all:true",
   click: "w.click('Text',{waitText?,ms?,double?,right?,confirm?}) clicks a button, tab, link, row or item once and returns {clicked, changes: new lines in the window, dialog?}. confirm:'words' also presses Yes/OK of the question that follows, if it contains those words, else returns that dialog. Menus and trees by path: 'File > Save As'. On a picture from w.shot(): w.click({x,y},{label:'what is there'})",
-  keys: "w.keys('CTRL+S') or 'DOWN DOWN ENTER' goes to this window only and returns {changes, dialog?}; takes confirm too",
+  keys: "w.keys('CTRL+S') or 'DOWN DOWN ENTER' goes to this window only: {changes, dialog?, saved?}; takes confirm too",
   type: "w.type('text') types where the cursor is; for a field use w.fill",
   waitText: "w.waitText(text, ms=15000) returns the window text once it holds that text, else throws; w.waitGone(text, ms) waits until it is gone",
   table: "w.table(name?,{rows=200}) returns {columns, rows:[{column:value}]} of a table or list, in Excel of a whole sheet",
@@ -221,7 +221,7 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
     const excel = /^excel$/i.test(win.app), word = /^winword$/i.test(win.app);
     // was: cửa sổ ngay trước lệnh đang chạy. floor: mấy lần đọc trước nữa, lúc bắt đầu lệnh ấy.
     let cur = null, at = 0, dirty = true, next = {}, filling = false, over = {}, how = {}, picture = null, was = null, floor = null, views = [], news = [], gone = false, last = null, found = [], hints = [];
-    // Tên của ô có khi chỉ là lời nhắc vẽ sẵn bên trong, gõ chữ vào là mất: trong lúc điền thì vẫn gọi nó bằng tên cũ. Chỗ soạn tin cao lên theo số dòng nên không so chiều dọc.
+    // Tên của ô có khi chỉ là lời nhắc vẽ sẵn bên trong, gõ chữ vào là mất, xóa hết chữ thì lại hiện: trong lúc điền thì vẫn gọi nó bằng tên lúc đầu. Chỗ soạn tin cao lên theo số dòng nên không so chiều dọc.
     const recall = (v) => { for (const h of hints) { const n = v.nodes.find((x) => x.f && x.t === h.t && (x.id || "") === h.id && x.r[0] === h.r[0] && (h.rich || x.r[1] === h.r[1])); if (n && bare(n.l || n.n) !== bare(h.name)) n.l = h.name; } };
     const take = (v) => { recall(v); if (word) v.blank = []; cur = v; at = Date.now(); dirty = false; win.title = v.title; views = [v, ...views].slice(0, 6); return v; };
     const look = async (more = {}) => {
@@ -266,7 +266,7 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
         return press({ op: "click", ...node(a.selector_id), ...how });
       }
       if (name === "coc_coc_fill" || name === "coc_coc_edit_text") {
-        const n = cur && node(a.selector_id).id === cur.id ? treeOf(cur).by.get(node(a.selector_id).i) : null; if (filling && n && (n.l || n.n)) hints.push({ t: n.t, id: n.id || "", r: n.r, rich: n.rich, name: n.l || n.n });
+        const n = cur && node(a.selector_id).id === cur.id ? treeOf(cur).by.get(node(a.selector_id).i) : null; if (filling && n && (n.l || n.n || n.rich)) hints.push({ t: n.t, id: n.id || "", r: n.r, rich: n.rich, name: n.l || n.n || "Nội dung" });
         const r = await act({ op: "set", ...node(a.selector_id), value: a.text, ...over }); last = a.selector_id; dirty = false;
         const now = r.same ? a.text : String(r.now ?? ""), flat = (s) => s.split(/\r?\n/).map((l) => clean(l)).filter(Boolean).join("\n");
         return name === "coc_coc_fill" ? { ok: true, value: now } : { verified: flat(now) === flat(a.text), error: "ô đang có: " + short(now, 200) };
@@ -474,7 +474,7 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
       await press({ op: "click", ...node(yes[0].selectorId) });
       return outcome({ ...(out.clicked ? { clicked: out.clicked } : { keys: out.keys }), confirmed: short(asks.filter((s) => s !== yes[0].name).join(": "), 200) });
     };
-    const keys = async (value, { waitText: want, ms } = {}) => { await fresh(); await press({ op: "keys", value: String(value) }); if (want) await waitText(want, ms); return outcome({ keys: String(value) }); };
+    const keys = async (value, { waitText: want, ms } = {}) => { await fresh(); const { saved } = await press({ op: "keys", value: String(value) }); if (want) await waitText(want, ms); return outcome({ keys: String(value), ...(saved === undefined ? {} : { saved }) }); };
     const type = async (text) => { await fresh(); await press({ op: "type", value: String(text) }); return outcome({ typed: String(text).length }); };
 
     /** Chữ của những ô, văn bản dài hơn phần đã đọc cùng cửa sổ. */

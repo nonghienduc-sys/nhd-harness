@@ -2,7 +2,8 @@
 // cây giao diện của Windows, rồi bấm và điền bằng chính lệnh mà cây đó cho phép: không chụp màn hình, không dùng
 // chuột, bàn phím hay cửa sổ người dùng đang dùng. Phần này là cổng an toàn và trí nhớ: ứng dụng nào được đụng tới,
 // nút nào không được bấm, chữ nào của người dùng không được ghi đè, cửa sổ nào do AI mở.
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertOpenControlMeta, credentialGuardActive, isOpenAccess, paymentControlMatch, type ControlMeta } from "./access-mode.js";
@@ -16,6 +17,11 @@ import { assertPaymentAction, paymentBlockedMessage } from "./payment-policy.js"
 import { PersistentJsonWorker } from "./persistent-json-worker.js";
 import { currentTabOwner } from "./tab-ownership.js";
 import { safeProcessEnvironment } from "./terminal.js";
+
+/** Tệp bộ điều khiển đặt trong thư mục tạm trong lúc nó mượn một cửa sổ của người dùng; số trong tên là mã tiến trình của nó. */
+const LOAN_MARK = /^nhd-cua-so-(\d+)\.txt$/;
+/** Harness vừa chạy lại: chờ phần khởi động nặng xong rồi mới xem có cửa sổ nào bị bỏ lại không. */
+const HEAL_AFTER_MS = 5_000;
 
 /** Một điều khiển trên cửa sổ, theo cách viết gọn của bộ điều khiển: t loại, n tên, l nhãn đứng cạnh, v giá trị, r chỗ đứng. */
 export type AppNode = {
@@ -84,14 +90,36 @@ export class DesktopAppService {
   private readonly looks = new Map<number, AppLook & { at: number }>();
   /** Cửa sổ do AI mở, còn nhớ cả khi bộ điều khiển đã tự tắt rồi chạy lại. */
   private readonly opened = new Map<number, { pid: number; owner?: string; order: number }>();
+  /** Cửa sổ của AI vừa đóng. Cửa sổ thay nó có khi một lúc sau mới hiện, và vẫn là của AI. */
+  private readonly closed = new Map<number, { pid: number; owner?: string; order: number }>();
   private order = 0;
   /** Chữ AI đã viết vào từng cửa sổ, để phân biệt với tin nháp của người dùng. */
   private readonly written = new Map<number, string[]>();
   private readonly composing = new Set<number>();
   private readonly holders = new Map<number, { owner?: string; at: number }>();
 
-  constructor(private readonly config: AppConfig, private readonly store: Pick<Store, "audit">, options: { worker?: AppWorker; root?: string } = {}) {
-    this.worker = options.worker ?? startWorker(options.root ?? process.cwd());
+  private readonly marks: string;
+
+  constructor(private readonly config: AppConfig, private readonly store: Pick<Store, "audit">, options: { worker?: AppWorker; root?: string; marks?: string } = {}) {
+    this.marks = options.marks ?? tmpdir();
+    this.worker = options.worker ?? startWorker(options.root ?? process.cwd(), this.marks, () => void this.heal());
+    if (!options.worker) setTimeout(() => void this.heal(), HEAL_AFTER_MS).unref();
+  }
+
+  /**
+   * Bộ điều khiển tắt ngang giữa lúc đang mượn một cửa sổ thì cửa sổ ấy kẹt lại trong suốt, người dùng bấm vào không thấy gì.
+   * Còn tệp báo của bộ ấy thì gọi bộ mới trả cửa sổ về như cũ ngay, không đợi tới lần dùng sau.
+   */
+  async heal(): Promise<boolean> {
+    try {
+      const own = this.worker.status().pid;
+      if (!readdirSync(this.marks).some((name) => { const pid = Number(LOAN_MARK.exec(name)?.[1] ?? 0); return pid > 0 && pid !== own; })) return false;
+      await this.worker.request({ op: "heal" }, 60_000);
+      return true;
+    } catch (error) {
+      this.store.audit("desktop_app", "failed", { op: "heal", error: String(error).slice(0, 200) });
+      return false;
+    }
   }
 
   status() { return { available: process.platform === "win32", windowsOpened: this.opened.size, worker: this.worker.status() }; }
@@ -137,7 +165,7 @@ export class DesktopAppService {
 
   /** Cửa sổ thay cho cửa sổ vừa đóng, để script đi tiếp mà khỏi hỏi lại. Của AI mở thì cửa sổ thay nó cũng là của AI mở. */
   private async next(w: number): Promise<Record<string, unknown>> {
-    const old = this.opened.get(w), { window } = await this.ask<{ window?: AppWindow }>({ op: "next", w });
+    const old = this.opened.get(w) ?? this.closed.get(w), { window } = await this.ask<{ window?: AppWindow }>({ op: "next", w });
     if (!window) return {};
     this.assertAllowed(window.app, window.title);
     if (old) this.opened.set(window.w, { ...old, pid: window.pid });
@@ -186,6 +214,8 @@ export class DesktopAppService {
   private isMine(win: AppWindow) { return this.opened.get(win.w)?.pid === win.pid; }
 
   private forget(w: number) {
+    const own = this.opened.get(w); if (own) this.closed.set(w, own);
+    if (this.closed.size > 50) this.closed.delete(this.closed.keys().next().value!);
     for (const memory of [this.known, this.opened, this.written, this.composing, this.holders]) memory.delete(w);
     for (const [id, look] of this.looks) if (look.w === w) this.looks.delete(id);
   }
@@ -409,8 +439,8 @@ function appEnvironment(): NodeJS.ProcessEnv {
 }
 
 /** Bản phát hành mang theo bộ điều khiển của chính nó; chạy từ mã nguồn thì lấy trong thư mục workers của kho. */
-function startWorker(root: string): PersistentJsonWorker {
+function startWorker(root: string, marks: string, onLost: () => void): PersistentJsonWorker {
   const beside = resolve(dirname(fileURLToPath(import.meta.url)), "..", "workers", "desktop-worker.ps1");
   const script = existsSync(beside) ? beside : resolve(root, "workers", "desktop-worker.ps1");
-  return new PersistentJsonWorker("desktop-apps", "powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", script], root, { env: appEnvironment(), closeMs: 800 });
+  return new PersistentJsonWorker("desktop-apps", "powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", script, "-Marks", marks], root, { env: appEnvironment(), closeMs: 3000, onLost });
 }

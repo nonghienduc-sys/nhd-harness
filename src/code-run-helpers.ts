@@ -295,8 +295,8 @@ export function describeTools(tools: any[], names: string[], options?: { maxChar
     const folded = FOLDED.get(name);
     const tool = tools.find(t => t.name === (folded?.tool ?? name));
     if (tool) return (folded ? `${name} = ${folded.tool} with op:'${folded.op}'. ` : "") + compactToolHelp(tool, options);
-    // help('upload'), help('t.fill'): lệnh của t trong withTab. help('w.fill'): lệnh của w trong openApp.
-    const helper = HELPER_DOCS[name] ?? (/^w\./.test(name) ? APP_DOCS[name.slice(2)] ?? HELPER_DOCS.openApp : TAB_DOCS[name.replace(/^t\./, "")] ?? (/^t\./.test(name) ? HELPER_DOCS.withTab : APP_DOCS[name]));
+    // help('upload'), help('t.fill'): lệnh của t trong withTab. help('w.fill'): lệnh của w trong openApp. help('window'), help('app'): AI quên tên lệnh.
+    const helper = HELPER_DOCS[name] ?? (/^(?:w|app|window|desktop|computer)s?$/i.test(name) ? HELPER_DOCS.openApp : /^(?:t|tab|browser|chrome)s?$/i.test(name) ? HELPER_DOCS.withTab : undefined) ?? (/^w\./.test(name) ? APP_DOCS[name.slice(2)] ?? HELPER_DOCS.openApp : TAB_DOCS[name.replace(/^t\./, "")] ?? (/^t\./.test(name) ? HELPER_DOCS.withTab : APP_DOCS[name]));
     if (helper) return helper;
     const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 1);
     const near = tools.map(t => ({ name: String(t.name), hit: words.filter(w => String(t.name).includes(w)).length }))
