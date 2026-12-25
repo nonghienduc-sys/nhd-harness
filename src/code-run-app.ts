@@ -2,10 +2,13 @@
 // Cách cũ "chụp màn hình, suy nghĩ, bấm một cái" tốn một lượt AI cho mỗi cú bấm. Ở đây cả cửa sổ là chữ (UI Automation), nên AI viết cả
 // việc trong một script; mỗi lệnh tự kiểm rồi trả về những dòng vừa đổi trên cửa sổ, khỏi phải nhìn lại.
 // Tìm ô theo nhãn, điền rồi đọc lại, chờ chữ mới hiện: dùng chung mã với biểu mẫu trên Chrome (code-run-form.ts).
+// 0.42.1: chữ mà ứng dụng tự vẽ thì đọc từ hình ngay trên máy (drawn-text.ts), nên w.form, w.click, w.waitText cũng dùng được với nó.
+
+import { drawnText } from "./drawn-text.js";
 
 /** Cách dùng từng lệnh của `w`: cho help('openApp'), help('w.fill') và String(w.fill). */
 export const APP_DOCS: Record<string, string> = {
-  form: "w.form(query?) returns the window as text: fields with their values, buttons, tabs, menus, tables, lists, other text; an open dialog replaces its window",
+  form: "w.form(query?) returns the window as text: fields with their values, buttons, tabs, menus, tables, lists, other text, and text drawn as a picture; an open dialog replaces its window",
   read: "w.read(maxChars=20000) returns all text of the window, documents in full",
   fill: "w.fill({'Label':value,...}) as t.fill: text, numbers, dates 25/12/2026, dropdowns (item text), switches (true/false); reads all back and throws on the first problem. A document or message box that holds text you did not write needs {replace:true}",
   click: "w.click('Text',{waitText?,ms?,double?,right?,confirm?}) clicks a button, tab, link, row or item once and returns {clicked, changes: new lines in the window, dialog?}. confirm:'words' also presses Yes/OK of the question that follows, if it contains those words, else returns that dialog. Menus and trees by path: 'File > Save As'. On a picture from w.shot(): w.click({x,y},{label:'what is there'})",
@@ -14,7 +17,7 @@ export const APP_DOCS: Record<string, string> = {
   waitText: "w.waitText(text, ms=15000) returns the window text once it holds that text, else throws; w.waitGone(text, ms) waits until it is gone",
   table: "w.table(name?,{rows=200}) returns {columns, rows:[{column:value}]} of a table or list",
   scroll: "w.scroll(dy=800,{at:'text inside the list' or {x,y} on the last w.shot()}) scrolls; hidden rows need no scrolling, w.click finds them",
-  shot: "w.shot({grid?,crop:[x,y,w,h]?}) pictures the window even when covered, with code_run images:true; only for drawings and layout, text is in w.form()",
+  shot: "w.shot({grid?,crop:[x,y,w,h]?}) pictures the window even when covered, with code_run images:true; only for shapes and layout: w.form() reads the text and w.click('text') finds it, also inside drawings",
   choose: "w.choose('D:/x/a.pdf') fills the open Open/Save dialog and confirms; {replace:true} overwrites",
   close: "w.close({discard?}) closes a window that openApp opened; discard:true answers Don't save. {asked:true} only when the user asked to close their own window",
 };
@@ -60,8 +63,8 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
   const isBox = (n) => /^(table|grid|list|tree)$/.test(n.t);
   const control = (v, n, labels) => {
     if (/^System\./.test(n.id || "") && (treeOf(v).by.get(n.p) || {}).t === "item") return null; // các cột của một tệp trong File Explorer
-    const c = { selectorId: v.id + ":" + n.i, node: n, disabled: !!n.dis, frame: n.w, bounds: { x: n.r[0], y: n.r[1], width: n.r[2], height: n.r[3] }, name: clean(n.l || n.n || n.help), text: "", value: "", tag: "", type: "", role: "" };
-    const as = (more) => Object.assign(c, more);
+    const c = { selectorId: v.id + ":" + n.i, disabled: !!n.dis, frame: n.w, bounds: { x: n.r[0], y: n.r[1], width: n.r[2], height: n.r[3] }, name: clean(n.l || n.n || n.help), text: "", value: "", tag: "", type: "", role: "" };
+    Object.defineProperty(c, "node", { value: n, enumerable: false }); const as = (more) => Object.assign(c, more);
     if (n.f) {
       if (!c.name && !n.rich && n.t !== "document" && /\p{L}{3}/u.test(n.id || "")) c.name = "[" + n.id + "]";
       if (n.pwd) return as({ tag: "input", type: "password", role: "textbox" });
@@ -163,6 +166,13 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
     return { title: top.title, text: short(text.join(" "), 600), buttons: of.filter((n) => /button$/.test(n.t) && words(n.n)).map((n) => clean(n.n)).slice(0, 12) };
   };
 
+  // ---- Chữ chỉ có trong hình: ứng dụng tự vẽ thì cây giao diện không kể gì ----
+  const few = (v) => !v.modal && v.nodes.filter(shows).length < 6;
+  const drawn = (v) => (v.blank || []).length > 0;
+  /** Chỗ này cây giao diện đã kể bằng chữ rồi. */
+  const told = (v, x, y) => v.nodes.some((n) => shows(n) && (isBox(n) || (n.f || n.b || /^(text|tab|menuitem|header|headeritem)$/.test(n.t)) && words(n.n || n.l || n.v || n.help)) && x >= n.r[0] && x < n.r[0] + n.r[2] && y >= n.r[1] && y < n.r[1] + n.r[3]);
+  const { apart, differ, find, inRows, middle, phrase, rowText: rowSeen, seek, together } = (${drawnText.toString()})();
+
   const sections = (v, rows) => {
     const out = [], on = v.nodes.filter(shows), list = (name, items, max = 40) => { if (items.length) out.push(name + ": " + items.slice(0, max).join(" | ") + (items.length > max ? " | …+" + (items.length - max) : "")); };
     list("Tabs", on.filter((n) => n.t === "tab" && n.n).map((n) => short(n.n, 40) + (n.sel ? "*" : "")));
@@ -183,7 +193,6 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
     const text = [...new Set(controlsOf(v).filter((c) => c.tag === "span" && shows(c.node) && !inside.has(c.node.i) && !taken.has(c.node.i) && c.name !== v.title && !treeOf(v).ups(c.node).some((p) => p.b)).map((c) => c.name))];
     if (text.length) { let s = text.join(" | "); out.push("Text: " + (s.length > 1500 ? s.slice(0, 700) + " …… " + s.slice(-800) + " (w.read() returns all)" : s)); }
     if (v.cut) out.push("Long list: only visible rows are read. w.click('row text') and w.form('text') also find hidden rows.");
-    if (on.length < 6 && !v.modal) out.push("Almost nothing here can be read as text. Look with w.shot() and code_run images:true, then w.click({x,y},{label}).");
     return out;
   };
 
@@ -250,6 +259,19 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
     });
     /** Phần dùng chung chờ tới 4 giây nếu không thấy ô hay nút nào; ở cửa sổ thì có chờ cũng không có thêm. */
     const some = (all) => all.some((c) => c.node.f || c.tag === "button") ? all : [...all, { selectorId: "", node: {}, tag: "button", name: "" }];
+    /** Chữ trong những khung ứng dụng tự vẽ, đọc ngay trên máy: lần đầu 0,3 đến 0,8 giây, sau đó chỉ đọc lại phần hình đã đổi. Máy không có bộ nhận chữ thì coi như không thấy gì. */
+    const sights = async (v, closer = false) => {
+      const kept = closer ? "closer" : "sights"; if (v[kept]) return v[kept]; let list = [], sum = 0;
+      if (drawn(v)) try {
+        const r = await callTool("desktop_look", { op: "words", w: win.w, boxes: v.blank, ...(closer ? { closer } : {}) }); sum = r.sum;
+        // Lần đọc kỹ thì ghép vào những gì lần đầu đã thấy, để một mẩu của "Cô Lan" không bị nhận là nút "Có".
+        list = together(...(closer ? [await sights(v)] : []), r.words, r.more).filter((run) => /[\p{L}\p{N}].*[\p{L}\p{N}]/u.test(phrase(run)) && apart(v.title, phrase(run)) === 99 && !run.every((x) => told(v, x[1] + x[3] / 2, x[2] + x[4] / 2)));
+      } catch { /* chỉ là phần thêm */ }
+      Object.defineProperty(v, kept, { value: list }); if (!closer) Object.defineProperty(v, "sum", { value: sum }); return list;
+    };
+    /** Tìm trong hình; không thấy thì đọc lại hình ở hai cỡ khác rồi tìm lần nữa: 9 trong 28 nhãn chữ thường bị sót được tìm ra nhờ lần thứ hai. */
+    const search = async (v, test) => test(await sights(v)) || test(await sights(v, true));
+    const saw = (list, text) => list.some((run) => text instanceof RegExp ? phrase(run).search(text) >= 0 : seek([run], text, true).length > 0);
     const inspect = async ({ op, query } = {}) => {
       const v = await fresh(), page = { title: v.title, url: v.app };
       if (op === "snapshot") return { text: linesOf(v, true).join("\n") };
@@ -278,6 +300,10 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
       let old = begin ? linesOf(begin) : [], least = extra(now, old).length;
       for (const v of past) { const n = extra(now, linesOf(v)).length; if (n + Math.max(3, now.length * 0.3) <= least) { least = n; old = linesOf(v); } }
       const fresh = [...new Set(extra(now, old))].filter((l) => !out.dialog || l !== d.title && !d.text.includes(l) && !d.buttons.includes(l)), lost = out.dialog ? [] : [...new Set(extra(old, now))].filter((l) => !fresh.length || words(l));
+      // Chỗ tự vẽ thì cú bấm chỉ đổi hình: so chữ trong hình trước và sau. Chữ như cũ mà hình khác, như một dòng vừa được tô, thì cũng nói.
+      if (!out.dialog && !fresh.length && !lost.length && begin && begin.sights && drawn(cur)) {
+        const d = differ(begin.sights, await sights(cur)); fresh.push(...d.fresh); lost.push(...d.lost); if (!fresh.length && !lost.length && begin.sum !== cur.sum) fresh.push("(the picture changed, its text did not)");
+      }
       // Ứng dụng đang bận thì cửa sổ đổi chậm hơn lệnh trả về: chưa thấy gì đổi thì nhìn thêm một lần nữa rồi mới nói là không đổi.
       if (!again && !out.dialog && !out.opened && !fresh.length && !lost.length) { const more = await look({ rest: out.selected || "on" in out ? 150 : 400 }).catch((e) => { if (/^GONE:/.test(msg(e))) return null; throw e; }); if (!more) return { ...out, closed: true }; take(more); was = begin; floor = past; return outcome(out, true); }
       if (lost.length && lost.length <= 4) out.removed = lost.map((l) => short(l, 200));
@@ -290,10 +316,14 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
       if (d && v.nodes.some(fileField)) return ['Dialog "' + d.title + '" of ' + short(v.title) + " | " + v.app, "File name = " + JSON.stringify(v.nodes.find(fileField).v || ""), "Buttons: " + d.buttons.join(" | "), "Files here: " + v.nodes.filter((n) => n.t === "item" && shows(n)).slice(0, 30).map((n) => clean(n.n)).join(" | "), "Answer with w.choose('D:/path/name.ext')"].join("\n");
       const lines = text.split("\n").filter((l) => !/^(Links: |Not all: )/.test(l));
       lines[0] = (d ? 'Dialog "' + d.title + '" of ' : "") + short(v.title) + " | " + v.app;
-      if (!query) return [...lines, ...sections(v, rows)].join("\n");
+      if (!query) {
+        const seen = inRows(await sights(v)).map((r) => "  " + rowSeen(r)).join("\n");
+        return [...lines, ...sections(v, rows), ...(seen ? ["Drawn by the app, read from its picture (accents and letters may be wrong, w.click('right text') finds them):\n" + (seen.length > 1500 ? seen.slice(0, 1500) + "…" : seen)]
+          : few(v) ? ["Almost nothing here can be read as text. Look with w.shot() and code_run images:true, then w.click({x,y},{label})."] : [])].join("\n");
+      }
       // Hỏi một chữ mà chữ ấy nằm trong bảng, danh sách hay lời ghi: đưa cả dòng chứa nó, kể cả dòng đang cuộn khuất.
       const want = bare(query), named = new Set([...controlsOf(v).filter((c) => c.node.f || c.tag === "button").map((c) => c.name), ...outer(v).map((b) => (tableOf(v, b) || { columns: [] }).columns.join(" | "))]), far = found.filter((c) => !c.node.f && c.tag !== "button").map((c) => c.name || inner(cur, c.node));
-      const near = linesOf(v).filter((l) => bare(l).includes(want) && !named.has(l)), all = [...new Set([...near, ...far.filter((l) => bare(l).includes(want) && !near.some((x) => x.includes(l)))])];
+      const near = [...linesOf(v).filter((l) => bare(l).includes(want) && !named.has(l)), ...inRows(await sights(v)).filter((r) => r.some((run) => bare(phrase(run)).includes(want)) || saw(r, String(query))).map(rowSeen)], all = [...new Set([...near, ...far.filter((l) => bare(l).includes(want) && !near.some((x) => x.includes(l)))])];
       if (all.length) lines.push("Also here:", ...all.slice(0, rows).map((l) => "  " + short(l, 200)), ...(all.length > rows ? ["  …+" + (all.length - rows)] : []));
       return lines.join("\n");
     };
@@ -304,6 +334,9 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
         const keys = Object.keys(values || {}), any = keys.find((k) => /^(noi dung|tin nhan|message|text)$/.test(fold(k))), all = any === undefined ? [] : controlsOf(await fresh()).filter((c) => c.node.f), rich = all.filter((c) => c.contentEditable);
         if (rich.length === 1 && !all.some((c) => bare(c.name) === bare(any))) values = Object.fromEntries(keys.map((k) => [k === any ? rich[0].name : k, values[k]]));
         return await base.fill(values, options);
+      } catch (e) {
+        const label = (/không thấy "([^"]+)"/.exec(msg(e)) || [])[1]; if (!label || !cur || !seek(await sights(cur), label).length) throw e;
+        throw new Error(msg(e) + " Chữ ấy nằm trong hình ứng dụng tự vẽ: w.click('" + label + "') rồi w.type('...').");
       } finally { filling = false; over = {}; hints = []; }
     };
 
@@ -329,12 +362,19 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
     };
     /** Bấm vào một điểm trên ảnh vừa chụp. Chỗ đó không có tên thì AI phải ghi nó là gì, để cổng chặn thanh toán đọc được. */
     const point = async (dot, { label, double, right } = {}) => {
-      const { x: px, y: py } = onPicture(dot), v = await fresh();
+      const { x: px, y: py } = onPicture(dot), v = await fresh(); await sights(v);
       const under = controlsOf(v).filter((c) => shows(c.node) && c.role !== "dialog" && px >= c.bounds.x && px < c.bounds.x + c.bounds.width && py >= c.bounds.y && py < c.bounds.y + c.bounds.height).sort((a, b) => a.bounds.width * a.bounds.height - b.bounds.width * b.bounds.height)[0];
       const name = clean(label) || (under ? under.name : "");
       if (!name) throw new Error("chỗ này không có tên. Ghi nó là gì: w.click({x,y},{label:'Duyệt'}).");
       await press({ op: "click", x: px, y: py, label: name + (under && label ? " / " + under.name : ""), ...(double ? { how: "double" } : right ? { how: "right" } : {}) });
       return outcome({ clicked: short(name) });
+    };
+    /** Chữ cần bấm chỉ có trong hình: bộ nhận chữ chỉ chỗ, rồi bấm vào giữa chữ ấy. */
+    const spot = async (label, { double, right, waitText: want, ms } = {}) => {
+      const run = await search(await fresh(), (list) => find(list, label)); if (!run) return null; const { x, y } = middle(run), text = phrase(run);
+      await press({ op: "click", x, y, label: clean(label) + " / " + text, ...(double ? { how: "double" } : right ? { how: "right" } : {}) });
+      if (want) await until(want, ms ?? 15000, false);
+      return outcome({ clicked: short(label), drawn: text });
     };
     /** Thứ vừa bấm nay đang được chọn, đang bật hay đang mở: khỏi phải đọc lại cửa sổ chỉ để biết điều đó. */
     const state = (label) => { const n = (controlsOf(cur).find((c) => bare(c.name) === bare(label)) || {}).node; return n ? { ...(n.sel ? { selected: true } : {}), ...("on" in n ? { on: !!n.on } : {}), ...("open" in n ? { open: !!n.open } : {}) } : {}; };
@@ -346,9 +386,18 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
       // Mục menu còn nằm trong menu chưa mở: đi từ menu ngoài cùng.
       if (direct.length && direct.every((c) => c.node.t === "menuitem" && !shows(c.node))) return walk(pathOf(v, direct[0].node).split(" > "), options);
       how = { ...(options.double ? { how: "double" } : options.right ? { how: "right" } : {}), ...(options.asked ? { own: true } : {}) };
-      // Hộp thoại đang mở thì nút không có trong đó cũng sẽ không hiện thêm: khỏi chờ lâu.
-      try { const r = await base.click(text, { ...(v.modal ? { within: 1000 } : {}), ...(options.waitText ? { waitText: options.waitText } : {}), ...(options.ms ? { ms: options.ms } : {}) }); return await outcome({ clicked: r.clicked, ...(r.saw ? { saw: r.saw } : {}), ...(gone ? {} : state(r.clicked)) }); }
-      finally { how = {}; was = null; }
+      // Hộp thoại đang mở thì nút không có trong đó cũng sẽ không hiện thêm: khỏi chờ lâu. Cửa sổ có chỗ tự vẽ thì tìm chữ ấy trong hình trước khi chờ tiếp.
+      const eyes = !v.modal && !direct.length && drawn(v), run = async (within) => { const r = await base.click(text, { ...(within ? { within } : {}), ...(options.waitText ? { waitText: options.waitText } : {}), ...(options.ms ? { ms: options.ms } : {}) }); return outcome({ clicked: r.clicked, ...(r.saw ? { saw: r.saw } : {}), ...(gone ? {} : state(r.clicked)) }); };
+      try {
+        if (eyes && few(v)) { const done = await spot(text, options); if (done) return done; }
+        try { return await run(v.modal ? 1000 : eyes ? 500 : 0); }
+        catch (e) { if (!eyes || !/^không thấy "/.test(msg(e))) throw e; }
+        try { return await spot(text, options) || await run(4000); }
+        catch (e) {
+          const list = cur ? await sights(cur) : []; if (!list.length || !/^không thấy "/.test(msg(e))) throw e;
+          const part = seek(list, text, true)[0]; throw new Error(msg(e) + (part ? ' Chỉ có ở giữa câu "' + short(phrase(part.line), 100) + "\", đúng là chỗ đó thì w.click('" + text + "#1')." : "") + " Chữ trong hình: " + short(list.map(phrase).join(" | "), 600));
+        }
+      } finally { how = {}; was = null; }
     };
     /**
      * {confirm:'Ván MDF'}: trả lời đồng ý câu hỏi vừa hiện, chỉ khi câu ấy có đúng những chữ đó và có đúng một nút đồng ý. Không khớp thì để
@@ -369,12 +418,15 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
     const read = async (max = 20000) => {
       const v = await fresh(), lines = [];
       for (const n of v.nodes) if (shows(n) && !n.pwd && (n.vl || n.t === "document" && /x/.test(n.can || "") && (n.f || !n.web))) { const r = await callTool("desktop_look", { op: "text", w: win.w, id: v.id, i: n.i, max: Math.max(1000, max) }); lines.push(r.text); }
-      return [...lines, ...linesOf(v, !lines.length)].join("\n").slice(0, max);
+      return [...lines, ...linesOf(v, !lines.length), ...inRows(await sights(v)).map(rowSeen)].join("\n").slice(0, max);
     };
     const until = async (text, ms, away) => {
       const want = [text].flat().map((x) => x instanceof RegExp ? { re: x.source, flags: x.flags } : String(x)), end = Date.now() + ms;
-      for (;;) {
-        const v = take(await look({ until: want, gone: away, ms: Math.max(0, Math.min(8000, end - Date.now())) })); if (v.hit) return v;
+      for (let eyes = !!cur && drawn(cur); ;) {
+        const v = take(await look({ until: want, gone: away, ms: Math.max(0, Math.min(eyes ? 600 : 8000, end - Date.now())) })), asks = away ? v.hit : !v.hit;
+        // Chữ chỉ có trong hình thì cây giao diện không biết: hỏi thêm bộ nhận chữ.
+        eyes = drawn(v); const drew = asks && eyes && await search(v, (list) => [text].flat().some((x) => saw(list, x)));
+        if (away ? v.hit && !drew : v.hit || drew) return v; if (drew) await pause(400);
         if (Date.now() >= end) throw new Error("Chờ " + ms + " ms " + (away ? "vẫn còn: " : "không thấy: ") + [text].flat().join(" | ") + ". Cửa sổ đang có: " + short(linesOf(v, true).join(" | "), 300));
       }
     };
@@ -401,7 +453,7 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
       const find = () => { const inn = spot && controlsOf(cur).find((c) => bare(c.name).includes(bare(spot))); return inn ? [inn.node, ...treeOf(cur).ups(inn.node)].find(can) : cur.nodes.filter((x) => can(x) && shows(x)).sort((a, b) => b.r[2] * b.r[3] - a.r[2] * a.r[3])[0]; };
       was = v; const r = dot ? await press({ ...by, ...dot }) : await onto(find, (at) => press({ ...by, ...at })) || await press(by); return outcome(r.percent === undefined ? {} : { percent: Math.round(r.percent) });
     };
-    const shot = async ({ grid = 0, crop, max = 1280 } = {}) => { const r = await callTool("desktop_look", { op: "shot", w: win.w, max, grid: grid === true ? 100 : Number(grid) || 0, ...(crop ? { crop } : {}) }); picture = r; return { width: r.width, height: r.height }; };
+    const shot = async ({ grid = 0, crop, max = 1280 } = {}) => { const r = await callTool("desktop_look", { op: "shot", w: win.w, max, grid: grid === true ? 100 : Number(grid) || 0, ...(crop ? { crop } : {}) }); picture = r; const seen = inRows(await sights(await fresh())).slice(0, 60).map((row) => row.map((run) => { const { x, y } = middle(run); return phrase(run) + " @" + Math.round((x - r.left) * r.scale) + "," + Math.round((y - r.top) * r.scale); }).join(" | ")); return { width: r.width, height: r.height, ...(seen.length ? { text: seen.join("\n"), tip: "w.click('words in the picture') finds and presses them, also where this reading is off: no need to open the image" } : {}) }; };
 
     /** Hộp chọn tệp của Windows đang mở: điền đường dẫn vào ô tên tệp rồi bấm nút chính. */
     const choose = async (path, { replace = false } = {}) => {

@@ -4,6 +4,7 @@
 // Mỗi dòng stdin là một yêu cầu {id,payload}, mỗi dòng stdout là một trả lời, cùng kiểu với PersistentJsonWorker.
 // Windows PowerShell 5.1 biên dịch tệp này lúc khởi động (khoảng 0,25 giây), nên chỉ dùng cú pháp C# 5.
 using System;
+using System.CodeDom.Compiler;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -16,6 +17,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 namespace NhdPc
@@ -354,13 +356,13 @@ namespace NhdPc
         public bool IsApp { get { return title != "" && !Shell.Contains(cls) && !(tool && owner == IntPtr.Zero && r.right - r.left < 40) && (iconic || (r.right > r.left && r.bottom > r.top)); } }
 
         static readonly Dictionary<uint, string> names = new Dictionary<uint, string>();
+        /** Tiến trình thật của ứng dụng: cửa sổ của ứng dụng Microsoft Store nằm trong khung của ApplicationFrameHost, tiến trình chung cho mọi ứng dụng loại ấy. */
+        public uint Own { get { uint inner = 0; if (cls == "ApplicationFrameWindow") ChildOf(h, "Windows.UI.Core.CoreWindow", out inner); return inner != 0 ? inner : pid; } }
         public string App
         {
             get
             {
-                uint id = pid;
-                // Ứng dụng từ Microsoft Store nằm trong khung của ApplicationFrameHost, tên thật là tiến trình của cửa sổ con.
-                if (cls == "ApplicationFrameWindow") { uint inner = 0; ChildOf(h, "Windows.UI.Core.CoreWindow", out inner); if (inner != 0) id = inner; }
+                uint id = Own;
                 lock (names)
                 {
                     string n; if (names.TryGetValue(id, out n)) return n;
@@ -447,7 +449,7 @@ namespace NhdPc
     /** Ứng dụng đang bị điều khiển mà tự nhảy lên trước thì trả chỗ ngay cho cửa sổ người dùng đang làm, trước khi họ kịp gõ nhầm vào đó. */
     class Hold : IDisposable
     {
-        static readonly List<Hold> live = new List<Hold>(); readonly IntPtr front; readonly Predicate<IntPtr> mine; public IntPtr came;
+        static readonly List<Hold> live = new List<Hold>(); readonly IntPtr front; readonly Predicate<IntPtr> mine; bool theirs; public IntPtr came;
         public Hold(Predicate<IntPtr> mine)
         {
             Pulse.Begin(); front = Win.GetForegroundWindow(); this.mine = mine; if (front == IntPtr.Zero || mine(front)) return; // người dùng đang ở chính ứng dụng đó
@@ -456,7 +458,8 @@ namespace NhdPc
         public static void Changed(IntPtr h) { Hold[] all; lock (live) all = live.ToArray(); foreach (var x in all) if (x.Back(h)) return; }
         bool Back(IntPtr h)
         {
-            if (h == IntPtr.Zero || h == front || !mine(h)) return false; came = h; if (Win.GetForegroundWindow() != h || !Win.IsWindow(front) || Chosen(h)) return false;
+            if (h == IntPtr.Zero || h == front || theirs || !mine(h)) return false; if (Chosen(h)) { theirs = true; return false; }
+            came = h; if (Win.GetForegroundWindow() != h || !Win.IsWindow(front)) return false;
             uint pid, them = Win.GetWindowThreadProcessId(h, out pid), me = Win.GetCurrentThreadId(); bool on = Win.AttachThreadInput(me, them, true);
             try { Win.SetForegroundWindow(front); } finally { if (on) Win.AttachThreadInput(me, them, false); }
             return true;
@@ -1423,33 +1426,171 @@ namespace NhdPc
         }
     }
 
+    /** Bộ nhận chữ của Windows, gọi qua desktop-ocr.cs. */
+    public static class Eyes
+    {
+        public static string Source = ""; static Func<byte[], int, int, int, List<object[]>> read; static readonly object gate = new object();
+        public static Func<byte[], int, int, int, List<object[]>> Reader()
+        {
+            lock (gate)
+            {
+                if (read != null) return read; string net = RuntimeEnvironment.GetRuntimeDirectory(), meta = Path.Combine(Environment.SystemDirectory, "WinMetadata"); var p = new CompilerParameters { GenerateInMemory = true };
+                p.ReferencedAssemblies.Add("System.dll"); p.ReferencedAssemblies.Add(Path.Combine(net, "System.Runtime.dll")); p.ReferencedAssemblies.Add(Path.Combine(net, "System.Runtime.WindowsRuntime.dll"));
+                foreach (var n in new[] { "Foundation", "Globalization", "Graphics", "Media", "Storage" }) p.ReferencedAssemblies.Add(Path.Combine(meta, "Windows." + n + ".winmd"));
+                using (var c = CodeDomProvider.CreateProvider("CSharp"))
+                {
+                    var r = c.CompileAssemblyFromSource(p, File.ReadAllText(Source, Encoding.UTF8)); if (r.Errors.HasErrors) throw new Exception("OCR: máy này không đọc được chữ trong hình (" + r.Errors[0].ErrorText + ").");
+                    return read = (Func<byte[], int, int, int, List<object[]>>)Delegate.CreateDelegate(typeof(Func<byte[], int, int, int, List<object[]>>), r.CompiledAssembly.GetType("NhdPc.Ocr").GetMethod("Read"));
+                }
+            }
+        }
+    }
+
+    /**
+     * Chữ do ứng dụng tự vẽ, đọc từ hình của cửa sổ. Mỗi khung đọc hai lượt, cỡ vừa rồi cỡ lớn đảo màu: lượt này sót thì lượt kia thấy, phần
+     * lệnh cho AI ghép hai lượt lại. Đo 25/12/2026 trên 650 nhãn: một lượt tìm đúng 83 đến 95% số nhãn, hai lượt 93 đến 96%, thêm lần đọc kỹ 95 đến 96%.
+     * Mỗi cửa sổ nhớ lần đọc trước theo từng ô hình 16 điểm ảnh: cú bấm làm đổi một góc thì chỉ đọc lại góc đó, chữ ở chỗ khác giữ nguyên từng ký tự.
+     */
+    static class Sight
+    {
+        const int Tile = 16, Edge = 10; static readonly double[][] Zoom = { new[] { 2.0, 3.0 }, new[] { 3.0, 2.25 } };
+        public sealed class Run { public Rectangle box; public readonly List<object[]> words = new List<object[]>(); }
+        sealed class Seen { public string key; public uint[] tiles; public readonly List<Run>[] ways = { new List<Run>(), new List<Run>() }; }
+        static readonly Dictionary<string, Seen> memory = new Dictionary<string, Seen>();
+
+        /** Mỗi ô hình một con số. Ô ngoài các khung cần đọc thì không tính. */
+        public static uint[] Sums(int[] px, int w, int h, List<Rectangle> parts)
+        {
+            int cols = (w + Tile - 1) / Tile; var sums = new uint[cols * ((h + Tile - 1) / Tile)]; for (int i = 0; i < sums.Length; i++) sums[i] = 2166136261;
+            foreach (var p in parts) for (int y = p.Top; y < p.Bottom; y++) { int line = y * w, row = y / Tile * cols; for (int x = p.Left; x < p.Right; x++) { int t = row + x / Tile; sums[t] = unchecked((sums[t] ^ (uint)(px[line + x] & 0xFFFFFF)) * 16777619); } }
+            return sums;
+        }
+        /** Gom những ô đã đổi thành vài khung: hai ô cách nhau không quá một ô thì chung một khung. */
+        public static List<Rectangle> Changed(uint[] a, uint[] b, int cols)
+        {
+            var list = new List<Rectangle>(); var open = new bool[a.Length]; for (int i = 0; i < a.Length; i++) open[i] = a[i] != b[i]; var queue = new Queue<int>(); int rows = a.Length / cols;
+            for (int i = 0; i < open.Length; i++)
+            {
+                if (!open[i]) continue; open[i] = false; queue.Enqueue(i); int left = cols, top = rows, right = 0, low = 0;
+                while (queue.Count > 0)
+                {
+                    int n = queue.Dequeue(), x = n % cols, y = n / cols; left = Math.Min(left, x); top = Math.Min(top, y); right = Math.Max(right, x + 1); low = Math.Max(low, y + 1);
+                    for (int ny = Math.Max(0, y - 2); ny <= Math.Min(rows - 1, y + 2); ny++) for (int nx = Math.Max(0, x - 2); nx <= Math.Min(cols - 1, x + 2); nx++) if (open[ny * cols + nx]) { open[ny * cols + nx] = false; queue.Enqueue(ny * cols + nx); }
+                }
+                list.Add(new Rectangle(left * Tile, top * Tile, (right - left) * Tile, (low - top) * Tile));
+            }
+            return list;
+        }
+        /** Nới mỗi khung cho trọn những cụm chữ cũ mà nó chạm, rồi gộp các khung đè lên nhau: cắt ngang một dòng thì đọc sai cả dòng. */
+        public static List<Rectangle> Grow(List<Rectangle> list, List<Run>[] ways, Rectangle frame)
+        {
+            for (bool more = true; more;)
+            {
+                more = false;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    foreach (var way in ways) foreach (var run in way) if (!list[i].Contains(run.box) && Rectangle.Inflate(list[i], 6, 3).IntersectsWith(run.box)) { list[i] = Rectangle.Union(list[i], run.box); more = true; }
+                    for (int j = list.Count - 1; j > i; j--) if (Rectangle.Inflate(list[i], 6, 3).IntersectsWith(list[j])) { list[i] = Rectangle.Union(list[i], list[j]); list.RemoveAt(j); more = true; }
+                }
+            }
+            for (int i = 0; i < list.Count; i++) list[i] = Rectangle.Intersect(Rectangle.Inflate(list[i], 2, 2), frame); return list;
+        }
+        /** Màu hay gặp nhất dọc bốn cạnh của khung: màu nền để tô viền. */
+        static Color Back(int[] px, int w, Rectangle r)
+        {
+            var many = new Dictionary<int, int>(); int best = 0xFFFFFF, most = 0; Action<int, int> see = delegate(int x, int y) { int c = px[y * w + x] & 0xFFFFFF, n; many.TryGetValue(c, out n); many[c] = ++n; if (n > most) { most = n; best = c; } };
+            for (int x = r.Left; x < r.Right; x++) { see(x, r.Top); see(x, r.Bottom - 1); } for (int y = r.Top; y < r.Bottom; y++) { see(r.Left, y); see(r.Right - 1, y); } return Color.FromArgb(unchecked((int)0xFF000000) | best);
+        }
+        /** Đọc một khung ở hai cỡ, cho hai lượt nhận chữ chạy cùng lúc. */
+        static List<Run>[] Read(Bitmap full, int[] px, Rectangle part, List<Rectangle> parts, double unit, bool closer)
+        {
+            var raw = new byte[2][]; int[] w = new int[2], h = new int[2]; var k = new double[2]; var back = Back(px, full.Width, part);
+            for (int n = 0; n < 2; n++)
+            {
+                k[n] = Math.Min(Math.Min(Zoom[closer ? 1 : 0][n] * unit, 9000.0 / (Math.Max(part.Width, part.Height) + 2 * Edge)), Math.Sqrt(24e6 / ((double)part.Width * part.Height)));
+                w[n] = Math.Max(48, (int)((part.Width + 2 * Edge) * k[n])); h[n] = Math.Max(48, (int)((part.Height + 2 * Edge) * k[n])); raw[n] = new byte[w[n] * h[n] * 4];
+                using (var o = new Bitmap(w[n], h[n], PixelFormat.Format32bppRgb))
+                {
+                    using (var g = Graphics.FromImage(o))
+                    {
+                        g.Clear(back); g.InterpolationMode = closer && n == 0 ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBicubic; g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        foreach (var p in parts) { var r = Rectangle.Intersect(p, part); if (r.Width > 0 && r.Height > 0) g.DrawImage(full, new RectangleF((float)((r.X - part.X + Edge) * k[n]), (float)((r.Y - part.Y + Edge) * k[n]), (float)(r.Width * k[n]), (float)(r.Height * k[n])), r, GraphicsUnit.Pixel); }
+                    }
+                    var bits = o.LockBits(new Rectangle(0, 0, w[n], h[n]), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb); try { Marshal.Copy(bits.Scan0, raw[n], 0, raw[n].Length); } finally { o.UnlockBits(bits); }
+                }
+            }
+            for (int i = 0; i < raw[1].Length; i++) raw[1][i] = (byte)(255 - raw[1][i]);
+            var read = Eyes.Reader(); var got = new List<Run>[2]; Parallel.For(0, 2, delegate(int n) { got[n] = Split(read(raw[n], w[n], h[n], n), k[n], part.X - Edge, part.Y - Edge); }); return got;
+        }
+        /** Hai nhãn cách xa nhau trên cùng một hàng là hai cụm chữ. */
+        public static List<Run> Split(List<object[]> words, double k, int dx, int dy)
+        {
+            var list = new List<Run>(); int line = -1; double end = 0;
+            foreach (var x in words)
+            {
+                double left = (double)x[2] / k, top = (double)x[3] / k, wide = (double)x[4] / k, high = (double)x[5] / k; var box = new Rectangle((int)left + dx, (int)top + dy, (int)Math.Ceiling(wide), (int)Math.Ceiling(high));
+                if (list.Count == 0 || (int)x[0] != line || left - end > Math.Max(high, 10) * 1.2) list.Add(new Run { box = box }); var run = list[list.Count - 1];
+                line = (int)x[0]; end = left + wide; run.box = Rectangle.Union(run.box, box); run.words.Add(new object[] { x[1], box.X, box.Y, box.Width, box.Height });
+            }
+            return list;
+        }
+        static List<object> Out(List<Run> list, int dx, int dy)
+        {
+            var all = new List<object>(); foreach (var run in list) { var words = new List<object>(); foreach (var x in run.words) words.Add(new object[] { x[0], (int)x[1] + dx, (int)x[2] + dy, x[3], x[4] }); all.Add(words); } return all;
+        }
+        /** boxes: những khung cần đọc, theo tọa độ màn hình; không có thì đọc cả cửa sổ. closer: đọc ở hai cỡ khác, cho nhãn mà lần đọc thường không thấy. */
+        public static Dictionary<string, object> Words(IntPtr main, List<Rectangle> boxes, bool closer)
+        {
+            RECT all; uint x, y; double unit = Win.GetDpiForMonitor(Win.MonitorFromWindow(main, 2), 0, out x, out y) == 0 && x > 0 ? 96.0 / x : 1;
+            using (var full = Shot.Whole(main, out all)) lock (memory)
+                {
+                    int w = full.Width, h = full.Height; var frame = new Rectangle(0, 0, w, h); var parts = new List<Rectangle>(); var key = new StringBuilder().Append(w).Append('x').Append(h);
+                    foreach (var box in boxes) { var p = Rectangle.Intersect(new Rectangle(box.X - all.left, box.Y - all.top, box.Width, box.Height), frame); if (p.Width >= 8 && p.Height >= 8) { parts.Add(p); key.Append(p); } }
+                    if (parts.Count == 0) { if (boxes.Count > 0) return new Dictionary<string, object> { { "words", new object[0] }, { "more", new object[0] }, { "sum", 0 } }; parts.Add(frame); }
+                    var px = new int[w * h]; var bits = full.LockBits(frame, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb); try { Marshal.Copy(bits.Scan0, px, 0, px.Length); } finally { full.UnlockBits(bits); }
+                    var tiles = Sums(px, w, h, parts); Seen last; List<Rectangle> redo; string id = main + (closer ? "+" : ""); if (!memory.TryGetValue(id, out last) || last.key != key.ToString()) last = null;
+                    var whole = parts[0]; long room = 0, part = 0; foreach (var p in parts) { whole = Rectangle.Union(whole, p); room += (long)p.Width * p.Height; }
+                    redo = last == null ? null : Grow(Changed(last.tiles, tiles, (w + Tile - 1) / Tile), last.ways, whole); if (redo != null) foreach (var r in redo) part += (long)r.Width * r.Height;
+                    if (redo == null || redo.Count > 8 || part > room * 0.6) { last = new Seen { key = key.ToString() }; redo = new List<Rectangle> { whole }; }
+                    foreach (var r in redo) { for (int n = 0; n < 2; n++) last.ways[n].RemoveAll(delegate(Run run) { return r.IntersectsWith(run.box); }); var got = Read(full, px, r, parts, unit, closer); for (int n = 0; n < 2; n++) last.ways[n].AddRange(got[n]); }
+                    last.tiles = tiles; if (memory.Count > 20) memory.Clear(); memory[id] = last;
+                    uint sum = 2166136261; foreach (var t in tiles) sum = unchecked((sum ^ t) * 16777619); return new Dictionary<string, object> { { "words", Out(last.ways[0], all.left, all.top) }, { "more", Out(last.ways[1], all.left, all.top) }, { "sum", sum }, { "read", redo.Count } };
+                }
+        }
+    }
+
     static class Shot
     {
         /** Ứng dụng cũ không biết màn hình đang phóng to thì Windows kéo giãn nó khi hiện, còn ảnh chụp vẫn ra cỡ chưa kéo: tỷ lệ giữa hai cỡ ấy. */
         static double Drawn(IntPtr h) { uint own = Win.GetDpiForWindow(h), x, y; return own == 0 || Win.GetDpiForMonitor(Win.MonitorFromWindow(h, 2), 0, out x, out y) != 0 || x == 0 ? 1 : (double)own / x; }
         /** Chụp cửa sổ cùng hộp thoại của nó, kể cả khi đang bị cửa sổ khác che. */
-        public static Dictionary<string, object> Take(IntPtr main, int max, int grid, int[] crop)
+        public static Bitmap Whole(IntPtr main, out RECT all)
         {
-            var tops = Top.Group(main); RECT all = new RECT(); bool first = true;
+            var tops = Top.Group(main); all = new RECT(); bool first = true;
             foreach (var t in tops) { if (t.iconic) continue; if (first) { all = t.r; first = false; } else { all.left = Math.Min(all.left, t.r.left); all.top = Math.Min(all.top, t.r.top); all.right = Math.Max(all.right, t.r.right); all.bottom = Math.Max(all.bottom, t.r.bottom); } }
             if (first) throw new Exception("HIDDEN: cửa sổ đang thu nhỏ, chưa chụp được.");
-            using (var full = new Bitmap(all.right - all.left, all.bottom - all.top, PixelFormat.Format32bppRgb))
+            var full = new Bitmap(all.right - all.left, all.bottom - all.top, PixelFormat.Format32bppRgb);
+            using (var g = Graphics.FromImage(full))
             {
-                using (var g = Graphics.FromImage(full))
+                g.Clear(Color.FromArgb(240, 240, 240));
+                for (int i = tops.Count - 1; i >= 0; i--)
                 {
-                    g.Clear(Color.FromArgb(240, 240, 240));
-                    for (int i = tops.Count - 1; i >= 0; i--)
+                    var t = tops[i]; if (t.iconic) continue;
+                    double f = Drawn(t.h); int tw = t.r.right - t.r.left, th = t.r.bottom - t.r.top;
+                    using (var b = new Bitmap(Math.Max(1, (int)Math.Round(tw * f)), Math.Max(1, (int)Math.Round(th * f)), PixelFormat.Format32bppRgb))
                     {
-                        var t = tops[i]; if (t.iconic) continue;
-                        double f = Drawn(t.h); int tw = t.r.right - t.r.left, th = t.r.bottom - t.r.top;
-                        using (var b = new Bitmap(Math.Max(1, (int)Math.Round(tw * f)), Math.Max(1, (int)Math.Round(th * f)), PixelFormat.Format32bppRgb))
-                        {
-                            using (var q = Graphics.FromImage(b)) { IntPtr dc = q.GetHdc(); try { Win.PrintWindow(t.h, dc, 2); } finally { q.ReleaseHdc(dc); } }
-                            if (b.Width == tw && b.Height == th) g.DrawImageUnscaled(b, t.r.left - all.left, t.r.top - all.top);
-                            else { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.DrawImage(b, new Rectangle(t.r.left - all.left, t.r.top - all.top, tw, th), new Rectangle(0, 0, b.Width, b.Height), GraphicsUnit.Pixel); }
-                        }
+                        using (var q = Graphics.FromImage(b)) { IntPtr dc = q.GetHdc(); try { Win.PrintWindow(t.h, dc, 2); } finally { q.ReleaseHdc(dc); } }
+                        if (b.Width == tw && b.Height == th) g.DrawImageUnscaled(b, t.r.left - all.left, t.r.top - all.top);
+                        else { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.DrawImage(b, new Rectangle(t.r.left - all.left, t.r.top - all.top, tw, th), new Rectangle(0, 0, b.Width, b.Height), GraphicsUnit.Pixel); }
                     }
                 }
+            }
+            return full;
+        }
+        public static Dictionary<string, object> Take(IntPtr main, int max, int grid, int[] crop)
+        {
+            RECT all; using (var full = Whole(main, out all))
+            {
                 var part = crop == null ? new Rectangle(0, 0, full.Width, full.Height) : Rectangle.Intersect(new Rectangle(crop[0], crop[1], crop[2], crop[3]), new Rectangle(0, 0, full.Width, full.Height));
                 if (part.Width < 1 || part.Height < 1) throw new Exception("CROP: phần cần chụp nằm ngoài cửa sổ.");
                 double k = Math.Min(crop == null ? 1.0 : 3.0, (double)max / Math.Max(part.Width, part.Height)); int w = Math.Max(1, (int)(part.Width * k)), h = Math.Max(1, (int)(part.Height * k));
@@ -1491,7 +1632,7 @@ namespace NhdPc
         static string Doc(string file, string args)
         {
             if (!file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return Base(file); var all = Regex.Matches(args ?? "", "\"([^\"]+)\"|(\\S+)");
-            for (int i = all.Count - 1; i >= 0; i--) { string x = all[i].Groups[1].Success ? all[i].Groups[1].Value : all[i].Groups[2].Value; if (x.IndexOfAny(new[] { '\\', '/', '.' }) >= 0 && !x.StartsWith("-")) return Base(x.TrimEnd('\\', '/')); }
+            for (int i = all.Count - 1; i >= 0; i--) { string x = all[i].Groups[1].Success ? all[i].Groups[1].Value : all[i].Groups[2].Value; if ((x.IndexOfAny(new[] { '\\', '.' }) >= 0 || x.IndexOf('/') > 0) && !x.StartsWith("-")) return Base(x.TrimEnd('\\', '/')); }
             return "";
         }
         /** Đích thật của một lối tắt .lnk. */
@@ -1566,34 +1707,111 @@ namespace NhdPc
             lock (Opening) return Launch(file, args, dir, ms);
         }
         static readonly object Opening = new object();
+        /** Tiến trình do những lần mở trước chạy ra: cửa sổ của chúng thuộc về lần mở ấy, dù có hiện ra đúng lúc đang chờ một ứng dụng khác. */
+        static readonly HashSet<uint> Ran = new HashSet<uint>();
+
+        /** Một lần mở ứng dụng, để biết cửa sổ nào là của nó. Nhận nhầm thì lệnh sau sẽ gõ vào cửa sổ của việc khác, hay của người dùng. */
+        class Run
+        {
+            readonly string name = "", doc, pack, home = ""; readonly DateTime at = DateTime.Now.AddMilliseconds(-50); readonly Stopwatch clock = Stopwatch.StartNew(); readonly Dictionary<uint, int> kin = new Dictionary<uint, int>();
+            readonly Dictionary<IntPtr, long> bare = new Dictionary<IntPtr, long>(); readonly Dictionary<uint, double[]> load = new Dictionary<uint, double[]>(); uint pid;
+            public Run(string file, string args)
+            {
+                var store = Regex.Match(file, @"^shell:AppsFolder\\([^\\!]+)_[^\\!_]+!", RegexOptions.IgnoreCase); pack = store.Success ? "\\" + store.Groups[1].Value + "_" : "";
+                bool set = file.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase), exe = file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase), app = exe || set || file.StartsWith("shell:", StringComparison.OrdinalIgnoreCase);
+                doc = app && args == "" || set ? "" : Doc(app ? "x.exe" : file, args); if (app && !store.Success) name = set ? "systemsettings" : Base(file);
+                if (exe) try { home = Path.GetDirectoryName(Where(file)) + "\\"; if (home.Length < 5 || home.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows), StringComparison.OrdinalIgnoreCase)) home = ""; } catch (Exception) { home = ""; }
+            }
+            public void Started(uint id) { lock (kin) { pid = id; kin.Clear(); } lock (Ran) Ran.Remove(id); }
+            public void Ended(Top found) { lock (Ran) { if (pid != 0) Ran.Add(pid); if (found != null) Ran.Add(found.Own); } }
+            /** Tiến trình vừa chạy đã thoát (nó giao việc cho tiến trình khác), hoặc Windows không cho biết là tiến trình nào. */
+            public bool Over { get { if (pid == 0) return true; try { using (var p = Process.GetProcessById((int)pid)) return p.HasExited; } catch { return true; } } }
+            /** Tiêu đề có tên tài liệu này, đứng riêng một mình: "1" không phải "Document1". */
+            public bool Names(string title)
+            {
+                title = title.ToLowerInvariant(); if (doc == "") return false;
+                for (int i = title.IndexOf(doc, StringComparison.Ordinal); i >= 0; i = title.IndexOf(doc, i + 1, StringComparison.Ordinal)) if ((i == 0 || !char.IsLetterOrDigit(title[i - 1])) && (i + doc.Length == title.Length || !char.IsLetterOrDigit(title[i + doc.Length]))) return true;
+                return false;
+            }
+            /** Cùng một chương trình: "calc" chạy ra CalculatorApp. */
+            public bool Same(Top t) { string app = t.App.ToLowerInvariant(); return name != "" && (app == name || name.Length > 2 && app.StartsWith(name) || app.Length > 2 && name.StartsWith(app)); }
+            /** 4: của chính tiến trình vừa chạy, con cháu nó, đúng gói ứng dụng Store, hay có tên tài liệu trên tiêu đề. 3: của một tiến trình cùng chương trình có từ trước, đã nhận lệnh mở thay. 2: có thể là nó, chỉ nhận khi tiến trình vừa chạy đã thoát. 0: không phải. */
+            public int Rank(Top t)
+            {
+                int k; uint id = t.Own; if (t.cls == "ApplicationFrameWindow" && id == t.pid) return 0; // khung của ứng dụng Store, bên trong chưa có gì
+                if (Names(t.title)) return 4; lock (kin) if (!kin.TryGetValue(id, out k)) kin[id] = k = Kin(id);
+                return k == 4 ? 4 : Same(t) ? (k == 0 ? 3 : 2) : k == 2 || doc == "" && name.Length > 2 && t.title.ToLowerInvariant().Contains(name) ? 2 : 0;
+            }
+            /** 4: tiến trình này sinh ra từ lần mở này. 2: vừa sinh ra, do Windows gọi ứng dụng Store lên hay nằm trong cùng thư mục cài đặt. 1: vừa sinh ra mà không rõ của ai, hoặc của một lần mở khác. 0: có từ trước. */
+            int Kin(uint id)
+            {
+                string file = ""; bool young = false, other = false; try { using (var p = Process.GetProcessById((int)id)) { young = p.StartTime > at; file = p.MainModule.FileName; } } catch (Exception) { }
+                if (pack != "" && file.IndexOf(pack, StringComparison.OrdinalIgnoreCase) >= 0) return 4;
+                var all = Win.Processes(); uint up = id; string by = ""; KeyValuePair<uint, string> step;
+                for (int i = 0; i < 9; i++) { if (up == pid && pid != 0 && young) return 4; lock (Ran) other |= Ran.Contains(up); if (i == 1 && all.TryGetValue(up, out step)) by = step.Value; if (!all.TryGetValue(up, out step)) break; up = step.Key; }
+                if (other) return 1; if (!young) return 0;
+                return home != "" && file.StartsWith(home, StringComparison.OrdinalIgnoreCase) || by == "svchost.exe" && Regex.IsMatch(file, @"\\(WindowsApps|SystemApps)\\", RegexOptions.IgnoreCase) ? 2 : 1;
+            }
+            /** Tiến trình còn đang bận nạp: cứ 1,5 giây đo một lần, dưới 5% một nhân là đã rảnh. */
+            bool Busy(uint id)
+            {
+                double cpu; try { using (var p = Process.GetProcessById((int)id)) cpu = p.TotalProcessorTime.TotalMilliseconds; } catch (Exception) { return false; }
+                double now = clock.ElapsedMilliseconds; double[] was; if (!load.TryGetValue(id, out was)) { load[id] = new[] { now, cpu, 1 }; return true; }
+                if (now - was[0] >= 1500) { was[2] = (cpu - was[1]) / (now - was[0]) > 0.05 ? 1 : 0; was[0] = now; was[1] = cpu; } return was[2] > 0;
+            }
+            /** Màn chờ lúc khởi động: không có thanh tiêu đề, không kéo giãn hay thu nhỏ được, và ứng dụng còn đang bận. Cửa sổ như vậy mà ứng dụng đã rảnh thì chính là cửa sổ của nó. */
+            bool Loading(Top t)
+            {
+                int style = Win.GetWindowLongW(t.h, -16); if ((style & 0x60000) != 0 || (style & 0xC00000) == 0xC00000) return false;
+                long now = clock.ElapsedMilliseconds, since; if (!bare.TryGetValue(t.h, out since)) bare[t.h] = since = now; return now - since < 40000 && Busy(t.pid);
+            }
+            /** Hết giờ mà ứng dụng nặng (AutoCAD, Photoshop) còn đang bận nạp thì chờ thêm tới 40 giây, kẻo AI mất một lượt chỉ để hỏi lại. */
+            public bool Patient(int ms) { long now = clock.ElapsedMilliseconds; bool busy = pid != 0 && Busy(pid); return now < ms || busy && now < ms + 40000; }
+            /** Cửa sổ của lần mở này, hoặc null nếu chưa có. old: cửa sổ có sẵn từ trước. */
+            public Top Find(Dictionary<IntPtr, Top> before, IntPtr came, out bool old)
+            {
+                bool over = Over; long ms = clock.ElapsedMilliseconds; Top best = null; int most = 0; old = true; var all = Top.All();
+                foreach (var t in all)
+                {
+                    if (!t.IsApp || t.owner != IntPtr.Zero) continue; Top was;
+                    // Ứng dụng nhiều thẻ mở tệp vào cửa sổ đang có: tiêu đề của nó đổi sang tên tệp.
+                    if (before.TryGetValue(t.h, out was)) { if (was.title != t.title && Names(t.title)) return t; continue; }
+                    if (t.r.right - t.r.left <= 120 || t.r.bottom - t.r.top <= 60) continue; int rank = Rank(t); if (rank > most && (rank > 3 || over && (rank > 2 || ms > 500)) && !Loading(t)) { most = rank; best = t; }
+                }
+                if (best != null) { old = false; return best; } if (!over) return null;
+                // Ứng dụng chỉ có một cửa sổ (Zalo): tiến trình vừa chạy gọi cửa sổ đang có lên rồi thoát, hoặc thoát mà không báo gì.
+                if (ms > 600 && before.ContainsKey(came)) return new Top(came);
+                if (ms > 2500) foreach (var t in all) if (t.IsApp && t.owner == IntPtr.Zero && before.ContainsKey(t.h) && Same(t)) return t;
+                return null;
+            }
+            /** Không thấy cửa sổ của nó: kể những cửa sổ có thể là nó để AI tự chọn, chứ không đoán. */
+            public string Maybe(Dictionary<IntPtr, Top> before)
+            {
+                var near = new List<string>(); var all = Top.All();
+                foreach (bool old in new[] { false, true }) foreach (var t in all) if (t.IsApp && t.owner == IntPtr.Zero && near.Count < 6 && before.ContainsKey(t.h) == old && (!old || Same(t))) near.Add("\"" + (t.title.Length > 60 ? t.title.Substring(0, 60) + "…" : t.title) + "\" (" + t.App + (old ? ", có từ trước" : ", vừa hiện") + ")");
+                return near.Count == 0 ? "" : " Đang có: " + string.Join(", ", near.ToArray()) + ". Đúng là cửa sổ cần thì useApp('…'), không chắc thì đừng gõ vào đó.";
+            }
+        }
+
         static Dictionary<string, object> Launch(string file, string args, string dir, int ms)
         {
-            var before = new Dictionary<IntPtr, Top>(); var order = Top.All(); foreach (var t in order) before[t.h] = t; DateTime at = DateTime.Now.AddSeconds(-1); string name = Base(file), doc = Doc(file, args); uint pid = 0; Top found = null; bool old = false; var kin = new Dictionary<uint, int>(); var sw = Stopwatch.StartNew();
-            using (var hold = new Hold(delegate(IntPtr h) { var t = new Top(h); return Rank(t, name, doc, pid, at, kin) > 1; }))
+            var before = new Dictionary<IntPtr, Top>(); var order = Top.All(); foreach (var t in order) before[t.h] = t; var run = new Run(file, args); Top found = null; bool old = false; var sw = Stopwatch.StartNew();
+            using (var hold = new Hold(delegate(IntPtr h) { return run.Rank(new Top(h)) > 1; }))
             {
                 var x = new Win.SHELLEXEC(); x.size = Marshal.SizeOf(typeof(Win.SHELLEXEC)); x.mask = 0x40 | 0x100 | 0x400; x.file = file; x.args = args; x.dir = dir; x.show = 4;
                 if (!Win.ShellExecuteExW(ref x)) { int e = Marshal.GetLastWin32Error(); throw new Exception("OPEN: Windows không mở được \"" + file + "\"" + (e == 2 || e == 3 ? ", không thấy tệp hay ứng dụng này." : e == 1155 ? ", chưa có ứng dụng nào mở loại tệp này." : " (mã lỗi " + e + ").")); }
-                if (x.process != IntPtr.Zero) { pid = Win.GetProcessId(x.process); Win.CloseHandle(x.process); }
-                while (found == null && sw.ElapsedMilliseconds < ms)
+                if (x.process != IntPtr.Zero) { run.Started(Win.GetProcessId(x.process)); Win.CloseHandle(x.process); }
+                try
                 {
-                    Thread.Sleep(30); Top best = null; int most = 0;
-                    foreach (var t in Top.All())
+                    // Màn chờ có thể tắt trước khi cửa sổ chính hiện ra: khi đó chờ tiếp.
+                    while (found == null || !Win.IsWindow(found.h) || !Win.IsWindowVisible(found.h))
                     {
-                        if (!t.IsApp || t.owner != IntPtr.Zero) continue; string title = t.title.ToLowerInvariant(); Top was;
-                        // Ứng dụng nhiều thẻ mở tệp vào cửa sổ đang có: tiêu đề của nó đổi sang tên tệp.
-                        if (before.TryGetValue(t.h, out was)) { if (doc != "" && was.title != t.title && title.Contains(doc)) { found = t; old = true; break; } continue; }
-                        if (t.r.right - t.r.left <= 120 || t.r.bottom - t.r.top <= 60) continue; int s = Rank(t, name, doc, pid, at, kin); if (s > most) { most = s; best = t; }
+                        for (found = null; found == null; ) { if (!run.Patient(ms)) throw new Exception("OPEN: đã chạy \"" + file + "\" nhưng sau " + sw.ElapsedMilliseconds / 1000 + " giây chưa thấy cửa sổ nào chắc chắn là của nó" + (run.Over ? "." : ", nó vẫn đang chạy.") + run.Maybe(before)); Thread.Sleep(30); found = run.Find(before, hold.came, out old); }
+                        // Trang của Chromium chưa dựng xong mà đã bị che thì nó dừng luôn: giữ cho nó nghĩ mình đang hiện tới khi có trang.
+                        Pulse.Watch(found.pid); if (found.cls.StartsWith("Chrome_WidgetWin") && !old) { hold.Check(); using (Lift.Show(found.h)) Ui.Web(found.h, 6000); } else Pulse.Settle(found.pid, 120, 200, 2500);
                     }
-                    // Đúng tiến trình vừa chạy thì nhận ngay. Tiến trình ấy còn sống mà chưa có cửa sổ thì chờ nó thêm, đừng nhận cửa sổ khác vừa mở cùng lúc.
-                    if (found == null && best != null && sw.ElapsedMilliseconds > (most == 4 ? 0 : most == 3 ? (Alive(pid) ? 1500 : 0) : most == 2 ? (Alive(pid) ? 4000 : 500) : 5000)) found = best;
-                    // Ứng dụng chỉ có một cửa sổ (Zalo): nó tự gọi cửa sổ đang có lên, hoặc không báo gì.
-                    if (found == null && sw.ElapsedMilliseconds > 600 && before.ContainsKey(hold.came)) { found = new Top(hold.came); old = true; }
-                    if (found == null && sw.ElapsedMilliseconds > 2500) foreach (var t in Top.All()) if (t.IsApp && t.owner == IntPtr.Zero && before.ContainsKey(t.h) && t.App.ToLowerInvariant() == name) { found = t; old = true; break; }
                 }
-                if (found == null) throw new Exception("OPEN: đã chạy \"" + file + "\" nhưng sau " + ms / 1000 + " giây chưa thấy cửa sổ nào của nó.");
-                // Trang của Chromium chưa dựng xong mà đã bị che thì nó dừng luôn: giữ cho nó nghĩ mình đang hiện tới khi có trang.
-                Pulse.Watch(found.pid); if (found.cls.StartsWith("Chrome_WidgetWin") && !old) { hold.Check(); using (Lift.Show(found.h)) Ui.Web(found.h, 6000); } else Pulse.Settle(found.pid, 120, 200, 2500);
-                if (!Win.IsWindow(found.h) || !Win.IsWindowVisible(found.h)) foreach (var t in Top.All()) if (t.IsApp && !before.ContainsKey(t.h) && (t.pid == found.pid || Since(t.pid, at))) { found = t; break; } // màn chờ vừa tắt
+                finally { run.Ended(found); }
             }
             // Cửa sổ mới nằm dưới cùng; cửa sổ có sẵn thì về đúng chỗ cũ của nó.
             IntPtr after = (IntPtr)1; if (old && !before[found.h].iconic) for (int i = 1; i < order.Count; i++) if (order[i].h == found.h) { after = order[i - 1].h; break; }
@@ -1601,23 +1819,6 @@ namespace NhdPc
             if (!old) lock (Mine) Mine.Add(found.h);
             return new Dictionary<string, object> { { "w", found.h.ToInt64() }, { "title", Win.Title(found.h) }, { "app", found.App }, { "pid", found.pid }, { "existing", old }, { "ms", sw.ElapsedMilliseconds } };
         }
-        /** Cửa sổ này có phải của ứng dụng vừa mở không. 4: đúng tiến trình đó, con cháu của nó, hay đúng tên tài liệu; 3: cùng tên ứng dụng; 2: tiến trình vừa sinh ra; 1: vừa sinh ra nhưng do người dùng tự mở; 0: không phải. */
-        static int Rank(Top t, string name, string doc, uint pid, DateTime at, Dictionary<uint, int> kin)
-        {
-            if (pid != 0 && t.pid == pid) return 4; string title = t.title.ToLowerInvariant(), app = t.App.ToLowerInvariant(); if (doc != "" && title.Contains(doc)) return 4; int k;
-            if (!kin.TryGetValue(t.pid, out k))
-            {
-                bool young = Since(t.pid, at); if (young)
-                {
-                    var all = Win.Processes(); uint id = t.pid; KeyValuePair<uint, string> p; k = 2;
-                    for (int i = 0; i < 8 && all.TryGetValue(id, out p); i++) { if (p.Key == pid && pid != 0) { k = 4; break; } KeyValuePair<uint, string> up; if (i == 0 && all.TryGetValue(p.Key, out up) && up.Value == "explorer.exe") k = 1; id = p.Key; }
-                }
-                kin[t.pid] = k;
-            }
-            if (k == 4) return 4; return app.StartsWith(name) || name.StartsWith(app) && app.Length > 2 || doc == "" && name.Length > 2 && title.Contains(name) ? 3 : k;
-        }
-        static bool Alive(uint pid) { if (pid == 0) return false; try { using (var p = Process.GetProcessById((int)pid)) return !p.HasExited; } catch { return false; } }
-        static bool Since(uint pid, DateTime at) { try { using (var p = Process.GetProcessById((int)pid)) return p.StartTime > at; } catch { return false; } }
         /** Cửa sổ đang thu nhỏ thì mở ra ở dưới cùng: nhiều ứng dụng không vẽ và không nhận lệnh khi thu nhỏ. */
         public static bool Restore(IntPtr h)
         {
@@ -1698,12 +1899,39 @@ namespace NhdPc
             if (n.rich) d["rich"] = true; if (!n.enabled) d["dis"] = true; if (n.off) d["off"] = true; if (n.pwd) d["pwd"] = true; if (n.focus) d["foc"] = true; if (n.Field) d["f"] = true; if (n.Press) d["b"] = true;
             d["r"] = new[] { n.r.left, n.r.top, n.W, n.H }; if (n.fw == "Chrome") d["web"] = true; if (n.top != IntPtr.Zero) d["w"] = n.top.ToInt64(); return d;
         }
+        /**
+         * Những chỗ cây giao diện không kể gì bên trong: khung ứng dụng tự vẽ, nút không có tên. Chữ ở đó chỉ có trong hình. Lấy 12 chỗ lớn nhất.
+         * Trang web thì không kể: trình duyệt đã kể hết chữ, phần còn lại là ảnh. Cửa sổ gần như không có điều khiển nào thì cả cửa sổ là một chỗ như vậy.
+         */
+        static List<int[]> Blank(Snap s)
+        {
+            var full = new bool[s.nodes.Count]; int told = 0; foreach (var n in s.nodes) if (!n.off && n.W > 0 && n.H > 0) { if (n.parent >= 0) full[n.parent] = true; if (n.keep) told++; }
+            var list = new List<int[]>(); if (told < 6 && !s.modal) { foreach (var t in s.tops) if (!t.iconic) list.Add(new[] { t.r.left, t.r.top, t.r.right - t.r.left, t.r.bottom - t.r.top }); return list; }
+            foreach (var n in s.nodes)
+            {
+                if (n.off || full[n.i] || n.fw == "Chrome" || n.pwd || n.Field) continue; bool mute = n.name == "" && n.help == "" && string.IsNullOrEmpty(n.value);
+                bool area = n.W >= 60 && n.H >= 30 && (n.type == 50033 || n.type == 50025 || n.type == 50026 || n.type == 50030 || n.type == 50032); if (area ? (!n.Press || mute) && !Told(s, full, n) : mute && n.Press && n.W >= 40 && n.H >= 16) list.Add(new[] { n.r.left, n.r.top, n.W, n.H });
+            }
+            list.Sort(delegate(int[] a, int[] b) { return ((long)b[2] * b[3]).CompareTo((long)a[2] * a[3]); }); return list.Count > 12 ? list.GetRange(0, 12) : list;
+        }
+        /** Khung trống nhưng nằm dưới, hay phủ lên, một trang web hoặc cả một màn hình đã đọc được thành chữ: không phải chỗ tự vẽ, đọc hình chỉ tốn nửa giây. */
+        static bool Told(Snap s, bool[] full, Node pane)
+        {
+            int many = 0, left = int.MaxValue, top = int.MaxValue, right = int.MinValue, low = int.MinValue;
+            foreach (var x in s.nodes)
+            {
+                if (x.fw == "Chrome" && !x.off && (double)Math.Max(0, Math.Min(x.r.right, pane.r.right) - Math.Max(x.r.left, pane.r.left)) * Math.Max(0, Math.Min(x.r.bottom, pane.r.bottom) - Math.Max(x.r.top, pane.r.top)) >= 0.6 * pane.W * pane.H) return true;
+                int cx = x.r.left + x.W / 2, cy = x.r.top + x.H / 2; if (x == pane || !x.keep || x.off || full[x.i] || x.name == "" && string.IsNullOrEmpty(x.value) || cx < pane.r.left || cx >= pane.r.right || cy < pane.r.top || cy >= pane.r.bottom) continue;
+                many++; left = Math.Min(left, x.r.left); top = Math.Min(top, x.r.top); right = Math.Max(right, x.r.right); low = Math.Max(low, x.r.bottom);
+            }
+            return many >= 12 && (double)(right - left) * (low - top) >= 0.6 * pane.W * pane.H;
+        }
         static Dictionary<string, object> View(Snap s)
         {
             var list = new List<object>(); var near = new int[s.nodes.Count];
             foreach (var n in s.nodes) { int up = n.parent < 0 ? -1 : s.nodes[n.parent].keep ? n.parent : near[n.parent]; near[n.i] = up; if (n.keep) list.Add(View(n, up)); }
             var tops = new List<object>(); foreach (var t in s.tops) tops.Add(new Dictionary<string, object> { { "w", t.h.ToInt64() }, { "title", t.title }, { "cls", t.cls }, { "enabled", t.enabled }, { "main", t.h == s.main } });
-            var main = new Top(s.main); return new Dictionary<string, object> { { "id", s.id }, { "w", s.main.ToInt64() }, { "title", main.title }, { "app", main.App }, { "tops", tops }, { "nodes", list }, { "total", s.nodes.Count }, { "cut", s.cut }, { "modal", s.modal }, { "ms", s.ms } };
+            var main = new Top(s.main); return new Dictionary<string, object> { { "id", s.id }, { "w", s.main.ToInt64() }, { "title", main.title }, { "app", main.App }, { "tops", tops }, { "nodes", list }, { "total", s.nodes.Count }, { "blank", Blank(s) }, { "cut", s.cut }, { "modal", s.modal }, { "ms", s.ms } };
         }
 
         /** Người dùng đang gõ, đang bấm trong chính cửa sổ này thì đợi họ xong, không giành. */
@@ -1759,6 +1987,11 @@ namespace NhdPc
                 }
             }
             if (op == "shot") { if (Yes(q, "restore")) Start.Restore(main); object c; int[] crop = null; if (q.TryGetValue("crop", out c) && c != null) { var a = new List<object>((IEnumerable<object>)c); crop = new[] { (int)Convert.ToDouble(a[0]), (int)Convert.ToDouble(a[1]), (int)Convert.ToDouble(a[2]), (int)Convert.ToDouble(a[3]) }; } return Shot.Take(main, Int(q, "max", 1280), Int(q, "grid", 0), crop); }
+            if (op == "words")
+            {
+                if (Yes(q, "restore")) Start.Restore(main); object b; var boxes = new List<Rectangle>(); if (q.TryGetValue("boxes", out b) && b != null) foreach (var box in (IEnumerable)b) { var a = new List<object>((IEnumerable<object>)box); boxes.Add(new Rectangle((int)Convert.ToDouble(a[0]), (int)Convert.ToDouble(a[1]), (int)Convert.ToDouble(a[2]), (int)Convert.ToDouble(a[3]))); }
+                return Sight.Words(main, boxes, Yes(q, "closer"));
+            }
             if (op == "text") { Snap from; var n = Ui.Fresh(Ui.Find(Int(q, "id", 0), Int(q, "i", -1), out from)); if (n.pwd) throw new Exception("CREDENTIAL_BLOCKED: không đọc ô mật khẩu."); return new Dictionary<string, object> { { "text", Ui.AllText(n, Int(q, "max", 200000)) } }; }
             object one; lock (locks) { IntPtr root = Win.GetAncestor(main, 3); if (!locks.TryGetValue(root, out one)) { if (locks.Count > 200) locks.Clear(); locks[root] = one = new object(); } }
             if (!Monitor.TryEnter(one, 30000)) throw new Exception("BUSY: việc khác đang điều khiển cửa sổ này.");
@@ -1818,7 +2051,7 @@ namespace NhdPc
             else throw new Exception("OP: không biết lệnh " + op + ".");
             if (Int(q, "settle", 1) != 0) Pulse.Settle(pid, op == "set" ? 5 : 40, op == "set" ? 20 : 70, Int(q, "settle_ms", 1200));
             if (op == "click" && n != null && n.type == 50011 && Str(q, "how") == "") Act.Shut(main);
-            var born = new List<object>(); IntPtr root = Win.GetAncestor(main, 3); foreach (var t in Top.All()) if (t.pid == pid && t.IsApp && !had.Contains(t.h) && Win.GetAncestor(t.h, 3) != root) { born.Add(new Dictionary<string, object> { { "w", t.h.ToInt64() }, { "title", t.title }, { "app", t.App }, { "pid", t.pid } }); lock (Start.Mine) Start.Mine.Add(t.h); }
+            var born = new List<object>(); IntPtr root = Win.GetAncestor(main, 3); var self = new Top(main); foreach (var t in Top.All()) if (t.pid == pid && t.IsApp && !had.Contains(t.h) && Win.GetAncestor(t.h, 3) != root && (t.cls != "ApplicationFrameWindow" || t.Own == self.Own)) { born.Add(new Dictionary<string, object> { { "w", t.h.ToInt64() }, { "title", t.title }, { "app", t.App }, { "pid", t.pid } }); lock (Start.Mine) Start.Mine.Add(t.h); }
             if (born.Count > 0) r["opened"] = born;
             if (Yes(q, "after")) { if (Win.IsWindow(main) && Win.IsWindowVisible(main)) r["look"] = View(Ui.Look(main)); else r["gone"] = true; }
             return r;

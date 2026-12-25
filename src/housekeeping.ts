@@ -5,7 +5,8 @@
 // - Xóa hàng loạt: fs_delete_many op=xem liệt kê trước, AI kiểm, rồi op=xoa với mã; tất cả vào Thùng rác.
 // - Lệnh terminal xóa hàng loạt (ký tự đại diện, -Recurse, vòng lặp, ống |) bị chặn trừ trong thư mục tạm.
 // - Tệp nhật ký (NHAT_KY*, SO_LOI*...) chỉ được nối thêm: fs_append, không đọc rồi ghi đè.
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstat, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, sep } from "node:path";
 import { execFile } from "node:child_process";
@@ -87,12 +88,26 @@ export async function moveToRecycleBin(paths: string[]): Promise<RecycleResult> 
   } finally { rmSync(work, { recursive: true, force: true }); }
 }
 
-function list(dir: string): string[] { try { return readdirSync(dir); } catch { return []; } }
-function treeStats(path: string, cap = 20_000): { bytes: number; newest: number } {
+// 0.42.1: đọc và xóa đều qua luồng phụ của Node. Ngày 25/12/2026 lúc 17:24, xóa 1.456 thư mục tạm bằng rmSync làm cả Harness đứng 7 giây.
+const list = (dir: string): Promise<string[]> => readdir(dir).catch(() => []);
+/** Những mục trong thư mục đúng loại, đúng tên và cũ hơn mốc. Một mục mất giữa chừng thì bỏ qua; lối nối thư mục (junction) không phải là thư mục. */
+async function older(dir: string, cut: number, kind: "file" | "directory" | "any", name = /./): Promise<{ path: string; size: number }[]> {
+  const found: { path: string; size: number }[] = [];
+  if (dir) for (const n of await list(dir)) {
+    if (!name.test(n)) continue;
+    const path = join(dir, n), st = await lstat(path).catch(() => null);
+    if (st && st.mtimeMs < cut && (kind === "any" || (kind === "file" ? st.isFile() : st.isDirectory()))) found.push({ path, size: st.size });
+  }
+  return found;
+}
+async function treeStats(path: string, cap = 20_000): Promise<{ bytes: number; newest: number }> {
   let bytes = 0, newest = 0, seen = 0; const stack = [path];
   while (stack.length && seen < cap) {
-    const p = stack.pop()!; seen++;
-    try { const st = lstatSync(p); newest = Math.max(newest, st.mtimeMs); if (st.isDirectory()) { for (const n of list(p)) stack.push(join(p, n)); } else bytes += st.size; } catch { /* bỏ qua */ }
+    const some = stack.splice(-8); seen += some.length;
+    await Promise.all(some.map(async (p) => {
+      const st = await lstat(p).catch(() => null); if (!st) return;
+      newest = Math.max(newest, st.mtimeMs); if (st.isDirectory()) { for (const n of await list(p)) stack.push(join(p, n)); } else bytes += st.size;
+    }));
   }
   return { bytes, newest };
 }
@@ -119,27 +134,21 @@ export class Housekeeping {
     const tempDir = this.o.tempDir ?? tmpdir();
     const tempCut = now - (this.o.tempMaxAgeHours ?? 24) * 3_600_000;
     let tempBytes = 0;
-    let seen = 0;
-    for (const name of list(tempDir)) {
-      if (++seen % 50 === 0) await new Promise(r => setImmediate(r)); // nhường cho yêu cầu khác
+    for (const name of await list(tempDir)) {
       if (Date.now() - started > 180_000) { r.loi.push("temp: hết giờ, lần sau dọn tiếp"); break; }
       if (!isHarnessTempName(name)) continue;
       const p = join(tempDir, name);
       try {
-        if (lstatSync(p).mtimeMs > tempCut) continue;
-        const s = treeStats(p, 5_000);
+        if ((await lstat(p)).mtimeMs > tempCut) continue;
+        const s = await treeStats(p, 5_000);
         if (s.newest > tempCut) continue;
-        rmSync(p, { recursive: true, force: true, maxRetries: 1 });
+        await rm(p, { recursive: true, force: true, maxRetries: 1 });
         r.temp_xoa++; tempBytes += s.bytes;
       } catch (e) { if (r.loi.length < 20) r.loi.push(name + ": " + (e instanceof Error ? e.message : String(e))); }
     }
     r.temp_mb = mb(tempBytes);
     const backupCut = now - (this.o.backupMaxAgeDays ?? 14) * 86_400_000;
-    const oldBackups: string[] = []; let backupBytes = 0;
-    for (const name of list(this.o.backupDir)) {
-      const p = join(this.o.backupDir, name);
-      try { const st = lstatSync(p); if (st.isFile() && st.mtimeMs < backupCut) { oldBackups.push(p); backupBytes += st.size; } } catch { /* bỏ qua */ }
-    }
+    const backups = await older(this.o.backupDir, backupCut, "file"), oldBackups = backups.map(b => b.path), backupBytes = backups.reduce((sum, b) => sum + b.size, 0);
     if (oldBackups.length) {
       const res = await recycle(oldBackups.slice(0, 5_000));
       r.sao_luu_thung_rac = res.ok.length; r.sao_luu_mb = res.failed.length ? 0 : mb(backupBytes);
@@ -147,14 +156,17 @@ export class Housekeeping {
     }
     const root = this.o.scratchRoot ?? scratchRootFor({ dataDir: this.o.dataDir });
     const scratchCut = now - (this.o.scratchIdleDays ?? 3) * 86_400_000;
-    const idle = list(root).map(n => join(root, n)).filter(p => { try { return lstatSync(p).isDirectory() && treeStats(p).newest < scratchCut; } catch { return false; } });
+    const idle: string[] = [];
+    for (const { path } of await older(root, Infinity, "directory")) if ((await treeStats(path)).newest < scratchCut) idle.push(path);
     if (idle.length) {
       const res = await recycle(idle);
       r.viec_thung_rac = res.ok.map(p => basename(p));
       for (const f of res.failed.slice(0, 5)) r.loi.push("việc " + basename(f.path) + ": " + f.error);
     }
-    const older = (dir: string, name: RegExp, cut: number) => list(dir).filter(n => name.test(n)).map(n => join(dir, n)).filter(p => { try { return lstatSync(p).mtimeMs < cut; } catch { return false; } });
-    const oldResults = [...older(this.o.resultDir ?? "", RESULT_NAME, scratchCut), ...older(join(this.o.dataDir, "code-jobs"), TASK_ANSWER_NAME, now - TASK_ANSWER_DAYS * 86_400_000)];
+    const oldResults = [
+      ...await older(this.o.resultDir ?? "", scratchCut, "any", RESULT_NAME),
+      ...await older(join(this.o.dataDir, "code-jobs"), now - TASK_ANSWER_DAYS * 86_400_000, "any", TASK_ANSWER_NAME),
+    ].map(r => r.path);
     if (oldResults.length) {
       const res = await recycle(oldResults.slice(0, 5_000));
       r.ket_qua_thung_rac = res.ok.length;
@@ -207,11 +219,11 @@ export async function deleteMany(files: FindLike, input: DeleteManyInput, recycl
   for (const p of [...new Set(found)].sort((a, b) => a.length - b.length)) {
     if (kept.some(k => k.dir && p.toLowerCase().startsWith(k.path.toLowerCase() + sep))) continue;
     try {
-      const st = lstatSync(p);
+      const st = await lstat(p);
       if (cut && st.mtimeMs > cut) continue;
       if (PROTECTED.test(p)) { skipped.push(p + " (thư mục được bảo vệ)"); continue; }
       if (isAppendOnlyLog(p)) { skipped.push(p + " (tệp nhật ký)"); continue; }
-      kept.push({ path: p, dir: st.isDirectory(), bytes: st.isDirectory() ? treeStats(p, 5_000).bytes : st.size });
+      kept.push({ path: p, dir: st.isDirectory(), bytes: st.isDirectory() ? (await treeStats(p, 5_000)).bytes : st.size });
     } catch { skipped.push(p + " (không còn)"); }
   }
   if (!kept.length) return { ma: null, so_luong: 0, bo_qua: skipped.slice(0, 20), ghi_chu: "Không có gì để xóa." };

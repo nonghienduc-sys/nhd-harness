@@ -52,7 +52,9 @@ test("Claude nhận phần đầu ngay rồi mới tới kết quả; ChatGPT v�
     assert.ok(r.headAt >= 2_500, String(r.headAt));
     assert.equal(r.message.result.structuredContent.value, "xong việc");
   }
-  assert.equal((await call("claude-code/2.1.0", "tools/list", {})).type, "application/json");
+  const listed = await call("claude-code/2.1.0", "tools/list", {});
+  assert.equal(listed.type, "application/json");
+  assert.doesNotMatch(listed.message.result.tools.find(x => x.name === "code_run").description, /no help\(\) first/, "Claude cắt ở 2.048 ký tự nên không nhận đoạn thêm");
 
   // Mạng đứt giữa chừng: script vẫn làm xong, last() trả lại kết quả thay vì chạy lại.
   const line = new AbortController(), lost = run("claude-code/2.1.0", { code: "await wait(1500); return 'kết quả bị rơi'" }, { signal: line.signal });
@@ -82,7 +84,9 @@ test("ứng dụng khai thời hạn của nó trong cấu hình cầu stdio th�
     bridge.stdout.on("data", read);
     bridge.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n");
   });
-  assert.match((await ask("tools/list", {})).result.tools.find(x => x.name === "code_run").description, /After 6 s a script goes on/);
+  const { description } = (await ask("tools/list", {})).result.tools.find(x => x.name === "code_run");
+  assert.match(description, /After 6 s a script goes on/);
+  assert.match(description, /w: form\(\) = the window as text.*no help\(\) first/, "Antigravity không cắt mô tả nên nhận sẵn cách dùng ứng dụng Windows");
   const { ms, result } = await ask("tools/call", { name: "code_run", arguments: { code: "await wait(60000)" } });
   assert.ok(ms >= 5_900 && ms < 15_000, String(ms));
   assert.match(result.content[0].text, /STILL RUNNING/);

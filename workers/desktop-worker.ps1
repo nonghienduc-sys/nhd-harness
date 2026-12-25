@@ -5,4 +5,5 @@ $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'desktop-worker.cs'), 
 Add-Type -IgnoreWarnings -TypeDefinition $source -ReferencedAssemblies System.Core, System.Drawing, System.Web.Extensions
 $in = New-Object IO.StreamReader([Console]::OpenStandardInput(), $utf8)
 $out = New-Object IO.StreamWriter([Console]::OpenStandardOutput(), $utf8)
+[NhdPc.Eyes]::Source = Join-Path $PSScriptRoot 'desktop-ocr.cs'
 [NhdPc.Worker]::Serve($in, $out, $IdleMs)

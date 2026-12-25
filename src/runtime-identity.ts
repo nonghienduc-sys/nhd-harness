@@ -77,6 +77,20 @@ function treeHash(root: string, files: string[]): string | null {
   return hash.digest("hex");
 }
 
+/**
+ * Mỗi kết nối MCP có một RuntimeIdentityService riêng, còn mã nguồn và bản đang chạy thì chung cho cả tiến trình: băm một lần rồi dùng lại, tệp nào
+ * đổi cỡ hay giờ sửa thì mới băm lại. 25/12/2026: băm lại cho từng kết nối làm Harness đứng 0,3 giây, lúc ổ đĩa bận tới 5,6 giây.
+ */
+const hashed = new Map<string, { mark: string; hash: string | null }>();
+function sharedTreeHash(root: string, files: string[]): string | null {
+  const mark = files.map((path) => { try { const { size, mtimeMs } = statSync(path); return `${path}|${size}|${mtimeMs}`; } catch { return path; } }).join("\n");
+  const key = `${root}|${files.length ? relative(root, files[0]) : ""}`, known = hashed.get(key);
+  if (known?.mark === mark) return known.hash;
+  const hash = treeHash(root, files);
+  hashed.set(key, { mark, hash });
+  return hash;
+}
+
 function gitCommit(root: string): string | null {
   const gitDir = resolve(root, ".git");
   if (!existsSync(gitDir)) return null;
@@ -166,7 +180,7 @@ export class RuntimeIdentityService {
         resolve(this.sourceRoot, "package.json"),
         resolve(this.sourceRoot, "tsconfig.json"),
       ].filter((path) => existsSync(path));
-      this.sourceHashValue = treeHash(this.sourceRoot, files);
+      this.sourceHashValue = sharedTreeHash(this.sourceRoot, files);
     }
     return this.sourceHashValue;
   }
@@ -178,7 +192,7 @@ export class RuntimeIdentityService {
         ...listFiles(resolve(this.runtimeRoot, "workers"), /\.(?:cs|ps1|py)$/i),
         resolve(this.runtimeRoot, "package.json"),
       ].filter((path) => existsSync(path));
-      this.deploymentHashValue = treeHash(this.runtimeRoot, files);
+      this.deploymentHashValue = sharedTreeHash(this.runtimeRoot, files);
     }
     return this.deploymentHashValue;
   }

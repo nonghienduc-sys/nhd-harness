@@ -1,3 +1,18 @@
+## 0.42.1 (25/12/2026)
+
+Dùng được cả ứng dụng tự vẽ giao diện mà không phải gửi ảnh cho AI, bớt một lượt AI ở đầu mỗi việc, và hết hai chỗ làm cả Harness đứng nhiều giây.
+
+- Chữ nằm trong hình: chỗ nào cây giao diện của Windows không kể gì thì đọc từ hình của cửa sổ bằng bộ nhận chữ có sẵn của Windows, ngay trên máy. w.form() in chữ ấy theo hàng, w.click('Duyệt đơn') tìm rồi bấm vào giữa nó, w.waitText và w.read cũng thấy, w.shot() kèm tọa độ của từng chữ. Trước đây AI phải chụp ảnh, nhìn, rồi đoán tọa độ: hai lượt AI cho mỗi cú bấm.
+- Bộ nhận chữ của Windows chưa có tiếng Việt nên phép so chữ riêng (src/drawn-text.ts) cho chữ có dấu được sai, còn chữ không dấu và chữ số phải đúng: "Ô 5" không nhận nhầm "Ô 6", "Đồng ý" không nhận nhầm "Đóng", nút "Duyệt đơn" không nhận nhầm câu "Chưa duyệt đơn nào". 650 nhãn thử đủ màu nền và cỡ chữ: tìm đúng 95%, bấm nhầm 0.
+- Mỗi hình đọc hai lượt chạy cùng lúc rồi ghép; không thấy nhãn thì đọc thêm hai cỡ khác. Sau lần đầu chỉ đọc lại phần hình vừa đổi: 0,1 giây thay vì 0,5 giây. Một cú bấm trong ứng dụng tự vẽ mất 0,2 đến 0,6 giây.
+- Cổng chặn thanh toán xét cả chữ trong hình tại điểm sắp bấm.
+- openApp chỉ nhận cửa sổ chắc chắn của lần mở ấy: của chính tiến trình vừa chạy, con cháu nó, đúng gói ứng dụng Microsoft Store, hoặc có tên tài liệu trên tiêu đề. Trước đây một cửa sổ khác hiện ra đúng lúc đang chờ có thể bị nhận nhầm rồi bị gõ vào. Không chắc thì báo lỗi kèm những cửa sổ vừa hiện chứ không đoán. Màn chờ lúc khởi động không còn bị coi là cửa sổ chính, và ứng dụng nặng còn đang nạp thì được chờ thêm.
+- Mở ứng dụng Microsoft Store theo tên (Máy tính, Ảnh) đã nhận ra cửa sổ của nó; trước đây cửa sổ mở rồi mà vẫn báo không thấy.
+- Cửa sổ đang dùng đã đóng thì lỗi kể luôn ứng dụng ấy còn những cửa sổ nào.
+- Mô tả code_run nói rõ script đầu tiên mở luôn ứng dụng, trang hay tệp cần xem. Đo trước đó: 8 trên 10 việc trong ứng dụng Windows, script đầu chỉ để hỏi cách dùng. Antigravity không cắt mô tả nên nhận sẵn cách dùng các lệnh ấy (khoảng 120 token), khỏi gọi help trước. w.shot() nhắc rằng chữ trong hình bấm được luôn, khỏi mở ảnh ra xem.
+- Phần tự dọn tệp tạm đọc và xóa qua luồng phụ của Node. Trước đây xóa 1.456 thư mục tạm làm cả Harness đứng 7 giây.
+- Mã nhận dạng của bản đang chạy được băm một lần cho cả tiến trình, không băm lại cho từng kết nối (0,3 giây mỗi lần, lúc ổ đĩa bận tới 5,6 giây).
+
 ## 0.42.0 (25/12/2026)
 
 Dùng ứng dụng Windows ngay trong code_run, không chụp màn hình từng bước và không dùng chuột, bàn phím của người dùng. Hướng làm rút ra từ OpenAI Skydive và các nghiên cứu cùng lúc: 75 đến 94% thời gian của computer use kiểu cũ là chờ AI nghĩ giữa hai cú bấm, nên bớt lượt AI thì lợi hơn bấm nhanh. Cách dùng và các lớp: docs/COMPUTER_USE.md.

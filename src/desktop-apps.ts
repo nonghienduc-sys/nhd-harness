@@ -9,6 +9,7 @@ import { assertOpenControlMeta, credentialGuardActive, isOpenAccess, paymentCont
 import { validateUploadPath } from "./coc-coc-bridge.js";
 import type { AppConfig } from "./config.js";
 import type { Store } from "./db.js";
+import { drawnText, type SeenRun } from "./drawn-text.js";
 import { isBlockedPath } from "./files.js";
 import { mediaFolderNames } from "./media-folders.js";
 import { assertPaymentAction, paymentBlockedMessage } from "./payment-policy.js";
@@ -21,11 +22,12 @@ export type AppNode = {
   i: number; t: string; p?: number; n?: string; l?: string; v?: string; help?: string; id?: string; w?: number;
   f?: boolean; b?: boolean; on?: boolean; off?: boolean; dis?: boolean; pwd?: boolean; rich?: boolean; web?: boolean; r: [number, number, number, number];
 };
-export type AppLook = { id: number; w: number; title: string; app: string; tops: Array<{ w: number; title: string; cls: string; main: boolean }>; nodes: AppNode[] };
-export type AppWindow = { w: number; app: string; title: string; pid: number; /** Vì sao AI không được dùng cửa sổ này. */ blocked?: string; /** Cửa sổ do chính việc này mở: số lớn hơn là mở sau. */ mine?: number };
+export type AppLook = { id: number; w: number; title: string; app: string; tops: Array<{ w: number; title: string; cls: string; main: boolean }>; nodes: AppNode[];
+  /** Những khung ứng dụng tự vẽ, cây giao diện không kể gì bên trong: [x, y, rộng, cao] trên màn hình. */ blank?: AppNode["r"][] };
+export type AppWindow = { w: number; app: string; title: string; pid: number; /** Hộp thoại: cửa sổ chính của nó. */ owner?: number; /** Vì sao AI không được dùng cửa sổ này. */ blocked?: string; /** Cửa sổ do chính việc này mở: số lớn hơn là mở sau. */ mine?: number };
 export type LookInput = {
-  op: "windows" | "look" | "text" | "shot"; w?: number; id?: number; i?: number; max?: number; until?: Array<string | { re: string; flags?: string }>; gone?: boolean; ms?: number;
-  find?: string; full?: boolean; rest?: number; calm?: number; restore?: boolean; grid?: number; crop?: number[];
+  op: "windows" | "look" | "text" | "shot" | "words"; w?: number; id?: number; i?: number; max?: number; until?: Array<string | { re: string; flags?: string }>; gone?: boolean; ms?: number;
+  find?: string; full?: boolean; rest?: number; calm?: number; restore?: boolean; grid?: number; crop?: number[]; boxes?: number[][]; closer?: boolean;
 };
 export type ActInput = {
   op: "open" | "click" | "set" | "keys" | "type" | "menu" | "scroll" | "close"; w?: number; id?: number; i?: number; value?: string; how?: string; x?: number; y?: number; label?: string;
@@ -68,6 +70,9 @@ const isFileField = (node: AppNode) => Boolean(node.f) && !node.off && (/^(?:114
 const isTall = (node: AppNode) => Boolean(node.rich) || node.t === "document" || (node.t === "edit" && node.r[3] > 60);
 const holds = ([x, y, width, height]: AppNode["r"], px: number, py: number) => px >= x && px < x + width && py >= y && py < y + height;
 
+const drawn = drawnText();
+/** Bộ nhận chữ hay đọc sai chữ có dấu nên so gần đúng với tên những nút trả tiền: "Chuy6n tién" vẫn là "Chuyển tiền". */
+const DRAWN_PAYMENT = ["Thanh toán", "Chuyển khoản", "Chuyển tiền", "Nạp tiền", "Mua hàng", "Đặt hàng", "Xác nhận giao dịch", "Xác nhận chuyển"];
 const LOOKS_KEPT = 24, LOOK_FRESH_MS = 10_000, HOLD_MS = 15_000, OWN_KEPT = 40;
 
 export class DesktopAppService {
@@ -98,7 +103,7 @@ export class DesktopAppService {
   private async ask<T>(payload: Record<string, unknown>, ms = 0): Promise<T> {
     const send = () => this.worker.request(payload, ms + 60_000) as Promise<unknown> as Promise<T>;
     try { return await send(); } catch (error) {
-      if (!/^(?:windows|look|text|shot|which)$/.test(String(payload.op)) || !/persistent worker exited/.test(String(error))) throw error;
+      if (!/^(?:windows|look|text|shot|words|which)$/.test(String(payload.op)) || !/persistent worker exited/.test(String(error))) throw error;
       return send();
     }
   }
@@ -106,14 +111,24 @@ export class DesktopAppService {
   async look(input: LookInput): Promise<Record<string, unknown>> {
     this.assertEnabled();
     if (input.op === "windows") return { windows: await this.windows() };
-    const { w } = await this.windowOf(input.w);
-    if (input.op === "text") return this.ask({ ...input });
-    if (input.op === "shot") {
-      if (!this.config.screenEnabled) throw new Error("Screen access is disabled.");
-      this.store.audit("desktop_app", "success", { op: "shot", app: this.known.get(w)?.app });
-      return this.ask({ ...input, restore: true });
-    }
-    return this.keep(await this.ask<AppLook>({ ...input }, input.ms));
+    const win = await this.windowOf(input.w);
+    try {
+      if (input.op === "text") return await this.ask({ ...input });
+      // words: chữ đọc từ hình của cửa sổ, ngay trên máy. Vẫn là nhìn màn hình nên cùng một công tắc với chụp ảnh.
+      if (input.op === "shot" || input.op === "words") {
+        if (!this.config.screenEnabled) throw new Error("Screen access is disabled.");
+        this.store.audit("desktop_app", "success", { op: input.op, app: win.app });
+        return await this.ask({ ...input, restore: true });
+      }
+      return this.keep(await this.ask<AppLook>({ ...input }, input.ms));
+    } catch (error) { throw await this.explainGone(error, win); }
+  }
+
+  /** Cửa sổ đã đóng (màn chờ, cửa sổ đăng nhập): nói luôn ứng dụng ấy nay còn cửa sổ nào, để AI khỏi mất thêm một lượt đi hỏi. */
+  private async explainGone(error: unknown, win: AppWindow): Promise<unknown> {
+    if (!/^GONE:/.test(error instanceof Error ? error.message : String(error))) return error;
+    const left = (await this.windows().catch((): AppWindow[] => [])).filter((x) => x.app === win.app && !x.owner && !x.blocked);
+    return new Error("GONE: cửa sổ này đã đóng." + (left.length ? ` ${win.app} đang có: ${left.slice(0, 6).map((x) => `"${short(clean(x.title), 60)}"`).join(", ")}. Dùng tiếp bằng useApp('…').` : ` ${win.app} không còn cửa sổ nào.`));
   }
 
   private async windows(): Promise<AppWindow[]> {
@@ -178,7 +193,7 @@ export class DesktopAppService {
       if (done.closed || done.gone) this.forget(win.w); else if (done.look) this.keep(done.look);
       log("success", node);
       return done;
-    } catch (error) { log("failed", node); throw error; }
+    } catch (error) { log("failed", node); throw await this.explainGone(error, win); }
   }
 
   /** Hai việc không cùng bấm một cửa sổ: việc đang dùng giữ nó thêm một lúc sau mỗi lệnh. */
@@ -216,7 +231,7 @@ export class DesktopAppService {
       if (isFileField(node!) && inDialog(look, node!)) await this.assertFile(win, input.value ?? "", node!.id !== "1001");
       else this.assertNotDraft(win, node!, input);
     } else if (input.op === "click") {
-      if (node) this.assertPress(look, node); else this.assertPoint(look, input);
+      if (node) this.assertPress(look, node); else { this.assertPoint(look, input); await this.assertDrawn(look, input); }
       if (node && !input.own) this.assertNotUserClose(win, look, node);
       const box = fileBox(look);
       if (box && node && node.w === box.w) {
@@ -266,6 +281,26 @@ export class DesktopAppService {
     if (!names.some((name) => name.length > 1)) throw new Error("bấm theo tọa độ phải ghi chỗ đó là gì: w.click({x,y},{label:'Duyệt'}).");
     for (const name of names) this.assertControl({ tag: "button", name: name.slice(0, 100) });
     for (const node of look.nodes) if (node.b && !node.off && holds(node.r, input.x ?? -1, input.y ?? -1)) this.assertPress(look, node);
+  }
+
+  /**
+   * Chỗ ứng dụng tự vẽ thì cây giao diện không nói ở đó là nút gì, chỉ có tên do AI ghi. Đọc chữ trong hình ngay tại điểm sắp bấm rồi xét như
+   * tên nút, để ghi nhầm tên cũng không bấm được nút trả tiền. Máy không có bộ nhận chữ thì vẫn còn cổng xét tên ở trên.
+   */
+  private async assertDrawn(look: AppLook, input: ActInput) {
+    const x = input.x ?? -1, y = input.y ?? -1;
+    if (!this.config.screenEnabled || !look.blank?.some((box) => holds(box, x, y))) return;
+    // Cùng những khung mà lần đọc trước đã đọc: hình chưa đổi thì bộ điều khiển trả lời ngay, không nhận chữ lại. Chỗ đó không thấy chữ nào thì đọc kỹ hơn.
+    for (const closer of [false, true]) {
+      const seen = await this.ask<{ words: SeenRun[]; more?: SeenRun[] }>({ op: "words", w: look.w, boxes: look.blank, ...(closer ? { closer } : {}) }).then(({ words, more }) => drawn.together(words, more), () => []);
+      // Nút rộng và cao hơn chữ của nó.
+      const under = seen.filter((run) => { const at = drawn.boxOf(run), around = at.height * 1.5; return x >= at.x - around && x <= at.right + around && y >= at.y - around && y <= at.low + around; });
+      for (const run of under) {
+        for (const way of run.ways ?? [run]) this.assertControl({ tag: "button", name: drawn.phrase(way).slice(0, 100) });
+        for (const name of DRAWN_PAYMENT) if (drawn.seek([run], name, true).length) this.assertControl({ tag: "button", name });
+      }
+      if (under.length) return;
+    }
   }
 
   /** ENTER và SPACE bấm vào nút đang được chọn sẵn, nên đang có nút trả tiền thì không gửi hai phím đó. Đang soạn tin thì chúng là xuống dòng, gửi tin. */
