@@ -481,7 +481,7 @@ test("help and the hint lead to openApp and useApp", () => {
   assert.match(describeTools([], ["w.fill"])[0], /^w\.fill/);
   assert.match(describeTools([], ["useApp"])[0], /already open/);
   for (const name of Object.keys(APP_DOCS)) assert.ok(HELPER_DOCS.openApp.includes(APP_DOCS[name]), name);
-  assert.ok(HELPER_DOCS.openApp.length < 2_200, `help('openApp') dài ${HELPER_DOCS.openApp.length}`);
+  assert.ok(HELPER_DOCS.openApp.length < 2_400, `help('openApp') dài ${HELPER_DOCS.openApp.length}`);
   const run = { ok: true, value: 1, logs: [], calls: [{ name: "desktop_windows" }], callCount: 2 };
   assert.match(hintFor("chat-app", { code: "const r = await tools.desktop_inspect({window_id:'1'})" }, run), /useApp\('window title'\)/);
   assert.equal(hintFor("chat-app", { code: "const r = await tools.desktop_inspect({window_id:'1'})" }, run), null);

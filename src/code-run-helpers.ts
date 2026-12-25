@@ -288,9 +288,10 @@ export const HELPER_DOCS: Record<string, string> = {
 const FOLDED = new Map(TOOL_FACADES.flatMap(f => Object.entries(f.members).filter(([, member]) => member !== f.name).map(([op, member]) => [member, { tool: f.name, op }] as const)));
 
 /** Closest names first, so a wrong name costs no extra round trip. */
-export function describeTools(tools: any[], names: string[], options?: { maxChars?: number; open?: boolean }): string[] {
+export function describeTools(tools: any[], names: string[], options?: { maxChars?: number; open?: boolean; rules?: string }): string[] {
   const list = names.length ? [...new Set(names)].slice(0, 12) : Object.keys(NOTES);
   return list.map(name => {
+    if (name === "rules" && options?.rules) return options.rules;
     const folded = FOLDED.get(name);
     const tool = tools.find(t => t.name === (folded?.tool ?? name));
     if (tool) return (folded ? `${name} = ${folded.tool} with op:'${folded.op}'. ` : "") + compactToolHelp(tool, options);

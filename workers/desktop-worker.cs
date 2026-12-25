@@ -13,6 +13,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -302,6 +303,7 @@ namespace NhdPc
         [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] public static extern int AssocQueryStringW(uint flags, uint what, string assoc, string extra, StringBuilder o, ref uint n);
         [DllImport("kernel32.dll")] public static extern uint GetProcessId(IntPtr p);
         [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+        [DllImport("kernel32.dll")] public static extern bool GetExitCodeProcess(IntPtr p, out uint code);
 
         public static string Title(IntPtr h) { var s = new StringBuilder(512); GetWindowTextW(h, s, 512); return s.ToString(); }
         public static string Class(IntPtr h) { var s = new StringBuilder(256); GetClassNameW(h, s, 256); return s.ToString(); }
@@ -354,6 +356,9 @@ namespace NhdPc
         }
         public static readonly HashSet<string> Shell = new HashSet<string> { "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland", "XamlExplorerHostIslandWindow", "ForegroundStaging", "MultitaskingViewFrame", "tooltips_class32" };
         public bool IsApp { get { return title != "" && !Shell.Contains(cls) && !(tool && owner == IntPtr.Zero && r.right - r.left < 40) && (iconic || (r.right > r.left && r.bottom > r.top)); } }
+
+        /** Ứng dụng viết bằng Delphi, VB6: cửa sổ chính thuộc về một cửa sổ chủ vô hình hay cỡ 0. */
+        public bool Main { get { RECT o; return owner == IntPtr.Zero || !Win.IsWindowVisible(owner) || Win.GetWindowRect(owner, out o) && (o.right - o.left < 8 || o.bottom - o.top < 8); } }
 
         static readonly Dictionary<uint, string> names = new Dictionary<uint, string>();
         /** Tiến trình thật của ứng dụng: cửa sổ của ứng dụng Microsoft Store nằm trong khung của ApplicationFrameHost, tiến trình chung cho mọi ứng dụng loại ấy. */
@@ -946,9 +951,18 @@ namespace NhdPc
         {
             Exception err = null; var done = new ManualResetEvent(false); var before = new HashSet<IntPtr>(); foreach (var t in Top.Group(main)) before.Add(t.h); bool enabled = Win.IsWindowEnabled(main);
             var th = new Thread(delegate() { Worker.Dpi(); try { work(); } catch (Exception x) { err = x; } done.Set(); }); th.IsBackground = true; th.Start();
-            for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < 5000; ) { if (done.WaitOne(sw.ElapsedMilliseconds < 200 ? 10 : 40)) { if (err != null) throw err; return; } if (sw.ElapsedMilliseconds > 60 && Opened(main, before, enabled)) return; }
+            for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < 5000; ) { if (done.WaitOne(sw.ElapsedMilliseconds < 200 ? 10 : 40)) { if (err != null) Took(err, main, before); return; } if (sw.ElapsedMilliseconds > 60 && Opened(main, before, enabled)) return; }
             throw new Exception("SLOW: đã gửi lệnh nhưng ứng dụng 5 giây chưa trả lời, có thể vẫn đang chạy. Đọc lại cửa sổ trước khi bấm nữa.");
         }
+
+        /** Nút biến mất đúng lúc bấm. Có cửa sổ hay hộp thoại vừa đóng theo thì cú bấm đã có tác dụng ("Don't Save" của Word đóng luôn cả cửa sổ); không thì chưa rõ, và không được tự bấm lại. */
+        static void Took(Exception err, IntPtr main, HashSet<IntPtr> before)
+        {
+            if (!Vanished(err)) throw err;
+            for (int i = 0; i < 20; i++, Thread.Sleep(25)) { if (!Win.IsWindow(main) || !Win.IsWindowVisible(main)) return; foreach (IntPtr h in before) if (!Win.IsWindow(h) || !Win.IsWindowVisible(h)) return; }
+            throw new Exception("LOST: nút này biến mất đúng lúc bấm, chưa chắc cú bấm đã có tác dụng. Đọc lại cửa sổ trước khi bấm nữa.");
+        }
+        public static bool Vanished(Exception x) { var c = x as COMException; uint code = c == null ? 0 : (uint)c.ErrorCode; return code == 0x80040201 || code == 0x800706BA || code == 0x800706BE || code == 0x80010108 || code == 0x80004005; }
 
         static IntPtr Deepest(IntPtr top, int x, int y)
         {
@@ -1616,11 +1630,250 @@ namespace NhdPc
         }
     }
 
+    /** Mở ứng dụng cài từ Microsoft Store và cho biết đúng tiến trình của nó, kể cả khi chương trình thật nằm ngoài thư mục WindowsApps (Photos chạy bằng OneDrive.App). */
+    [ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")] class AppStarter { }
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("2E941141-7F97-4756-BA1D-9DECDE894A3D")] interface IAppStarter
+    {
+        [PreserveSig] int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string id, [MarshalAs(UnmanagedType.LPWStr)] string args, int options, out uint pid);
+    }
+
     [ComImport, Guid("00021401-0000-0000-C000-000000000046")] class ShellLink { }
     [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")] interface IShellLink
     {
         void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder s, int max, IntPtr data, uint flags); void s1(); void s2(); void s3(); void s4();
         void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder s, int max); void s5(); void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder s, int max);
+    }
+
+    /**
+     * Excel và Word cho phép đọc, sửa thẳng tài liệu đang mở qua mô hình đối tượng của chính chúng, lấy từ mã cửa sổ nên luôn đúng tài liệu ấy.
+     * Excel thì bắt buộc phải đi lối này: UI Automation nhận lệnh ghi vào ô, đọc lại cũng thấy số mới, mà bảng tính không hề đổi, lưu ra tệp cũng
+     * không có (đo 25/12/2026).
+     */
+    static class Office
+    {
+        [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr h, uint id, ref Guid iid, [MarshalAs(UnmanagedType.IDispatch)] out object o);
+        static readonly CultureInfo En = new CultureInfo("en-US");
+        static readonly Dictionary<int, string> Wrong = new Dictionary<int, string> { { -2146826281, "#DIV/0!" }, { -2146826246, "#N/A" }, { -2146826259, "#NAME?" }, { -2146826288, "#NULL!" }, { -2146826252, "#NUM!" }, { -2146826265, "#REF!" }, { -2146826273, "#VALUE!" } };
+
+        /** Người dùng đang sửa dở một ô hay đang mở hộp thoại thì Excel, Word từ chối mọi lời gọi: thử lại một lúc rồi nói rõ. */
+        static object Call(object o, BindingFlags kind, string name, object[] args)
+        {
+            for (var sw = Stopwatch.StartNew(); ; Thread.Sleep(60))
+                try { return o.GetType().InvokeMember(name, kind, null, o, args, En); }
+                catch (Exception x)
+                {
+                    var c = (x is TargetInvocationException ? x.InnerException : x) as COMException; if (c == null) throw x.InnerException ?? x; uint code = (uint)c.ErrorCode;
+                    if (code != 0x80010001 && code != 0x8001010A && code != 0x800AC472) throw c;
+                    if (sw.ElapsedMilliseconds > 4000) throw new Exception("BUSY: ứng dụng đang ở giữa một thao tác (sửa dở một ô, hay đang mở hộp thoại) nên chưa nhận lệnh. Chưa ghi gì.");
+                }
+        }
+        static object Get(object o, string name, params object[] args) { return Call(o, BindingFlags.GetProperty, name, args); }
+        static void Set(object o, string name, object value) { Call(o, BindingFlags.SetProperty, name, new[] { value }); }
+        static object Do(object o, string name, params object[] args) { return Call(o, BindingFlags.InvokeMethod, name, args); }
+        static int Num(object v) { return Convert.ToInt32(v, CultureInfo.InvariantCulture); }
+
+        /** Đếm số lần đã xin đối tượng của Excel, Word, để biết lệnh nào xong thì phải buông. */
+        static int asked; public static int Asked { get { return Thread.VolatileRead(ref asked); } }
+        /** Buông hết đối tượng của Excel, Word. Còn giữ dù chỉ một cái thì cửa sổ đóng rồi mà tiến trình vẫn nằm lại, không cửa sổ, và lần mở tệp sau, kể cả do người dùng bấm, phải chờ gần 40 giây. */
+        public static void Free() { GC.Collect(); }
+
+        static object Native(IntPtr main, string cls, string what)
+        {
+            // Cửa sổ vừa bung ra hay đang chuyển từ chỉ xem sang sửa thì phần tài liệu hiện sau khung một lúc.
+            IntPtr pane = IntPtr.Zero;
+            for (var sw = Stopwatch.StartNew(); pane == IntPtr.Zero; Thread.Sleep(60))
+            {
+                Win.EnumChildWindows(main, delegate(IntPtr h, IntPtr l) { if (Win.Class(h) != cls || !Win.IsWindowVisible(h)) return true; pane = h; return false; }, IntPtr.Zero); if (pane != IntPtr.Zero) break;
+                if (!Win.IsWindow(main) || !Win.IsWindowVisible(main)) throw new Exception("GONE: cửa sổ này đã đóng."); if (sw.ElapsedMilliseconds > 1500 || !Win.IsWindowEnabled(main)) throw new Exception("OFFICE: cửa sổ này không có " + what + " nào đang mở.");
+            }
+            Interlocked.Increment(ref asked); object o = null; var dispatch = new Guid("00020400-0000-0000-C000-000000000046"); if (AccessibleObjectFromWindow(pane, 0xFFFFFFF0, ref dispatch, out o) == 0 && o != null) return o;
+            throw View(what);
+        }
+        static Exception View(string what) { return new Exception("OFFICE: " + what + " này đang mở ở chế độ chỉ xem (Protected View). Cần sửa thì w.click('Enable Editing') trước."); }
+        /** Ở chế độ chỉ xem thì cửa sổ là một loại khác: vẫn đọc được trang tính qua sổ của nó, chỉ không ghi, không chọn ô được. */
+        static object Active(IntPtr main, out object win, bool read = false)
+        {
+            win = Native(main, "EXCEL7", "bảng tính"); try { return Get(win, "ActiveSheet"); } catch (COMException x) { if ((uint)x.ErrorCode != 0x80020006) throw; }
+            if (!read) throw View("bảng tính"); return Get(Get(win, "Workbook"), "ActiveSheet");
+        }
+        static object Document(IntPtr main) { object win = Native(main, "_WwG", "văn bản"); try { return Get(win, "Document"); } catch (COMException x) { if ((uint)x.ErrorCode != 0x80020006) throw; } throw View("văn bản"); }
+        /** Đường dẫn của tệp đang mở trong cửa sổ Excel, Word này; "" khi không phải Excel, Word hay lúc này không hỏi được. */
+        public static string File(Top t)
+        {
+            object win; try { return t.cls == "XLMAIN" ? (string)Get(Get(Active(t.h, out win, true), "Parent"), "FullName") : t.cls == "OpusApp" ? (string)Get(Document(t.h), "FullName") : ""; } catch (Exception) { return ""; }
+        }
+        static object Named(object sheet, string name)
+        {
+            var all = new List<string>(); foreach (object s in (IEnumerable)Get(Get(sheet, "Parent"), "Worksheets")) { string n = (string)Get(s, "Name"); if (string.Equals(n, name, StringComparison.CurrentCultureIgnoreCase)) return s; all.Add(n); }
+            throw new Exception("không có trang tính \"" + name + "\". Đang có: " + string.Join(" | ", all) + ".");
+        }
+        static object Range(object sheet, string at)
+        {
+            try { return Get(sheet, "Range", at); } catch (COMException) { throw new Exception("\"" + at + "\" không phải địa chỉ ô. Viết như B2, B2:D10 hoặc 'Tên trang'!B2."); }
+        }
+        static object Plain(object v)
+        {
+            if (v is int) { string bad; return Wrong.TryGetValue((int)v, out bad) ? (object)bad : v; } if (v is decimal) return (double)(decimal)v; if (!(v is DateTime)) return v;
+            var d = (DateTime)v; return d.ToString(d.Date == new DateTime(1899, 12, 30) ? "HH:mm" : d.TimeOfDay == TimeSpan.Zero ? "dd/MM/yyyy" : "dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture);
+        }
+        /** Một ô thì Excel trả thẳng giá trị, nhiều ô thì trả một bảng đánh số từ 1. */
+        static object[,] Table(object v) { var a = v as object[,]; if (a != null) return a; var one = (object[,])Array.CreateInstance(typeof(object), new[] { 1, 1 }, new[] { 1, 1 }); one[1, 1] = v; return one; }
+        static string Address(object range) { return (string)Get(range, "Address", false, false); }
+
+        /** Cả trang tính: giá trị thật của từng ô, công thức giống nhau trong một cột thì gộp lại. */
+        public static Dictionary<string, object> Sheet(IntPtr main, string name, int rows)
+        {
+            object win, sheet = Active(main, out win, true), book = Get(sheet, "Parent"); string front = (string)Get(sheet, "Name"); var names = new List<object>(); foreach (object s in (IEnumerable)Get(book, "Worksheets")) names.Add(Get(s, "Name"));
+            if (name != "") sheet = Named(sheet, name); else if (!names.Contains(front)) throw new Exception("OFFICE: trang đang mở là biểu đồ, không phải bảng tính. Trang tính đang có: " + string.Join(" | ", names) + ".");
+            object area = Get(sheet, "UsedRange"); int high = Num(Get(Get(area, "Rows"), "Count")), wide = Num(Get(Get(area, "Columns"), "Count")), broad = Math.Min(wide, 200), take = Math.Max(1, Math.Min(Math.Min(high, rows), 60000 / broad));
+            object part = Get(area, "Resize", take, broad); var values = Table(Get(part, "Value")); var cells = new List<object>();
+            for (int r = 1; r <= take; r++) { var row = new List<object>(); for (int c = 1; c <= broad; c++) row.Add(Plain(values[r, c])); cells.Add(row); }
+            var formulas = new Dictionary<string, object>();
+            if (!false.Equals(Get(part, "HasFormula")))
+            {
+                var shown = Table(Get(part, "Formula")); var same = Table(Get(part, "FormulaR1C1")); int top = Num(Get(part, "Row")), left = Num(Get(part, "Column"));
+                for (int c = 1; c <= broad && formulas.Count < 60; c++) for (int r = 1; r <= take && formulas.Count < 60; r++)
+                {
+                    string f = shown[r, c] as string; if (f == null || f.Length < 2 || f[0] != '=') continue; int to = r; while (to < take && Equals(same[to + 1, c], same[r, c])) to++;
+                    string col = Letters(left + c - 1); formulas[col + (top + r - 1) + (to > r ? ":" + col + (top + to - 1) : "")] = f; r = to;
+                }
+            }
+            var d = new Dictionary<string, object> { { "book", Get(book, "Name") }, { "sheet", Get(sheet, "Name") }, { "sheets", names }, { "used", Address(area) }, { "at", new[] { Num(Get(area, "Row")), Num(Get(area, "Column")) } }, { "rows", high }, { "columns", wide }, { "cells", cells }, { "formulas", formulas } };
+            if ((string)Get(sheet, "Name") == front) try { d["selected"] = Address(Get(win, "RangeSelection")); } catch (COMException) { }
+            return d;
+        }
+        static string Letters(int n) { string s = ""; for (; n > 0; n = (n - 1) / 26) s = (char)('A' + (n - 1) % 26) + s; return s; }
+
+        static readonly Regex Day = new Regex(@"^(\d{1,2})([/-])(\d{1,2})\2(\d{4}|\d\d)(?: (\d{1,2}):(\d\d))?$"), Iso = new Regex(@"^\d{4}([-/])\d{1,2}\1\d{1,2}(?:[T ]\d{1,2}:\d\d(?::\d\d(?:\.\d+)?)?Z?)?$"), Digits = new Regex(@"^(0\d+|\d{12,})$");
+        static readonly Regex Number = new Regex(@"^-?\d{1,11}(\.\d+)?$|^-?\d{1,3}(,\d{3})+(\.\d+)?$"), Viet = new Regex(@"^-?\d{1,3}(\.\d{3}){2,}$|^-?\d{1,3}(\.\d{3})+,\d+$|^-?\d+,\d{1,2}$"), Either = new Regex(@"^-?[1-9]\d{0,2}\.\d{3}$"), Share = new Regex(@"^-?\d+([.,]\d+)?\s?%$"), Clock = new Regex(@"^\d{1,2}:\d\d(:\d\d)?$");
+        /** Ngày viết kiểu Việt (05/01/2027, 5-1-27) hay kiểu máy (2027-01-05). Viết ngược tháng trước mà chỉ đọc được một kiểu, như 12/25/2026, thì cũng nhận. */
+        static DateTime? DayOf(string s)
+        {
+            DateTime d; var m = Day.Match(s);
+            if (m.Success)
+            {
+                string one = m.Groups[1].Value, two = m.Groups[3].Value, year = m.Groups[4].Value; if (year.Length == 2) year = (int.Parse(year) < 50 ? "20" : "19") + year; string rest = "/" + year + " " + (m.Groups[5].Success ? m.Groups[5].Value + ":" + m.Groups[6].Value : "0:00");
+                foreach (string x in new[] { one + "/" + two, two + "/" + one }) if (DateTime.TryParseExact(x + rest, "d/M/yyyy H:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out d) && d.Year > 1900) return d;
+                return null;
+            }
+            if (!Iso.IsMatch(s) || !DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out d) || d.Year <= 1900) return null;
+            // new Date("2027-01-05") của JS sang tới đây là 0 giờ UTC, new Date(2027, 0, 5) là 17 giờ UTC hôm trước: cả hai đều là ngày 5.
+            if (d.Kind == DateTimeKind.Utc && d.TimeOfDay != TimeSpan.Zero) d = d.ToLocalTime(); return new DateTime(d.Ticks);
+        }
+        /** Excel đọc chữ theo kiểu Mỹ: "05/12/2026" thành 12 tháng 5, "0012345" mất số 0 đầu, "15.000.000" thành chữ nên cộng ra 0, "500.000" thành 500. Đổi trước khi ghi. Ô đang để kiểu chữ (@) thì giữ nguyên từng chữ. */
+        static object Given(object v, bool letters, string where)
+        {
+            if (v is int || v is long || v is decimal || v is double) return Convert.ToDouble(v, CultureInfo.InvariantCulture); var s = v as string; if (s == null || s.StartsWith("=")) return v; string t = s.Trim(); var day = DayOf(t);
+            if (letters) return day != null && Iso.IsMatch(t) ? Plain(day.Value) : s; if (day != null) return day.Value; if (Digits.IsMatch(t)) return "'" + t;
+            if (Either.IsMatch(t)) { string whole = t.Replace(".", ""), part = double.Parse(t, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture); throw new Exception("NUMBER: " + where + " được giao chữ \"" + t + "\", đọc kiểu Việt là " + whole + ", Excel đọc là " + part + ". Ghi bằng số, không đặt trong nháy: " + whole + " hoặc " + part + ". Chưa ghi gì."); }
+            if (Viet.IsMatch(t)) return double.Parse(t.Replace(".", "").Replace(',', '.'), CultureInfo.InvariantCulture); if (Number.IsMatch(t)) return double.Parse(t.Replace(",", ""), CultureInfo.InvariantCulture); if (Share.IsMatch(t)) return Regex.Replace(t, @"\s", "").Replace(',', '.');
+            return t != "" && "+-@".IndexOf(t[0]) >= 0 ? "'" + s : s; // "- Gỗ MDF", "+84 912" mà để trần thì Excel coi là công thức
+        }
+        static object[,] Block(IEnumerable list, string key)
+        {
+            var rows = new List<List<object>>(); int wide = 0; foreach (object r in list) { var row = new List<object>(); if (r is IDictionary) throw new Exception("\"" + key + "\": khối ô viết là [[ô, ô], [ô, ô]], mỗi dòng một danh sách."); if (r is IEnumerable && !(r is string)) foreach (object v in (IEnumerable)r) row.Add(v); else { if (rows.Count == 0) rows.Add(row); rows[0].Add(r); wide = Math.Max(wide, rows[0].Count); continue; } rows.Add(row); wide = Math.Max(wide, row.Count); }
+            if (rows.Count == 0 || wide == 0) throw new Exception("\"" + key + "\": không có ô nào để ghi."); var a = new object[rows.Count, wide]; for (int r = 0; r < rows.Count; r++) for (int c = 0; c < rows[r].Count; c++) a[r, c] = rows[r][c]; return a;
+        }
+        static object Cell(object range, int r, int c) { return Get(Get(range, "Cells"), "Item", r, c); }
+        /** Kiểu ô của từng cột trong chỗ sắp ghi, null là trong cột có nhiều kiểu. */
+        static string[] Forms(object spot, int wide)
+        {
+            var forms = new string[wide]; var all = Get(spot, "NumberFormat") as string; for (int c = 0; c < wide; c++) forms[c] = all ?? (wide == 1 ? null : Get(Get(Get(spot, "Columns"), "Item", c + 1), "NumberFormat") as string); return forms;
+        }
+        static string Form(DateTime d) { return d.TimeOfDay == TimeSpan.Zero ? "dd/mm/yyyy" : "dd/mm/yyyy hh:mm"; }
+        static bool Made(object v) { var f = v as string; return f != null && f.StartsWith("="); }
+        static void Put(object range, object value, string[] forms)
+        {
+            // Công thức ghi vào ô kiểu chữ thì nằm im thành chữ "=...": trả ô về kiểu thường trước. Formula2 của Excel 365 giữ nguyên công thức mảng; bản cũ hơn chỉ có Formula.
+            if (Made(value)) { if (forms[0] == "@") Set(range, "NumberFormat", "General"); try { Set(range, "Formula2", value); return; } catch (COMException x) { if ((uint)x.ErrorCode != 0x80020006 && (uint)x.ErrorCode != 0x80020003) throw; } catch (MissingMethodException) { } Set(range, "Formula", value); return; }
+            // Ngày ghi vào ô chưa có định dạng thì Excel hiện kiểu Mỹ, 12/25/2026: đặt lại kiểu ngày trước tháng sau. Cột lẫn cả số thì chỉ đặt cho ô ngày.
+            var block = value as object[,]; var days = new List<KeyValuePair<object, string>>(); int high = block == null ? 1 : block.GetLength(0);
+            for (int c = 0; c < forms.Length; c++)
+            {
+                string kind = null; bool alone = forms[c] != null;
+                for (int r = 0; r < high; r++) { object v = block == null ? value : block[r, c]; if (v is DateTime) { if (kind == null || ((DateTime)v).TimeOfDay != TimeSpan.Zero) kind = Form((DateTime)v); } else if (v is double) alone = false; else if (forms[c] == "@" && Made(v)) Set(Cell(range, r + 1, c + 1), "NumberFormat", "General"); }
+                if (kind == null || forms[c] != null && forms[c] != "General") continue; if (block == null || alone) { if (forms[c] != null) days.Add(new KeyValuePair<object, string>(block == null ? range : Get(Get(range, "Columns"), "Item", c + 1), kind)); continue; }
+                for (int r = 0; r < high; r++) if (block[r, c] is DateTime) { object cell = Cell(range, r + 1, c + 1); if (forms[c] != null || "General".Equals(Get(cell, "NumberFormat"))) days.Add(new KeyValuePair<object, string>(cell, Form((DateTime)block[r, c]))); }
+            }
+            Set(range, "Value", value); foreach (var x in days) Set(x.Key, "NumberFormat", x.Value);
+        }
+        /** Đọc lại một ô vừa ghi: trả về chỗ sai, null là đúng. Excel tự hiểu chữ thành thứ khác ("1/2" thành 2 tháng 1, "1E5" thành 100000, "MAR1" thành ngày) thì ghi lại đúng chữ đã giao. */
+        static string Check(object range, int r, int c, object want, string form, ref object v)
+        {
+            string f = want as string, wrong = null; double n; if (want == null || f == "") return v == null ? null : "còn " + v;
+            if (Made(want)) return v is int && Wrong.TryGetValue((int)v, out wrong) ? wrong : want.Equals(v) ? "công thức đang nằm im thành chữ" : null; if (v == null) return "vẫn trống";
+            if (want is DateTime)
+            {
+                if (v is double || v is decimal) { object cell = Cell(range, r, c); Set(cell, "NumberFormat", Form((DateTime)want)); v = Get(cell, "Value"); } // ô để kiểu số: ngày hiện thành 46392
+                return v is DateTime && Math.Abs(((DateTime)v - (DateTime)want).TotalMinutes) < 1 ? null : "đang là " + Plain(v);
+            }
+            if (want is double) return v is double && Math.Abs((double)v - (double)want) <= 1e-9 * Math.Max(1, Math.Abs((double)want)) || v is decimal && Math.Abs((double)(decimal)v - (double)want) < 1e-4 || v is DateTime || double.TryParse(v as string, NumberStyles.Any, CultureInfo.InvariantCulture, out n) && n == (double)want ? null : "đang là " + Plain(v);
+            if (f == null) return null; if (f.StartsWith("'")) f = f.Substring(1); if (v is string ? Plainly(v, f) : Share.IsMatch(f) || Clock.IsMatch(f.Trim())) return null;
+            object spot = Cell(range, r, c); if (!(v is string) && (v is bool ? v.ToString() : Convert.ToString(Get(spot, "Text"), CultureInfo.InvariantCulture)).Trim().Equals(f.Trim(), StringComparison.OrdinalIgnoreCase)) return null;
+            Set(spot, "Value", "'" + f); Set(spot, "NumberFormat", form ?? "General"); v = Get(spot, "Value"); return Plainly(v, f) ? null : "đang là " + Plain(v);
+        }
+        static bool Plainly(object v, string f) { return v is string && ((string)v).Replace("\r", "") == f.Replace("\r", ""); }
+        /** Ghi ô rồi đọc lại. Excel xóa danh sách Hoàn tác sau khi ghi kiểu này, nên luôn trả về cả giá trị cũ để còn đường quay lại. */
+        public static Dictionary<string, object> Write(IntPtr main, Dictionary<string, object> cells, bool replace)
+        {
+            object win, active = Active(main, out win); var spots = new List<object[]>(); var was = new Dictionary<string, object>(); var now = new Dictionary<string, object>();
+            // Xem hết mọi chỗ trước: có một chỗ sai hay sắp đè lên chữ đang có thì chưa ghi gì.
+            foreach (var pair in cells)
+            {
+                int cut = pair.Key.LastIndexOf('!'); object sheet = cut > 0 ? Named(active, pair.Key.Substring(0, cut).Trim().Trim('\'')) : active, spot = Range(sheet, pair.Key.Substring(cut + 1).Trim()); string page = cut > 0 ? pair.Key.Substring(0, cut + 1).Trim() : "";
+                var many = pair.Value is string ? null : pair.Value as IEnumerable; object value = many != null ? Block(many, pair.Key) : pair.Value; var block = value as object[,];
+                if (true.Equals(Get(sheet, "ProtectContents")) && !false.Equals(Get(spot, "Locked"))) throw new Exception("DISABLED: \"" + pair.Key + "\" đang bị khóa (Protect Sheet). Chưa ghi gì.");
+                if (block != null) spot = Get(Get(Get(spot, "Cells"), "Item", 1, 1), "Resize", block.GetLength(0), block.GetLength(1)); else if (Num(Get(spot, "Count")) == 1 && true.Equals(Get(spot, "MergeCells"))) spot = Get(Get(Get(spot, "MergeArea"), "Cells"), "Item", 1, 1);
+                string at = page + Address(spot); int count = Num(Get(spot, "Count")); var old = count <= 400 ? Table(Get(spot, "Formula")) : null; var forms = Forms(spot, block == null ? 1 : block.GetLength(1));
+                if (block == null) value = Given(value, forms[0] == "@", at); else for (int r = 0; r < block.GetLength(0); r++) for (int c = 0; c < block.GetLength(1); c++) block[r, c] = Given(block[r, c], forms[c] == "@", at + " dòng " + (r + 1) + " cột " + (c + 1));
+                int held = Num(Do(Get(Get(win, "Application"), "WorksheetFunction"), "CountA", spot)); if (count > 1 && held > 0 && !replace) throw new Exception("DRAFT: " + held + " trong " + count + " ô của " + at + " đang có nội dung. Chưa ghi gì. Đúng là cần ghi đè thì w.fill({...}, {replace:true}).");
+                was[at] = count == 1 ? Plain(old[1, 1]) : held == 0 ? "" : old == null ? (object)(held + " ô có nội dung") : Lists(old); spots.Add(new object[] { spot, value, at, forms });
+            }
+            foreach (var x in spots) if (x[1] == null || "".Equals(x[1])) Do(x[0], "ClearContents"); else Put(x[0], x[1], (string[])x[3]);
+            var bad = new Dictionary<string, object>();
+            foreach (var x in spots)
+            {
+                var block = x[1] as object[,]; var forms = (string[])x[3]; var got = Table(Get(x[0], "Value")); int high = got.GetLength(0), wide = got.GetLength(1); string at = (string)x[2];
+                for (int r = 1; r <= high && bad.Count < 20; r++) for (int c = 1; c <= wide; c++) { string why = Check(x[0], r, c, block != null ? block[r - 1, c - 1] : x[1], forms[Math.Min(c, forms.Length) - 1], ref got[r, c]); if (why != null) bad[Address(Cell(x[0], r, c))] = why; }
+                if (high * wide > 1) { now[at] = high + " x " + wide + " ô"; continue; }
+                // Ô ngày của người dùng để kiểu Mỹ thì nói rõ cả hai, kẻo đọc 1/5/2027 thành ngày 1 tháng 5.
+                object one = got[1, 1]; string text = Convert.ToString(Get(x[0], "Text"), CultureInfo.InvariantCulture); now[at] = text.Trim('#') == "" && text != "" ? Plain(one) : one is DateTime && text != (string)Plain(one) ? Plain(one) + " (ô hiện " + text + ")" : text;
+            }
+            var d = new Dictionary<string, object> { { "now", now }, { "was", was } }; if (bad.Count > 0) d["bad"] = bad; return d;
+        }
+        static List<object> Lists(object[,] a) { var rows = new List<object>(); for (int r = 1; r <= a.GetLength(0); r++) { var row = new List<object>(); for (int c = 1; c <= a.GetLength(1); c++) row.Add(a[r, c]); rows.Add(row); } return rows; }
+        public static string Select(IntPtr main, string at)
+        {
+            object win, sheet = Active(main, out win); int cut = at.LastIndexOf('!'); if (cut > 0) { sheet = Named(sheet, at.Substring(0, cut).Trim().Trim('\'')); Do(sheet, "Activate"); }
+            object range = Range(sheet, at.Substring(cut + 1).Trim()); Do(range, "Select"); return Address(range);
+        }
+
+        /** Mọi chỗ có đúng đoạn chữ ấy, kể cả trong đầu trang, chân trang, khung chữ. */
+        static List<object> Hits(object doc, string old)
+        {
+            string what = old.Replace("^", "^^").Replace("\r\n", "\n").Replace("\n", "^p").Replace("\t", "^t"); if (what.Length > 255) throw new Exception("đoạn cần tìm dài quá 255 chữ: ghi một đoạn ngắn hơn, đủ để chỉ còn một chỗ khớp.");
+            var list = new List<object>();
+            foreach (object story in (IEnumerable)Get(doc, "StoryRanges")) for (object s = story; s != null; s = Get(s, "NextStoryRange"))
+            {
+                object r = Get(s, "Duplicate"), find = Get(r, "Find"); Do(find, "ClearFormatting"); int last = -1;
+                while (list.Count < 500 && true.Equals(Do(find, "Execute", what, true, false, false, false, false, true, 0, false))) { int from = Num(Get(r, "Start")); if (from <= last) break; last = from; list.Add(Get(r, "Duplicate")); Do(r, "Collapse", 0); }
+            }
+            return list;
+        }
+        /** Thay đúng những đoạn đã chỉ, giữ nguyên định dạng quanh nó. Tìm hết trước: có một đoạn không thấy, hay thấy ở nhiều chỗ, thì chưa sửa gì. */
+        public static Dictionary<string, object> Edit(IntPtr main, List<object> edits)
+        {
+            object doc = Document(main); var plan = new List<object[]>(); if (true.Equals(Get(Get(doc, "Application"), "IsSandboxed"))) throw View("văn bản"); if (Num(Get(doc, "ProtectionType")) != -1) throw new Exception("DISABLED: văn bản đang bị khóa (Restrict Editing). Chưa sửa gì.");
+            foreach (object e in edits)
+            {
+                var d = e as Dictionary<string, object>; string old = d == null ? "" : Worker.Str(d, "old"), brief = old.Length > 80 ? old.Substring(0, 80) + "…" : old; if (old == "") throw new Exception("w.edit cần [{old:'chữ đang có', new:'chữ mới'}]."); var hits = Hits(doc, old);
+                if (hits.Count == 0) throw new Exception("không thấy \"" + brief + "\" trong văn bản. Chưa sửa gì. w.read() để chép đúng chữ đang có."); if (hits.Count > 1 && !Worker.Yes(d, "all")) throw new Exception("có " + hits.Count + " chỗ \"" + brief + "\". Chưa sửa gì. Chép dài hơn để chỉ còn một chỗ, hoặc thêm all:true.");
+                foreach (object h in hits) plan.Add(new[] { h, Worker.Str(d, "new").Replace("\r\n", "\r").Replace("\n", "\r") });
+            }
+            foreach (var x in plan) Set(x[0], "Text", x[1]);
+            foreach (var x in plan) if ((string)x[1] != "" && ((string)Get(x[0], "Text") ?? "").Replace("\a", "").TrimEnd('\r') != ((string)x[1]).TrimEnd('\r')) throw new Exception("đã sửa nhưng đọc lại không khớp ở một chỗ. Đọc lại bằng w.read().");
+            return new Dictionary<string, object> { { "edited", plan.Count } };
+        }
     }
 
     static class Start
@@ -1631,8 +1884,9 @@ namespace NhdPc
         /** Tên tài liệu trong lệnh mở, để nhận ra nó trên tiêu đề của một cửa sổ đã có sẵn. */
         static string Doc(string file, string args)
         {
-            if (!file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return Base(file); var all = Regex.Matches(args ?? "", "\"([^\"]+)\"|(\\S+)");
-            for (int i = all.Count - 1; i >= 0; i--) { string x = all[i].Groups[1].Success ? all[i].Groups[1].Value : all[i].Groups[2].Value; if ((x.IndexOfAny(new[] { '\\', '.' }) >= 0 || x.IndexOf('/') > 0) && !x.StartsWith("-")) return Base(x.TrimEnd('\\', '/')); }
+            if (!file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return file; var all = Regex.Matches(args ?? "", "\"([^\"]+)\"|(\\S+)");
+            // "1.5" hay "05/12/2026" là con số, không phải tên tệp.
+            for (int i = all.Count - 1; i >= 0; i--) { string x = all[i].Groups[1].Success ? all[i].Groups[1].Value : all[i].Groups[2].Value; if (!x.StartsWith("-") && Regex.IsMatch(x, @"\p{L}") && (x.IndexOf('\\') >= 0 || x.IndexOf('/') > 0 || Regex.IsMatch(x, @"\.\d*[a-zA-Z][a-zA-Z0-9]{0,9}$"))) return x.TrimEnd('\\', '/'); }
             return "";
         }
         /** Đích thật của một lối tắt .lnk. */
@@ -1713,24 +1967,34 @@ namespace NhdPc
         /** Một lần mở ứng dụng, để biết cửa sổ nào là của nó. Nhận nhầm thì lệnh sau sẽ gõ vào cửa sổ của việc khác, hay của người dùng. */
         class Run
         {
-            readonly string name = "", doc, pack, home = ""; readonly DateTime at = DateTime.Now.AddMilliseconds(-50); readonly Stopwatch clock = Stopwatch.StartNew(); readonly Dictionary<uint, int> kin = new Dictionary<uint, int>();
-            readonly Dictionary<IntPtr, long> bare = new Dictionary<IntPtr, long>(); readonly Dictionary<uint, double[]> load = new Dictionary<uint, double[]>(); uint pid;
+            readonly string doc, tail = "", pack, home = ""; public readonly string path = ""; string name = ""; readonly DateTime at = DateTime.Now.AddMilliseconds(-50); readonly Stopwatch clock = Stopwatch.StartNew(); readonly Dictionary<uint, int> kin = new Dictionary<uint, int>(); readonly HashSet<uint> kids = new HashSet<uint>();
+            readonly Dictionary<IntPtr, long> seen = new Dictionary<IntPtr, long>(); readonly Dictionary<uint, double[]> load = new Dictionary<uint, double[]>(); uint pid, host;
             public Run(string file, string args)
             {
                 var store = Regex.Match(file, @"^shell:AppsFolder\\([^\\!]+)_[^\\!_]+!", RegexOptions.IgnoreCase); pack = store.Success ? "\\" + store.Groups[1].Value + "_" : "";
                 bool set = file.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase), exe = file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase), app = exe || set || file.StartsWith("shell:", StringComparison.OrdinalIgnoreCase);
-                doc = app && args == "" || set ? "" : Doc(app ? "x.exe" : file, args); if (app && !store.Success) name = set ? "systemsettings" : Base(file);
+                doc = app && args == "" || set ? "" : Doc(app ? "x.exe" : file, args); if (doc != "") { try { tail = Path.GetExtension(doc).ToLowerInvariant(); if (Path.IsPathRooted(doc)) path = Path.GetFullPath(doc); } catch (Exception) { } doc = Base(doc); } if (app && !store.Success) name = set ? "systemsettings" : Base(file);
                 if (exe) try { home = Path.GetDirectoryName(Where(file)) + "\\"; if (home.Length < 5 || home.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows), StringComparison.OrdinalIgnoreCase)) home = ""; } catch (Exception) { home = ""; }
             }
-            public void Started(uint id) { lock (kin) { pid = id; kin.Clear(); } lock (Ran) Ran.Remove(id); }
+            /** Ứng dụng Store đang chạy sẵn thì Windows đưa lại chính tiến trình ấy: ghi vào host, cửa sổ có từ trước của nó không phải do lần này mở ra. */
+            public void Started(uint id)
+            {
+                // Tên chương trình thật của ứng dụng Store chỉ biết được từ tiến trình của nó: cần khi nó giao việc cho bản đang chạy rồi thoát.
+                bool young = true; try { using (var p = Process.GetProcessById((int)id)) { if (pack != "" && name == "") name = p.ProcessName.ToLowerInvariant(); young = p.StartTime > at; } } catch (Exception) { }
+                lock (kin) { if (young) pid = id; else host = id; kin.Clear(); } if (young) lock (Ran) Ran.Remove(id);
+            }
             public void Ended(Top found) { lock (Ran) { if (pid != 0) Ran.Add(pid); if (found != null) Ran.Add(found.Own); } }
             /** Tiến trình vừa chạy đã thoát (nó giao việc cho tiến trình khác), hoặc Windows không cho biết là tiến trình nào. */
             public bool Over { get { if (pid == 0) return true; try { using (var p = Process.GetProcessById((int)pid)) return p.HasExited; } catch { return true; } } }
-            /** Tiêu đề có tên tài liệu này, đứng riêng một mình: "1" không phải "Document1". */
+            /** Tiêu đề có tên tài liệu này, đứng riêng một mình: "1" không phải "Document1", cũng không phải số tin mới trong "(1) Facebook". Tên quá ngắn thì phải đứng đầu tiêu đề hay kèm đuôi tệp. */
             public bool Names(string title)
             {
-                title = title.ToLowerInvariant(); if (doc == "") return false;
-                for (int i = title.IndexOf(doc, StringComparison.Ordinal); i >= 0; i = title.IndexOf(doc, i + 1, StringComparison.Ordinal)) if ((i == 0 || !char.IsLetterOrDigit(title[i - 1])) && (i + doc.Length == title.Length || !char.IsLetterOrDigit(title[i + doc.Length]))) return true;
+                if (doc == "") return false; title = Regex.Replace(title.ToLowerInvariant(), @"^\W*\(\d+\+?\)\s*", "");
+                for (int i = title.IndexOf(doc, StringComparison.Ordinal); i >= 0; i = title.IndexOf(doc, i + 1, StringComparison.Ordinal))
+                {
+                    int end = i + doc.Length; if (i > 0 && char.IsLetterOrDigit(title[i - 1]) || end < title.Length && char.IsLetterOrDigit(title[end])) continue;
+                    if (doc.Length > 3 || Regex.IsMatch(title.Substring(0, i), @"(^\W*|[-–—|]\s+|\[)$") || tail != "" && title.IndexOf(tail, end, StringComparison.Ordinal) == end) return true;
+                }
                 return false;
             }
             /** Cùng một chương trình: "calc" chạy ra CalculatorApp. */
@@ -1739,7 +2003,7 @@ namespace NhdPc
             public int Rank(Top t)
             {
                 int k; uint id = t.Own; if (t.cls == "ApplicationFrameWindow" && id == t.pid) return 0; // khung của ứng dụng Store, bên trong chưa có gì
-                if (Names(t.title)) return 4; lock (kin) if (!kin.TryGetValue(id, out k)) kin[id] = k = Kin(id);
+                if (Names(t.title) || host != 0 && id == host) return 4; lock (kin) if (!kin.TryGetValue(id, out k)) kin[id] = k = Kin(id);
                 return k == 4 ? 4 : Same(t) ? (k == 0 ? 3 : 2) : k == 2 || doc == "" && name.Length > 2 && t.title.ToLowerInvariant().Contains(name) ? 2 : 0;
             }
             /** 4: tiến trình này sinh ra từ lần mở này. 2: vừa sinh ra, do Windows gọi ứng dụng Store lên hay nằm trong cùng thư mục cài đặt. 1: vừa sinh ra mà không rõ của ai, hoặc của một lần mở khác. 0: có từ trước. */
@@ -1748,9 +2012,9 @@ namespace NhdPc
                 string file = ""; bool young = false, other = false; try { using (var p = Process.GetProcessById((int)id)) { young = p.StartTime > at; file = p.MainModule.FileName; } } catch (Exception) { }
                 if (pack != "" && file.IndexOf(pack, StringComparison.OrdinalIgnoreCase) >= 0) return 4;
                 var all = Win.Processes(); uint up = id; string by = ""; KeyValuePair<uint, string> step;
-                for (int i = 0; i < 9; i++) { if (up == pid && pid != 0 && young) return 4; lock (Ran) other |= Ran.Contains(up); if (i == 1 && all.TryGetValue(up, out step)) by = step.Value; if (!all.TryGetValue(up, out step)) break; up = step.Key; }
+                for (int i = 0; i < 9; i++) { if (young && pid != 0 && (up == pid || kids.Contains(up))) return 4; lock (Ran) other |= Ran.Contains(up); if (i == 1 && all.TryGetValue(up, out step)) by = step.Value; if (!all.TryGetValue(up, out step)) break; up = step.Key; }
                 if (other) return 1; if (!young) return 0;
-                return home != "" && file.StartsWith(home, StringComparison.OrdinalIgnoreCase) || by == "svchost.exe" && Regex.IsMatch(file, @"\\(WindowsApps|SystemApps)\\", RegexOptions.IgnoreCase) ? 2 : 1;
+                return home != "" ? (file.StartsWith(home, StringComparison.OrdinalIgnoreCase) ? 2 : 1) : by == "svchost.exe" && Regex.IsMatch(file, @"\\(WindowsApps|SystemApps)\\", RegexOptions.IgnoreCase) ? 2 : 1;
             }
             /** Tiến trình còn đang bận nạp: cứ 1,5 giây đo một lần, dưới 5% một nhân là đã rảnh. */
             bool Busy(uint id)
@@ -1762,63 +2026,93 @@ namespace NhdPc
             /** Màn chờ lúc khởi động: không có thanh tiêu đề, không kéo giãn hay thu nhỏ được, và ứng dụng còn đang bận. Cửa sổ như vậy mà ứng dụng đã rảnh thì chính là cửa sổ của nó. */
             bool Loading(Top t)
             {
+                if (t.cls == "MsoSplash") return true; // Word, Excel, PowerPoint
                 int style = Win.GetWindowLongW(t.h, -16); if ((style & 0x60000) != 0 || (style & 0xC00000) == 0xC00000) return false;
-                long now = clock.ElapsedMilliseconds, since; if (!bare.TryGetValue(t.h, out since)) bare[t.h] = since = now; return now - since < 40000 && Busy(t.pid);
+                return clock.ElapsedMilliseconds - Since(t.h) < 40000 && Busy(t.pid);
             }
-            /** Hết giờ mà ứng dụng nặng (AutoCAD, Photoshop) còn đang bận nạp thì chờ thêm tới 40 giây, kẻo AI mất một lượt chỉ để hỏi lại. */
-            public bool Patient(int ms) { long now = clock.ElapsedMilliseconds; bool busy = pid != 0 && Busy(pid); return now < ms || busy && now < ms + 40000; }
+            /** Lần đầu thấy cửa sổ này là lúc nào. Cửa sổ có chủ vô hình phải đứng được một lúc mới tính: có khi nó chỉ là thanh nổi hiện ra trước cửa sổ chính. */
+            long Since(IntPtr h) { long at; if (!seen.TryGetValue(h, out at)) seen[h] = at = clock.ElapsedMilliseconds; return at; }
+            /** Hết giờ mà ứng dụng nặng (AutoCAD, Photoshop) còn đang bận nạp, hay Excel vừa chạy còn đang tìm cách giao tệp cho một Excel cũ kẹt lại không cửa sổ, thì chờ thêm tới 40 giây, kẻo AI mất một lượt chỉ để hỏi lại. */
+            public bool Patient(int ms) { long now = clock.ElapsedMilliseconds; bool busy = pid != 0 && Busy(pid); return now < ms || now < ms + 40000 && (busy || doc != "" && !Over); }
             /** Cửa sổ của lần mở này, hoặc null nếu chưa có. old: cửa sổ có sẵn từ trước. */
             public Top Find(Dictionary<IntPtr, Top> before, IntPtr came, out bool old)
             {
-                bool over = Over; long ms = clock.ElapsedMilliseconds; Top best = null; int most = 0; old = true; var all = Top.All();
+                // Tiến trình vừa chạy đã thoát và không để lại tiến trình con nào: khi ấy cửa sổ của nó mới có thể do tiến trình khác bật ra.
+                bool over = !Brood() && Over; long ms = clock.ElapsedMilliseconds; Top best = null; int most = 0; old = true; var all = Top.All();
                 foreach (var t in all)
                 {
-                    if (!t.IsApp || t.owner != IntPtr.Zero) continue; Top was;
+                    if (!t.IsApp || !t.Main) continue; Top was;
                     // Ứng dụng nhiều thẻ mở tệp vào cửa sổ đang có: tiêu đề của nó đổi sang tên tệp.
                     if (before.TryGetValue(t.h, out was)) { if (was.title != t.title && Names(t.title)) return t; continue; }
-                    if (t.r.right - t.r.left <= 120 || t.r.bottom - t.r.top <= 60) continue; int rank = Rank(t); if (rank > most && (rank > 3 || over && (rank > 2 || ms > 500)) && !Loading(t)) { most = rank; best = t; }
+                    if (t.r.right - t.r.left <= 120 || t.r.bottom - t.r.top <= 60) continue; if (t.owner != IntPtr.Zero && ms - Since(t.h) < 700) continue; int rank = Rank(t); if (rank > most && (rank > 3 || over && ms > (doc != "" ? 2000 : rank > 2 ? 0 : 500)) && !Loading(t)) { most = rank; best = t; }
                 }
-                if (best != null) { old = false; return best; } if (!over) return null;
-                // Ứng dụng chỉ có một cửa sổ (Zalo): tiến trình vừa chạy gọi cửa sổ đang có lên rồi thoát, hoặc thoát mà không báo gì.
-                if (ms > 600 && before.ContainsKey(came)) return new Top(came);
-                if (ms > 2500) foreach (var t in all) if (t.IsApp && t.owner == IntPtr.Zero && before.ContainsKey(t.h) && Same(t)) return t;
+                if (best != null) { old = false; return best; } if (!over || ms <= 600) return null; if (host != 0) foreach (var t in all) if (t.IsApp && t.Main && before.ContainsKey(t.h) && t.Own == host) return t;
+                // Ứng dụng chỉ có một cửa sổ (Zalo), hay tài liệu đang mở sẵn: tiến trình vừa chạy gọi cửa sổ đang có lên rồi thoát, hoặc thoát mà không báo gì.
+                // Mở một tài liệu thì chỉ nhận cửa sổ mang tên nó.
+                if (before.ContainsKey(came) || ms > 2500) foreach (var t in all) if (t.IsApp && t.Main && before.ContainsKey(t.h) && (t.h == came || ms > 2500) && (doc != "" ? Names(t.title) && Right(t) : t.h == came || Same(t))) return t;
                 return null;
+            }
+            /** Word mở được hai tệp cùng tên ở hai thư mục. */
+            bool Right(Top t) { string at = path == "" ? "" : Office.File(t); return !Path.IsPathRooted(at) || string.Equals(at, path, StringComparison.OrdinalIgnoreCase); }
+            /** Tiến trình con cháu của lần mở này còn đang chạy. Ghi lại từng lượt: LibreOffice chạy qua ba tiến trình, cái ở giữa thoát ngay nên hỏi muộn thì mất dấu. */
+            bool Brood()
+            {
+                bool live = false; if (pid != 0) foreach (var p in Win.Processes()) lock (kin) if (kids.Contains(p.Key)) live = true; else if (p.Key != pid && (p.Value.Key == pid || kids.Contains(p.Value.Key))) { kids.Add(p.Key); kin.Clear(); live = true; }
+                return live;
             }
             /** Không thấy cửa sổ của nó: kể những cửa sổ có thể là nó để AI tự chọn, chứ không đoán. */
             public string Maybe(Dictionary<IntPtr, Top> before)
             {
                 var near = new List<string>(); var all = Top.All();
-                foreach (bool old in new[] { false, true }) foreach (var t in all) if (t.IsApp && t.owner == IntPtr.Zero && near.Count < 6 && before.ContainsKey(t.h) == old && (!old || Same(t))) near.Add("\"" + (t.title.Length > 60 ? t.title.Substring(0, 60) + "…" : t.title) + "\" (" + t.App + (old ? ", có từ trước" : ", vừa hiện") + ")");
+                foreach (bool old in new[] { false, true }) foreach (var t in all) if (t.IsApp && t.Main && near.Count < 6 && before.ContainsKey(t.h) == old && (!old || Same(t))) near.Add("\"" + (t.title.Length > 60 ? t.title.Substring(0, 60) + "…" : t.title) + "\" (" + t.App + (old ? ", có từ trước" : ", vừa hiện") + ")");
                 return near.Count == 0 ? "" : " Đang có: " + string.Join(", ", near.ToArray()) + ". Đúng là cửa sổ cần thì useApp('…'), không chắc thì đừng gõ vào đó.";
             }
         }
 
+        /** Tiến trình của ứng dụng Store vừa được gọi, hoặc 0 khi đây không phải ứng dụng Store hay Windows không gọi được theo cách này. */
+        static uint Store(string file, string args)
+        {
+            uint id = 0; var app = Regex.Match(file, @"^shell:AppsFolder\\([^\\]+![^\\]+)$", RegexOptions.IgnoreCase); if (!app.Success) return 0;
+            try { return ((IAppStarter)new AppStarter()).ActivateApplication(app.Groups[1].Value, args, 0, out id) < 0 ? 0 : id; } catch (Exception) { return 0; }
+        }
+        /** Mã thoát của tiến trình tắt vì lỗi (0xE0434352 của .NET, 0xC… của Windows), 0 khi nó còn chạy hay thoát bình thường. */
+        static uint Crash(IntPtr process) { uint code; return process != IntPtr.Zero && Win.GetExitCodeProcess(process, out code) && code >= 0xC0000000 ? code : 0; }
         static Dictionary<string, object> Launch(string file, string args, string dir, int ms)
         {
             var before = new Dictionary<IntPtr, Top>(); var order = Top.All(); foreach (var t in order) before[t.h] = t; var run = new Run(file, args); Top found = null; bool old = false; var sw = Stopwatch.StartNew();
+            // Tài liệu đang mở sẵn trong Excel, Word thì dùng luôn cửa sổ ấy. Cùng tên mà ở thư mục khác thì là tệp khác, và Excel không mở hai tệp cùng tên.
+            if (run.path != "") foreach (var t in order) if (t.IsApp && t.Main && run.Names(t.title))
+            {
+                string at = Office.File(t); if (string.Equals(at, run.path, StringComparison.OrdinalIgnoreCase)) return Got(t, true, sw);
+                if (t.cls == "XLMAIN" && Path.IsPathRooted(at) && string.Equals(Path.GetFileName(at), Path.GetFileName(run.path), StringComparison.OrdinalIgnoreCase)) throw new Exception("OPEN: Excel đang mở một tệp khác cùng tên, " + at + ", và không mở được hai tệp cùng tên một lúc. Đọc, ghi tệp này bằng office_read, excel_ghi, hoặc mở một bản chép mang tên khác.");
+            }
             using (var hold = new Hold(delegate(IntPtr h) { return run.Rank(new Top(h)) > 1; }))
             {
-                var x = new Win.SHELLEXEC(); x.size = Marshal.SizeOf(typeof(Win.SHELLEXEC)); x.mask = 0x40 | 0x100 | 0x400; x.file = file; x.args = args; x.dir = dir; x.show = 4;
-                if (!Win.ShellExecuteExW(ref x)) { int e = Marshal.GetLastWin32Error(); throw new Exception("OPEN: Windows không mở được \"" + file + "\"" + (e == 2 || e == 3 ? ", không thấy tệp hay ứng dụng này." : e == 1155 ? ", chưa có ứng dụng nào mở loại tệp này." : " (mã lỗi " + e + ").")); }
-                if (x.process != IntPtr.Zero) { run.Started(Win.GetProcessId(x.process)); Win.CloseHandle(x.process); }
+                uint id = Store(file, args); var x = new Win.SHELLEXEC(); x.size = Marshal.SizeOf(typeof(Win.SHELLEXEC)); x.mask = 0x40 | 0x100 | 0x400; x.file = file; x.args = args; x.dir = dir; x.show = 4;
+                if (id != 0) run.Started(id); else if (!Win.ShellExecuteExW(ref x)) { int e = Marshal.GetLastWin32Error(); throw new Exception("OPEN: Windows không mở được \"" + file + "\"" + (e == 2 || e == 3 ? ", không thấy tệp hay ứng dụng này." : e == 1155 ? ", chưa có ứng dụng nào mở loại tệp này." : " (mã lỗi " + e + ").")); }
+                if (x.process != IntPtr.Zero) run.Started(Win.GetProcessId(x.process)); long died = 0;
                 try
                 {
                     // Màn chờ có thể tắt trước khi cửa sổ chính hiện ra: khi đó chờ tiếp.
                     while (found == null || !Win.IsWindow(found.h) || !Win.IsWindowVisible(found.h))
                     {
-                        for (found = null; found == null; ) { if (!run.Patient(ms)) throw new Exception("OPEN: đã chạy \"" + file + "\" nhưng sau " + sw.ElapsedMilliseconds / 1000 + " giây chưa thấy cửa sổ nào chắc chắn là của nó" + (run.Over ? "." : ", nó vẫn đang chạy.") + run.Maybe(before)); Thread.Sleep(30); found = run.Find(before, hold.came, out old); }
+                        for (found = null; found == null; )
+                        {
+                            if (died == 0 && Crash(x.process) != 0) died = sw.ElapsedMilliseconds; if (died != 0 && sw.ElapsedMilliseconds - died > 2500) throw new Exception("OPEN: \"" + file + "\" vừa chạy đã tắt vì lỗi của chính nó (mã 0x" + Crash(x.process).ToString("X8") + "), có thể thiếu tham số hay thiếu tệp." + run.Maybe(before));
+                            if (!run.Patient(ms)) throw new Exception("OPEN: đã chạy \"" + file + "\" nhưng sau " + sw.ElapsedMilliseconds / 1000 + " giây chưa thấy cửa sổ nào chắc chắn là của nó" + (run.Over ? "." : ", nó vẫn đang chạy.") + run.Maybe(before)); Thread.Sleep(30); found = run.Find(before, hold.came, out old);
+                        }
                         // Trang của Chromium chưa dựng xong mà đã bị che thì nó dừng luôn: giữ cho nó nghĩ mình đang hiện tới khi có trang.
                         Pulse.Watch(found.pid); if (found.cls.StartsWith("Chrome_WidgetWin") && !old) { hold.Check(); using (Lift.Show(found.h)) Ui.Web(found.h, 6000); } else Pulse.Settle(found.pid, 120, 200, 2500);
                     }
                 }
-                finally { run.Ended(found); }
+                finally { run.Ended(found); if (x.process != IntPtr.Zero) Win.CloseHandle(x.process); }
             }
             // Cửa sổ mới nằm dưới cùng; cửa sổ có sẵn thì về đúng chỗ cũ của nó.
             IntPtr after = (IntPtr)1; if (old && !before[found.h].iconic) for (int i = 1; i < order.Count; i++) if (order[i].h == found.h) { after = order[i - 1].h; break; }
             if (!old || order[0].h != found.h) Win.SetWindowPos(found.h, Win.IsWindow(after) || after == (IntPtr)1 ? after : (IntPtr)1, 0, 0, 0, 0, 0x13);
-            if (!old) lock (Mine) Mine.Add(found.h);
-            return new Dictionary<string, object> { { "w", found.h.ToInt64() }, { "title", Win.Title(found.h) }, { "app", found.App }, { "pid", found.pid }, { "existing", old }, { "ms", sw.ElapsedMilliseconds } };
+            if (!old) lock (Mine) Mine.Add(found.h); return Got(found, old, sw);
         }
+        static Dictionary<string, object> Got(Top t, bool old, Stopwatch sw) { return new Dictionary<string, object> { { "w", t.h.ToInt64() }, { "title", Win.Title(t.h) }, { "app", t.App }, { "pid", t.pid }, { "existing", old }, { "ms", sw.ElapsedMilliseconds } }; }
         /** Cửa sổ đang thu nhỏ thì mở ra ở dưới cùng: nhiều ứng dụng không vẽ và không nhận lệnh khi thu nhỏ. */
         public static bool Restore(IntPtr h)
         {
@@ -1844,10 +2138,10 @@ namespace NhdPc
                 if (line.Trim() == "") continue; Interlocked.Exchange(ref lastAsk, Stopwatch.GetTimestamp()); Interlocked.Increment(ref busy); string text = line;
                 ThreadPool.QueueUserWorkItem(delegate
                 {
-                    Dpi(); string id = ""; Dictionary<string, object> reply;
+                    Dpi(); string id = ""; Dictionary<string, object> reply; int asked = Office.Asked;
                     try { var q = (Dictionary<string, object>)json.DeserializeObject(text); id = Str(q, "id"); reply = new Dictionary<string, object> { { "kind", "response" }, { "id", id }, { "ok", true }, { "result", Do((Dictionary<string, object>)q["payload"]) } }; }
                     catch (Exception x) { reply = new Dictionary<string, object> { { "kind", "response" }, { "id", id }, { "ok", false }, { "error", Explain(x) } }; }
-                    Say(output, reply); Interlocked.Decrement(ref busy); Interlocked.Exchange(ref lastAsk, Stopwatch.GetTimestamp());
+                    Say(output, reply); Interlocked.Decrement(ref busy); Interlocked.Exchange(ref lastAsk, Stopwatch.GetTimestamp()); if (Office.Asked != asked) Office.Free();
                 });
             }
             GC.KeepAlive(idle); Stage.End(); Environment.Exit(0);
@@ -1875,9 +2169,9 @@ namespace NhdPc
             var list = v as IEnumerable; if (list != null) { b.Append('['); bool first = true; foreach (object e in list) { if (!first) b.Append(','); first = false; Json(b, e); } b.Append(']'); return; }
             b.Append(Convert.ToString(v, CultureInfo.InvariantCulture));
         }
-        static string Str(Dictionary<string, object> q, string k) { object v; return q.TryGetValue(k, out v) && v != null ? Convert.ToString(v, CultureInfo.InvariantCulture) : ""; }
+        public static string Str(Dictionary<string, object> q, string k) { object v; return q.TryGetValue(k, out v) && v != null ? Convert.ToString(v, CultureInfo.InvariantCulture) : ""; }
         static int Int(Dictionary<string, object> q, string k, int d) { object v; if (!q.TryGetValue(k, out v) || v == null) return d; return (int)Convert.ToDouble(v, CultureInfo.InvariantCulture); }
-        static bool Yes(Dictionary<string, object> q, string k) { object v; return q.TryGetValue(k, out v) && v is bool && (bool)v; }
+        public static bool Yes(Dictionary<string, object> q, string k) { object v; return q.TryGetValue(k, out v) && v is bool && (bool)v; }
         static IntPtr Hwnd(Dictionary<string, object> q)
         {
             object v; if (!q.TryGetValue("w", out v) || v == null) throw new Exception("WINDOW: thiếu mã cửa sổ."); IntPtr h = (IntPtr)Convert.ToInt64(v, CultureInfo.InvariantCulture);
@@ -1910,7 +2204,7 @@ namespace NhdPc
             foreach (var n in s.nodes)
             {
                 if (n.off || full[n.i] || n.fw == "Chrome" || n.pwd || n.Field) continue; bool mute = n.name == "" && n.help == "" && string.IsNullOrEmpty(n.value);
-                bool area = n.W >= 60 && n.H >= 30 && (n.type == 50033 || n.type == 50025 || n.type == 50026 || n.type == 50030 || n.type == 50032); if (area ? (!n.Press || mute) && !Told(s, full, n) : mute && n.Press && n.W >= 40 && n.H >= 16) list.Add(new[] { n.r.left, n.r.top, n.W, n.H });
+                bool area = n.W >= 60 && n.H >= 30 && (n.type == 50033 || n.type == 50025 || n.type == 50026 || n.type == 50030 || n.type == 50032 || n.type == 50036 || n.type == 50028); if (area ? (!n.Press || mute) && !Told(s, full, n) : mute && n.Press && n.W >= 40 && n.H >= 16) list.Add(new[] { n.r.left, n.r.top, n.W, n.H });
             }
             list.Sort(delegate(int[] a, int[] b) { return ((long)b[2] * b[3]).CompareTo((long)a[2] * a[3]); }); return list.Count > 12 ? list.GetRange(0, 12) : list;
         }
@@ -1953,17 +2247,56 @@ namespace NhdPc
             return false;
         }
 
+        /** Những cửa sổ của ứng dụng ngay trước lệnh cuối cùng làm trên một cửa sổ, để biết cửa sổ nào hiện ra sau đó. */
+        sealed class Past
+        {
+            public uint pid; public string cls, name; public long at = Stopwatch.GetTimestamp(); public HashSet<IntPtr> had; public readonly HashSet<IntPtr> told = new HashSet<IntPtr>(); public readonly Dictionary<IntPtr, long> late = new Dictionary<IntPtr, long>();
+            /** Cửa sổ tài liệu của Office chỉ được thay bằng cửa sổ của đúng tài liệu ấy. */
+            public bool Paper { get { return cls == "XLMAIN" || cls == "OpusApp" || cls == "PPTFrameClass"; } }
+            public static string First(string title) { return Regex.Split(title ?? "", @"\s+-\s+")[0].Trim(); }
+            public static bool Within(long since, int seconds) { return (Stopwatch.GetTimestamp() - since) / Stopwatch.Frequency < seconds; }
+        }
+        static readonly Dictionary<IntPtr, Past> before = new Dictionary<IntPtr, Past>();
+        static Past Mark(IntPtr main, uint pid, HashSet<IntPtr> now)
+        {
+            var self = new Top(main); var p = new Past { pid = pid, cls = self.cls, name = Past.First(self.title), had = new HashSet<IntPtr>(now) };
+            lock (before)
+            {
+                // Word chỉ đổi cửa sổ khi lệnh trước đã trả lời xong: cửa sổ hiện ra từ lúc đó mà chưa ai được báo thì trong 10 giây vẫn tính là mới.
+                Past last; if (before.TryGetValue(main, out last)) foreach (IntPtr h in now) { long seen; if (last.had.Contains(h) || last.told.Contains(h)) continue; if (!last.late.TryGetValue(h, out seen)) seen = last.at; if (Past.Within(seen, 10)) { p.late[h] = seen; p.had.Remove(h); } }
+                if (before.Count > 200) before.Clear(); before[main] = p;
+            }
+            return p;
+        }
+        /**
+         * Cửa sổ vừa đóng sau một lệnh, và đúng một cửa sổ mới của cùng tiến trình hiện ra thay nó: Excel bỏ chế độ chỉ xem, màn đăng nhập nhường
+         * cho cửa sổ chính. Còn cửa sổ khác của ứng dụng thì đó thường chỉ là một cửa sổ con vừa đóng: không chờ lâu.
+         */
+        static Dictionary<string, object> Next(IntPtr old)
+        {
+            var r = new Dictionary<string, object>(); Past p; lock (before) if (!before.TryGetValue(old, out p)) return r;
+            if (!Past.Within(p.at, 15) || Win.IsWindow(old) && Win.IsWindowVisible(old)) return r;
+            for (var sw = Stopwatch.StartNew(); ; Thread.Sleep(50))
+            {
+                var born = new List<Top>(); bool left = false;
+                foreach (var t in Top.All()) if (t.pid == p.pid && t.IsApp && t.Main) { if (p.had.Contains(t.h)) left = true; else if (!p.Paper || t.cls == p.cls && Past.First(t.title) == p.name) born.Add(t); }
+                if (born.Count == 1 && sw.ElapsedMilliseconds > 100) { var t = born[0]; lock (Start.Mine) if (Start.Mine.Contains(old)) Start.Mine.Add(t.h); r["window"] = new Dictionary<string, object> { { "w", t.h.ToInt64() }, { "title", t.title }, { "app", t.App }, { "pid", t.pid } }; return r; }
+                if (sw.ElapsedMilliseconds > (left ? 500 : 3000)) return r; if (!left) try { using (Process.GetProcessById((int)p.pid)) { } } catch (ArgumentException) { return r; }
+            }
+        }
+
         static object Do(Dictionary<string, object> q)
         {
             string op = Str(q, "op");
             if (op == "windows")
             {
                 var list = new List<object>(); IntPtr front = Win.GetForegroundWindow();
-                foreach (var t in Top.All()) if (t.IsApp) { var d = new Dictionary<string, object> { { "w", t.h.ToInt64() }, { "app", t.App }, { "title", t.title }, { "pid", t.pid } }; if (t.iconic) d["min"] = true; if (t.h == front) d["front"] = true; if (t.owner != IntPtr.Zero && Win.IsWindowVisible(t.owner)) d["owner"] = t.owner.ToInt64(); if (!t.enabled) d["dis"] = true; list.Add(d); }
+                foreach (var t in Top.All()) if (t.IsApp) { var d = new Dictionary<string, object> { { "w", t.h.ToInt64() }, { "app", t.App }, { "title", t.title }, { "pid", t.pid } }; if (t.iconic) d["min"] = true; if (t.h == front) d["front"] = true; if (!t.Main) d["owner"] = t.owner.ToInt64(); if (!t.enabled) d["dis"] = true; list.Add(d); }
                 return new Dictionary<string, object> { { "windows", list }, { "idle", Win.IdleMs() } };
             }
             if (op == "which") return Start.Which(Str(q, "file"), Str(q, "args"));
             if (op == "open") return Start.Open(Str(q, "file"), Str(q, "args"), Str(q, "dir"), Int(q, "ms", 15000));
+            if (op == "next") return Next((IntPtr)Convert.ToInt64(q["w"], CultureInfo.InvariantCulture));
             IntPtr main = Hwnd(q); uint pid; Win.GetWindowThreadProcessId(main, out pid);
             Stage.Enter(main); try { return On(op, q, main, pid); } finally { Stage.Leave(main); }
         }
@@ -1980,7 +2313,7 @@ namespace NhdPc
                 Pulse.Watch(pid); if (Yes(q, "restore")) Start.Restore(main); Rest(pid, Int(q, "rest", 0), Int(q, "calm", 0)); if (Str(q, "find") != "") return View(Ui.Search(main, Str(q, "find"))); object u; var want = q.TryGetValue("until", out u) && u != null ? new List<object>((IEnumerable<object>)u) : null; int ms = Int(q, "ms", 0); bool gone = Yes(q, "gone");
                 for (var sw = Stopwatch.StartNew(); ; )
                 {
-                    var s = Ui.Look(main, Yes(q, "full")); if (want == null) return View(s); bool hit = Match(s, want) != gone;
+                    var s = Ui.Look(main, Yes(q, "full")); if (!Win.IsWindow(main)) throw new Exception("GONE: cửa sổ này đã đóng."); if (want == null) return View(s); bool hit = Match(s, want) != gone;
                     if (hit || sw.ElapsedMilliseconds >= ms) { var v = View(s); v["hit"] = hit; return v; }
                     // Chờ tới khi ứng dụng có gì đổi, nhưng cứ nửa giây thì đọc lại một lần vì có ứng dụng không báo sự kiện.
                     var rest = Stopwatch.StartNew(); do Thread.Sleep(15); while (rest.ElapsedMilliseconds < 500 && Pulse.Quiet(pid) > rest.ElapsedMilliseconds + 5 && sw.ElapsedMilliseconds < ms); Thread.Sleep(20);
@@ -1992,6 +2325,7 @@ namespace NhdPc
                 if (Yes(q, "restore")) Start.Restore(main); object b; var boxes = new List<Rectangle>(); if (q.TryGetValue("boxes", out b) && b != null) foreach (var box in (IEnumerable)b) { var a = new List<object>((IEnumerable<object>)box); boxes.Add(new Rectangle((int)Convert.ToDouble(a[0]), (int)Convert.ToDouble(a[1]), (int)Convert.ToDouble(a[2]), (int)Convert.ToDouble(a[3]))); }
                 return Sight.Words(main, boxes, Yes(q, "closer"));
             }
+            if (op == "sheet") return Office.Sheet(main, Str(q, "find"), Int(q, "max", 200));
             if (op == "text") { Snap from; var n = Ui.Fresh(Ui.Find(Int(q, "id", 0), Int(q, "i", -1), out from)); if (n.pwd) throw new Exception("CREDENTIAL_BLOCKED: không đọc ô mật khẩu."); return new Dictionary<string, object> { { "text", Ui.AllText(n, Int(q, "max", 200000)) } }; }
             object one; lock (locks) { IntPtr root = Win.GetAncestor(main, 3); if (!locks.TryGetValue(root, out one)) { if (locks.Count > 200) locks.Clear(); locks[root] = one = new object(); } }
             if (!Monitor.TryEnter(one, 30000)) throw new Exception("BUSY: việc khác đang điều khiển cửa sổ này.");
@@ -2013,7 +2347,7 @@ namespace NhdPc
                 // Lệnh đóng gửi tới cửa sổ đang bị hộp thoại khóa vẫn được nhận: ứng dụng sẽ hỏi lưu chồng thêm một lần nữa.
                 if (!Win.IsWindowEnabled(main)) throw new Exception(Locked);
                 Win.Post(main, 0x10, 0, 0); for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < Int(q, "ms", 2500) && Win.IsWindow(main) && Win.IsWindowVisible(main) && Win.IsWindowEnabled(main); ) Thread.Sleep(25);
-                bool shut = !Win.IsWindow(main) || !Win.IsWindowVisible(main); r["closed"] = shut; if (!shut) r["look"] = View(Ui.Look(main)); return r;
+                bool shut = !Win.IsWindow(main) || !Win.IsWindowVisible(main); r["closed"] = shut; if (!shut) After(r, main); return r;
             }
             Node n = null; Snap from = null;
             if (q.ContainsKey("i"))
@@ -2026,8 +2360,9 @@ namespace NhdPc
                 if (!n.enabled) throw new Exception("DISABLED: điều khiển này đang bị khóa.");
                 if (n.top != IntPtr.Zero && Win.IsWindow(n.top) && !Win.IsWindowEnabled(n.top)) throw new Exception(Locked);
             }
-            if (n == null || n.type != 50011) Act.Shut(main);
-            string value = Str(q, "value"); var had = new HashSet<IntPtr>(); foreach (var t in Top.All()) if (t.pid == pid) had.Add(t.h);
+            if ((n == null || n.type != 50011) && !Yes(q, "inside")) Act.Shut(main);
+            string value = Str(q, "value"); var had = new HashSet<IntPtr>(); foreach (var t in Top.All()) if (t.pid == pid && t.IsApp) had.Add(t.h); // Word dựng sẵn một khung chưa có tên: chưa tính là đã có
+            var past = Mark(main, pid, had);
             if (op == "click") r["how"] = n != null ? Act.Click(n, Str(q, "how"), main, from) : Point(q, main);
             else if (op == "set")
             {
@@ -2041,6 +2376,9 @@ namespace NhdPc
             }
             else if (op == "keys") { Stage.Wake(Active(main)); if (n != null) Act.Focus(n); IntPtr h = n != null ? Act.Target(n) : Act.Ready(Active(main)); foreach (string k in value.Split(' ')) if (k != "") Act.Chord(h, k); }
             else if (op == "type") { Stage.Wake(Active(main)); if (n != null) Act.Focus(n); IntPtr h = n != null ? Act.Target(n) : Act.Ready(Active(main)); Act.Type(h, value, n != null && n.rich); }
+            else if (op == "cells") foreach (var x in Office.Write(main, (Dictionary<string, object>)q["cells"], Yes(q, "replace"))) r[x.Key] = x.Value;
+            else if (op == "select") r["selected"] = Office.Select(main, value);
+            else if (op == "edit") foreach (var x in Office.Edit(main, new List<object>((IEnumerable<object>)q["edits"]))) r[x.Key] = x.Value;
             else if (op == "menu") { var path = value.Split('>'); for (int i = 0; i < path.Length; i++) path[i] = path[i].Trim(); bool done = Act.Menu(Active(main), path); r["done"] = done; if (!done) return r; }
             else if (op == "scroll")
             {
@@ -2050,11 +2388,18 @@ namespace NhdPc
             }
             else throw new Exception("OP: không biết lệnh " + op + ".");
             if (Int(q, "settle", 1) != 0) Pulse.Settle(pid, op == "set" ? 5 : 40, op == "set" ? 20 : 70, Int(q, "settle_ms", 1200));
-            if (op == "click" && n != null && n.type == 50011 && Str(q, "how") == "") Act.Shut(main);
-            var born = new List<object>(); IntPtr root = Win.GetAncestor(main, 3); var self = new Top(main); foreach (var t in Top.All()) if (t.pid == pid && t.IsApp && !had.Contains(t.h) && Win.GetAncestor(t.h, 3) != root && (t.cls != "ApplicationFrameWindow" || t.Own == self.Own)) { born.Add(new Dictionary<string, object> { { "w", t.h.ToInt64() }, { "title", t.title }, { "app", t.App }, { "pid", t.pid } }); lock (Start.Mine) Start.Mine.Add(t.h); }
+            if (op == "click" && n != null && n.type == 50011 && Str(q, "how") == "") try { Act.Shut(main); } catch (COMException x) { if (!Act.Vanished(x)) throw; }
+            var born = new List<object>(); IntPtr root = Win.GetAncestor(main, 3); var self = new Top(main); foreach (var t in Top.All()) if (t.pid == pid && t.IsApp && !had.Contains(t.h) && Win.GetAncestor(t.h, 3) != root && (t.cls != "ApplicationFrameWindow" || t.Own == self.Own)) { born.Add(new Dictionary<string, object> { { "w", t.h.ToInt64() }, { "title", t.title }, { "app", t.App }, { "pid", t.pid } }); lock (Start.Mine) Start.Mine.Add(t.h); if (!past.Paper) lock (before) past.told.Add(t.h); }
             if (born.Count > 0) r["opened"] = born;
-            if (Yes(q, "after")) { if (Win.IsWindow(main) && Win.IsWindowVisible(main)) r["look"] = View(Ui.Look(main)); else r["gone"] = true; }
+            if (Yes(q, "after")) After(r, main);
             return r;
+        }
+        /** Đọc lại cửa sổ sau một lệnh đã làm xong. Cửa sổ có thể đang đóng đúng lúc đọc: đừng để người gọi tưởng lệnh chưa chạy mà bấm thêm lần nữa. */
+        static void After(Dictionary<string, object> r, IntPtr main)
+        {
+            for (int tries = 0; Win.IsWindow(main) && Win.IsWindowVisible(main); tries++)
+                try { var v = View(Ui.Look(main)); if (!Win.IsWindow(main) || !Win.IsWindowVisible(main)) break; r["look"] = v; return; } catch (COMException x) { if (!Act.Vanished(x)) throw; if (tries > 20) return; Thread.Sleep(50); }
+            r["gone"] = true;
         }
         /** Hộp thoại đang mở thì phím và menu thuộc về nó. */
         static IntPtr Active(IntPtr main) { if (Win.IsWindowEnabled(main)) return main; IntPtr p = Win.GetWindow(main, 6); return p != IntPtr.Zero && p != main && Win.IsWindowVisible(p) ? p : main; }

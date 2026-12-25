@@ -1,4 +1,4 @@
-# Dùng ứng dụng Windows trong code_run (0.42.1)
+# Dùng ứng dụng Windows trong code_run (0.42.2)
 
 Computer use kiểu cổ điển chụp màn hình, gửi ảnh cho AI, AI nghĩ, bấm một cái, rồi chụp lại. Phần lớn thời gian là AI nghĩ, và mỗi cú bấm tốn một lượt đọc lại cả cuộc trò chuyện. Ở đây cửa sổ được đọc thành chữ (nhãn, giá trị ô, nút, bảng, menu), nên AI viết cả việc trong một script; mỗi lệnh tự kiểm rồi trả về những gì vừa đổi. Chỗ ứng dụng tự vẽ thì chữ được đọc từ hình ngay trên máy, không gửi ảnh cho AI.
 
@@ -32,6 +32,29 @@ await w.click("Tìm đơn hàng"); await w.type("Hoa"); // ô nhập do ứng d�
 - Cổng chặn thanh toán đọc cả chữ trong hình ngay tại điểm sắp bấm, nên ghi sai tên cho một điểm cũng không bấm được nút trả tiền.
 - Biểu tượng không có chữ thì vẫn dùng `w.shot()` rồi `w.click({x,y},{label})`. Ảnh kèm tọa độ của mọi chữ trong hình.
 
+## Excel và Word
+
+Trên cửa sổ Excel chỉ có những ô đang hiện, và ghi vào ô qua UI Automation là lỗi câm: Excel báo xong, đọc lại cũng thấy số mới, mà bảng tính không đổi, tệp lưu ra không có. Vì vậy với Excel và Word bộ điều khiển lấy mô hình đối tượng của chính ứng dụng từ mã cửa sổ (`AccessibleObjectFromWindow`), nên luôn đúng tài liệu ấy và vẫn chạy ở nền:
+
+```js
+const x = await openApp("D:/kho/so_kho.xlsx");
+await x.table("Bảng giá");                                  // cả trang tính, kể cả dòng chưa cuộn tới: { sheet, columns: ["#","A","B"], rows }
+await x.fill({ B2: 3, D5: "=SUM(D2:D4)", "'Bảng giá'!C3": "05/12/2026", A7: [["Ghế", 4], ["Sofa", 1]] }); // ghi, đọc lại, trả nội dung cũ trong was
+await x.click("A1:D1"); await x.click("Font > Bold"); await x.keys("CTRL+S");
+const d = await openApp("D:/kho/bao_gia.docx");
+await d.read(); await d.edit([{ old: "khách hàng", new: "chị Mai" }]); // đúng một chỗ khớp, giữ định dạng
+```
+
+- Ghi kiểu này làm Excel xóa danh sách Hoàn tác, nên nội dung cũ luôn được trả về trong `was`.
+- Excel tự đọc chữ theo kiểu Mỹ nên bộ điều khiển đổi trước khi ghi: `05/12/2026`, `5-12-26`, `2026-12-05` là ngày 5 tháng 12; `15.000.000`, `1.500,5`, `1,5` là số; `0012345` giữ số 0 đầu; chữ bắt đầu bằng `-`, `+`, `@` không thành công thức. Chữ nào ghi xong mà Excel vẫn hiểu thành thứ khác (`1/2` thành 2 tháng 1, `1E5` thành 100000, `MAR1` thành ngày) thì ghi lại đúng chữ đã giao. `500.000` đọc được hai kiểu nên báo `NUMBER` và chưa ghi gì: ghi bằng số.
+- Ô đang để kiểu chữ (`@`) thì giữ nguyên từng chữ, công thức ghi vào đó vẫn được tính. Ngày ghi vào ô để kiểu số thì đổi kiểu ô; ô đang hiện ngày kiểu Mỹ thì kết quả nói rõ cả hai: `05/01/2027 (ô hiện 1/5/2027)`.
+- Xong mỗi lệnh thì buông hết đối tượng của Excel, Word (`Office.Free`). Còn giữ dù chỉ một cái thì cửa sổ đóng rồi mà tiến trình vẫn nằm lại không cửa sổ, và lần mở tệp sau, kể cả do người dùng bấm, phải chờ gần 40 giây.
+- Khối ô đang có nội dung: cần `{replace:true}`. Công thức lỗi, ô bị khóa, sai tên trang: báo đúng ô và chưa ghi gì, hoặc kể ô nào đang sai.
+- Công thức gọi chương trình khác (`=cmd|...`) bị chặn.
+- Tệp tải từ mạng về mở ở chế độ chỉ xem (Protected View): đọc được, muốn sửa thì `w.click('Enable Editing')`. Office đóng cửa sổ ấy và mở cửa sổ khác; `w` tự đi tiếp với cửa sổ mới của đúng tài liệu đó.
+- Người dùng đang gõ dở một ô hay đang mở hộp thoại thì Excel từ chối mọi lời gọi: lệnh chờ 4 giây rồi báo `BUSY`.
+- Chỉ sửa nội dung tệp, không cần nhìn trên màn hình thì `office_read`, `excel_ghi`, Python vẫn nhanh hơn. Đường này dành cho tài liệu đang mở sẵn, hoặc việc cần chính Excel, Word tính lại.
+
 ## Các lớp
 
 | Lớp | Tệp | Việc |
@@ -51,7 +74,9 @@ Vài ứng dụng chỉ nhận cú bấm khi chỗ bấm không bị che (nhãn,
 
 ## Mở ứng dụng
 
-`openApp` chỉ nhận cửa sổ chắc chắn là của lần mở ấy, vì lệnh sau sẽ gõ vào đó: cửa sổ của chính tiến trình vừa chạy hay con cháu nó, đúng gói ứng dụng Microsoft Store, hoặc có tên tài liệu trên tiêu đề. Tiến trình vừa chạy đã thoát vì ứng dụng chỉ cho chạy một bản (Zalo, Word) thì mới nhận cửa sổ của bản đang có. Cửa sổ của lần mở khác hay của người dùng hiện ra cùng lúc không bao giờ được nhận; hết giờ chờ thì báo lỗi kèm những cửa sổ vừa hiện để AI tự chọn bằng `useApp`.
+`openApp` chỉ nhận cửa sổ chắc chắn là của lần mở ấy, vì lệnh sau sẽ gõ vào đó: cửa sổ của chính tiến trình vừa chạy hay con cháu nó, đúng gói ứng dụng Microsoft Store, hoặc có tên tài liệu trên tiêu đề. Tiến trình vừa chạy đã thoát vì ứng dụng chỉ cho chạy một bản (Zalo, Word) thì mới nhận cửa sổ của bản đang có. Mở một tài liệu thì cửa sổ có từ trước phải mang tên tài liệu ấy; tiến trình vừa chạy để lại tiến trình con thì chờ cửa sổ của nó. Tài liệu đang mở sẵn trong Excel, Word thì trả ngay cửa sổ ấy, nhận theo đường dẫn: hai tệp cùng tên ở hai thư mục là hai tệp khác nhau, và Excel không mở được cả hai cùng lúc nên báo luôn tệp nào đang mở. Cửa sổ của lần mở khác hay của người dùng hiện ra cùng lúc không bao giờ được nhận; hết giờ chờ thì báo lỗi kèm những cửa sổ vừa hiện để AI tự chọn bằng `useApp`.
+
+Ứng dụng Microsoft Store được gọi bằng `ActivateApplication`, lệnh này trả về đúng tiến trình của nó, kể cả khi chương trình nằm ngoài thư mục WindowsApps (Photos chạy bằng `OneDrive.App.exe`) hay đang chạy sẵn. Chương trình vừa chạy đã tắt vì lỗi thì báo ngay kèm mã lỗi.
 
 Màn chờ lúc khởi động (cửa sổ không viền, ứng dụng còn đang bận nạp) được bỏ qua cho tới khi cửa sổ chính hiện ra. Hết giờ chờ mà ứng dụng nặng vẫn đang bận nạp thì chờ thêm tới 40 giây.
 
@@ -68,5 +93,6 @@ Màn chờ lúc khởi động (cửa sổ không viền, ứng dụng còn đan
 ## Giới hạn đã biết
 
 - Trong ứng dụng tự vẽ: `w.fill` không điền được ô, phải bấm rồi gõ; nhãn một hai chữ đứng một mình như "Có" hay bị bộ nhận chữ bỏ qua; nội dung tiếng Việt đọc ra mất dấu.
+- LibreOffice Calc không kể ô nào cho Windows nên chỉ đọc được từ hình: số ở hai ô sát nhau có thể dính vào nhau. Cần số đúng thì đọc tệp bằng `office_read`.
 - Kéo thả, vẽ tay, trò chơi: chưa hỗ trợ.
 - Ứng dụng chạy bằng quyền quản trị thì Harness thường không với tới được.

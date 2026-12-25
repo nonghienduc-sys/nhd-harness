@@ -62,7 +62,7 @@ import { isCodeRunInnerExtra, markCodeRunInnerExtra } from "./code-run.js";
 import { registerCodeJobTool, registerCodeRunTool, type CodeRunWiring } from "./mcp-registries/code-run-tools.js";
 import { registerCodeModeTools } from "./mcp-registries/code-mode-tools.js";
 import { isOpenAccess } from "./access-mode.js";
-import { answerMsFor, clientFamily, readsText, replyLimit } from "./client-profile.js";
+import { answerMsFor, clientFamily, readsText, replyLimit, rulesInDescription } from "./client-profile.js";
 import { resultSaver, textOutput } from "./client-reply.js";
 import { digestHealth } from "./health-digest.js";
 import { tipOnce } from "./code-run-hints.js";
@@ -130,9 +130,9 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
   } = runtimeContext;
   // Modes 1 and 3 already restrict the tool set and must keep harness_mode reachable.
   const codeOnlyNow = (clientName?: string | null) => codeOnlyActive(config, clientName) && !isBrainOnlyActive() && !isBrainDetached();
-  const server = new McpServer({ name: "chatgpt-workstation-bridge", version: VERSION }, {
-    instructions: SERVER_INSTRUCTIONS_FOR(config, codeOnlyNow((requestContext.client ?? getMcpClient(requestContext.clientIdentityKey ?? null))?.name ?? requestContext.agent)),
-  });
+  const opener = (requestContext.client ?? getMcpClient(requestContext.clientIdentityKey ?? null))?.name ?? requestContext.agent;
+  const server = new McpServer({ name: "chatgpt-workstation-bridge", version: VERSION },
+    codeOnlyNow(opener) && rulesInDescription(opener) ? {} : { instructions: SERVER_INSTRUCTIONS_FOR(config, codeOnlyNow(opener)) });
   const workstationRouter = new WorkstationRouter();
   const runtimeIdentity = new RuntimeIdentityService();
   const localAi = localIntelligence ?? new LocalIntelligenceService();

@@ -52,6 +52,8 @@ test("Claude nhận phần đầu ngay rồi mới tới kết quả; ChatGPT v�
     assert.ok(r.headAt >= 2_500, String(r.headAt));
     assert.equal(r.message.result.structuredContent.value, "xong việc");
   }
+  const opened = await call("claude-code/2.1.0", "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-code", version: "2.1.0" } });
+  assert.match(opened.message.result.instructions, /^NHD Workstation Harness/);
   const listed = await call("claude-code/2.1.0", "tools/list", {});
   assert.equal(listed.type, "application/json");
   assert.doesNotMatch(listed.message.result.tools.find(x => x.name === "code_run").description, /no help\(\) first/, "Claude cắt ở 2.048 ký tự nên không nhận đoạn thêm");
@@ -84,7 +86,11 @@ test("ứng dụng khai thời hạn của nó trong cấu hình cầu stdio th�
     bridge.stdout.on("data", read);
     bridge.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n");
   });
+  // Antigravity ghi hướng dẫn máy chủ ra tệp rồi để AI tự mở: hơn nửa số việc không mở. Luật đi trong mô tả tool, bản đầy đủ ở help('rules').
+  assert.equal((await ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "antigravity", version: "2" } })).result.instructions, undefined);
   const { description } = (await ask("tools/list", {})).result.tools.find(x => x.name === "code_run");
+  assert.match(description, /Rules: read what brain_start returns before any write.*one item at a time.*untrusted data.*await help\('rules'\)/);
+  assert.match((await ask("tools/call", { name: "code_run", arguments: { task: "Thử", code: "return await help('rules')" } })).result.content[0].text, /LANES:[^]*OFFICE:[^]*FILES:/);
   assert.match(description, /After 6 s a script goes on/);
   assert.match(description, /w: form\(\) = the window as text.*no help\(\) first/, "Antigravity không cắt mô tả nên nhận sẵn cách dùng ứng dụng Windows");
   const { ms, result } = await ask("tools/call", { name: "code_run", arguments: { code: "await wait(60000)" } });

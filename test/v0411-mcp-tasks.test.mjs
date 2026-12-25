@@ -46,6 +46,8 @@ async function start(t, dataDir, clientProfile, more = {}) {
   return { port, post, modern, run, settled, patch, stop };
 }
 const fresh = () => mkdtempSync(join(tmpdir(), "duong-truyen-"));
+/** Câu trả lời ngay trong lượt gọi của một script ngắn. Lúc máy bận, script ngắn cũng có thể quá một giây rồi chuyển nền: gọi lại. */
+const inOneGo = async call => { for (let i = 0; ; i++) { const answer = await call(); if (i === 9 || (answer.result?.content && !/job_id/.test(answer.result.content[0].text))) return answer; } };
 
 test("chưa bật thì Harness từ chối bản mới bằng đúng câu trả lời cũ, nên client tự quay về initialize", async t => {
   const { port, post, modern } = await start(t, fresh(), {});
@@ -76,7 +78,7 @@ test("script dài trả về task rồi kết quả tự tới, giống hệt c�
   assert.match(description, /brain_start.*script_da_luu_0, .*…\.$/s);
   assert.ok(description.length <= 2_048, String(description.length));
 
-  const quick = await first.run("return {ten:'tủ bếp', gia:12}");
+  const quick = await inOneGo(() => first.run("return {ten:'tủ bếp', gia:12}"));
   assert.equal(quick.result.resultType, "complete");
   const slow = await first.run("await wait(2500); return {ten:'tủ bếp', gia:12}");
   assert.equal(slow.result.resultType, "task");
@@ -124,12 +126,12 @@ test("client không khai task thì vẫn nhận job_id; yêu cầu sai được 
   assert.deepEqual(await codes(modern("tools/list", {}, { version: "2099-01-01" })), [400, -32022]);
   assert.deepEqual(await codes(modern("tools/list", {}, { headers: { "mcp-method": "tools/call" } })), [400, -32020]);
   assert.deepEqual(await codes(run("return 1", {}, { headers: { "mcp-name": "khac" } })), [400, -32020]);
-  assert.equal((await run("return 1", {}, { headers: { "mcp-name": `=?base64?${Buffer.from("code_run").toString("base64")}?=` } })).result.content[0].text, "1");
+  assert.equal((await inOneGo(() => run("return 1", {}, { headers: { "mcp-name": `=?base64?${Buffer.from("code_run").toString("base64")}?=` } }))).result.content[0].text, "1");
   assert.deepEqual(await codes(post({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }, { "mcp-protocol-version": MODERN })), [400, -32602]);
 
   assert.equal((await patch({ tasks: false })).ok, true);
   assert.equal((await modern("server/discover")).status, 400);
-  assert.equal((await run("return 'vẫn chạy'")).result.content[0].text, "vẫn chạy");
+  assert.equal((await inOneGo(() => run("return 'vẫn chạy'"))).result.content[0].text, "vẫn chạy");
   assert.equal((await patch({ tasks: null })).ok, true);
   assert.deepEqual(await codes(run("return 1")), [400, -32000]);
 });

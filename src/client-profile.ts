@@ -103,6 +103,9 @@ export function declaredAnswerMs(seconds: string | null | undefined): number | u
   return ms > 0 ? Math.min(LIMIT.max, Math.max(LIMIT.min, ms - 30_000)) : undefined;
 }
 
+/** Client để hướng dẫn máy chủ ra tệp cho AI tự mở, và không cắt mô tả tool: luật đi thẳng vào mô tả code_run (server-instructions.ts). */
+export const rulesInDescription = (name?: string | null): boolean => clientFamily(name) === "antigravity";
+
 /** Client này có nhận câu trả lời của một lượt gọi tool qua luồng SSE không. Cầu stdio đọc được luồng, và nhờ nhịp giữ đường truyền mà nó chờ được quá 5 phút. */
 export function streamsAnswer(settings: ClientProfileSettings | undefined, name: string | null | undefined, declaredMs?: number): boolean {
   const family = clientFamily(name);

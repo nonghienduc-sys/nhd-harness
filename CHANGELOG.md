@@ -1,3 +1,20 @@
+## 0.42.2 (25/12/2026)
+
+Excel và Word đọc, ghi được cả tài liệu đang mở trong một lệnh, openApp mở được mọi ứng dụng Microsoft Store, và Antigravity thấy luật của Harness mà không mất lượt AI nào để mở tệp hướng dẫn.
+
+- Excel đang mở: w.table('Tên trang') trả cả trang tính chứ không chỉ những ô đang hiện, w.fill({B2:3, D5:'=SUM(D2:D4)', A7:[[...],[...]]}) ghi nhiều ô rồi đọc lại hết, trả cả nội dung cũ trong was. Trước đây ghi ô qua giao diện của Windows là lỗi câm: Excel báo xong, đọc lại cũng thấy số mới, mà bảng tính không đổi và tệp lưu ra không có. Nay ghi thẳng qua mô hình đối tượng của chính Excel, vẫn ở chế độ nền: 3 ô và một công thức 0,13 giây, trang 300 dòng 0,12 giây.
+- Chữ ghi vào ô được hiểu theo kiểu Việt Nam: 05/12/2026, 5-12-26 và 2026-12-05 đều là ngày 5 tháng 12, 15.000.000 và 1,5 là số, 0012345 giữ số 0 đầu. Chữ mà Excel tự đổi nghĩa (1/2 thành 2 tháng 1, 1E5 thành 100000, "- Gỗ MDF" thành công thức) thì ô giữ đúng chữ đã giao. Chữ "500.000" đọc được hai kiểu, 500000 hay 500, nên lệnh dừng và đòi ghi bằng số, không ghi sai 1.000 lần trong im lặng. Khối ô đang có nội dung thì không ghi đè nếu chưa có replace:true. Công thức lỗi, ô bị khóa, sai tên trang thì báo đúng ô nào.
+- Word đang mở: w.edit([{old:'chữ đang có', new:'chữ mới'}]) thay đúng một chỗ, giữ định dạng quanh nó, tìm cả đầu trang, chân trang, khung chữ; có một đoạn không thấy hay thấy ở nhiều chỗ thì chưa sửa gì. w.read() trả cả văn bản.
+- Tệp tải từ mạng về mở ở chế độ chỉ xem vẫn đọc được. Bấm Enable Editing thì Office đóng cửa sổ ấy và mở cửa sổ khác: w tự đi tiếp với cửa sổ mới của đúng tài liệu ấy, không báo cửa sổ đã đóng. Màn đăng nhập nhường cho cửa sổ chính cũng vậy.
+- Mở lại một tài liệu đang mở trong Excel, Word thì trả ngay cửa sổ ấy (vài phần nghìn giây, trước là 3,5 giây), nhận theo đường dẫn chứ không chỉ theo tên. Hai tệp Word cùng tên ở hai thư mục không còn lẫn vào nhau; Excel không mở được hai tệp cùng tên thì báo ngay tệp nào đang mở. Cửa sổ do chính việc ấy mở lúc trước không còn bị gọi là cửa sổ của người dùng.
+- Một nút biến mất đúng lúc bấm không còn bị bấm lần nữa. Có hộp thoại hay cửa sổ vừa đóng thì coi là đã bấm, không có dấu hiệu nào thì nói là chưa chắc.
+- w.click('Font > Bold') bấm đúng nút nằm trong ngăn vừa bung ra. Trước đây ngăn bị đóng ngay trước cú bấm nên báo đã bấm mà không có gì xảy ra.
+- Ứng dụng Microsoft Store được gọi bằng lệnh của Windows có trả về đúng tiến trình. Photos (chạy bằng OneDrive.App, nằm ngoài thư mục của Store) mở xong nhận ra ngay; ứng dụng đang mở sẵn như Clock thì trả lại đúng cửa sổ ấy thay vì chờ hết giờ rồi báo lỗi.
+- openApp chạy qua một chương trình trung gian không còn nhận nhầm cửa sổ. Trước đây sau 0,5 giây nó nhận luôn một cửa sổ khác cùng chương trình, và một trang vừa đổi tên thành "(1) Facebook" bị coi là tài liệu tên "1". Nay còn tiến trình con thì chờ, mở một tài liệu thì chỉ nhận cửa sổ mang tên nó, số trong tham số không phải tên tệp. Ứng dụng đời cũ (Delphi, VB6) có cửa sổ chính thuộc về một cửa sổ vô hình cũng được nhận ra.
+- Mở một tài liệu mà chương trình vừa chạy còn sống nhưng chưa có cửa sổ thì chờ thêm tới 40 giây. Gặp khi trong máy còn một Excel kẹt lại không cửa sổ: lần mở sau mất gần 40 giây, trước đây hết 20 giây là báo lỗi.
+- Chương trình vừa chạy đã tắt vì lỗi của chính nó thì báo sau vài giây kèm mã lỗi, không chờ hết 20 giây. Màn chào của Office không còn bị nhận nhầm là cửa sổ tài liệu.
+- Antigravity không đưa hướng dẫn của máy chủ vào ngữ cảnh mà ghi ra tệp instructions.md để AI tự mở. Đo trên 128 việc: 74 việc không mở nên không thấy luật nào, 50 việc mở kèm script đầu, 4 việc mất riêng một lượt AI. Nay những luật việc gì cũng cần nằm ngay trong mô tả code_run, bản đầy đủ lấy bằng await help('rules'). Claude, ChatGPT và client khác vẫn nhận hướng dẫn như cũ.
+
 ## 0.42.1 (25/12/2026)
 
 Dùng được cả ứng dụng tự vẽ giao diện mà không phải gửi ảnh cho AI, bớt một lượt AI ở đầu mỗi việc, và hết hai chỗ làm cả Harness đứng nhiều giây.
@@ -7,7 +24,7 @@ Dùng được cả ứng dụng tự vẽ giao diện mà không phải gửi �
 - Mỗi hình đọc hai lượt chạy cùng lúc rồi ghép; không thấy nhãn thì đọc thêm hai cỡ khác. Sau lần đầu chỉ đọc lại phần hình vừa đổi: 0,1 giây thay vì 0,5 giây. Một cú bấm trong ứng dụng tự vẽ mất 0,2 đến 0,6 giây.
 - Cổng chặn thanh toán xét cả chữ trong hình tại điểm sắp bấm.
 - openApp chỉ nhận cửa sổ chắc chắn của lần mở ấy: của chính tiến trình vừa chạy, con cháu nó, đúng gói ứng dụng Microsoft Store, hoặc có tên tài liệu trên tiêu đề. Trước đây một cửa sổ khác hiện ra đúng lúc đang chờ có thể bị nhận nhầm rồi bị gõ vào. Không chắc thì báo lỗi kèm những cửa sổ vừa hiện chứ không đoán. Màn chờ lúc khởi động không còn bị coi là cửa sổ chính, và ứng dụng nặng còn đang nạp thì được chờ thêm.
-- Mở ứng dụng Microsoft Store theo tên (Máy tính, Ảnh) đã nhận ra cửa sổ của nó; trước đây cửa sổ mở rồi mà vẫn báo không thấy.
+- Mở ứng dụng Microsoft Store theo tên (Máy tính) đã nhận ra cửa sổ của nó; trước đây cửa sổ mở rồi mà vẫn báo không thấy.
 - Cửa sổ đang dùng đã đóng thì lỗi kể luôn ứng dụng ấy còn những cửa sổ nào.
 - Mô tả code_run nói rõ script đầu tiên mở luôn ứng dụng, trang hay tệp cần xem. Đo trước đó: 8 trên 10 việc trong ứng dụng Windows, script đầu chỉ để hỏi cách dùng. Antigravity không cắt mô tả nên nhận sẵn cách dùng các lệnh ấy (khoảng 120 token), khỏi gọi help trước. w.shot() nhắc rằng chữ trong hình bấm được luôn, khỏi mở ảnh ra xem.
 - Phần tự dọn tệp tạm đọc và xóa qua luồng phụ của Node. Trước đây xóa 1.456 thư mục tạm làm cả Harness đứng 7 giây.

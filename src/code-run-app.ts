@@ -10,12 +10,13 @@ import { drawnText } from "./drawn-text.js";
 export const APP_DOCS: Record<string, string> = {
   form: "w.form(query?) returns the window as text: fields with their values, buttons, tabs, menus, tables, lists, other text, and text drawn as a picture; an open dialog replaces its window",
   read: "w.read(maxChars=20000) returns all text of the window, documents in full",
-  fill: "w.fill({'Label':value,...}) as t.fill: text, numbers, dates 25/12/2026, dropdowns (item text), switches (true/false); reads all back and throws on the first problem. A document or message box that holds text you did not write needs {replace:true}",
+  fill: "w.fill({'Label':value,...}) as t.fill: text, numbers, dates 25/12/2026, dropdowns (item text), switches (true/false); reads all back and throws on the first problem. A document or message box that holds text you did not write needs {replace:true}. Excel cells are labels too: {'B2':3,'D5':'=SUM(D2:D4)','A7':[[row],[row]]}; was = old content",
+  edit: "w.edit([{old,new,all?}]) replaces text in a Word document, keeps its format; old must occur exactly once, or all:true",
   click: "w.click('Text',{waitText?,ms?,double?,right?,confirm?}) clicks a button, tab, link, row or item once and returns {clicked, changes: new lines in the window, dialog?}. confirm:'words' also presses Yes/OK of the question that follows, if it contains those words, else returns that dialog. Menus and trees by path: 'File > Save As'. On a picture from w.shot(): w.click({x,y},{label:'what is there'})",
   keys: "w.keys('CTRL+S') or 'DOWN DOWN ENTER' goes to this window only and returns {changes, dialog?}; takes confirm too",
   type: "w.type('text') types where the cursor is; for a field use w.fill",
   waitText: "w.waitText(text, ms=15000) returns the window text once it holds that text, else throws; w.waitGone(text, ms) waits until it is gone",
-  table: "w.table(name?,{rows=200}) returns {columns, rows:[{column:value}]} of a table or list",
+  table: "w.table(name?,{rows=200}) returns {columns, rows:[{column:value}]} of a table or list, in Excel of a whole sheet",
   scroll: "w.scroll(dy=800,{at:'text inside the list' or {x,y} on the last w.shot()}) scrolls; hidden rows need no scrolling, w.click finds them",
   shot: "w.shot({grid?,crop:[x,y,w,h]?}) pictures the window even when covered, with code_run images:true; only for shapes and layout: w.form() reads the text and w.click('text') finds it, also inside drawings",
   choose: "w.choose('D:/x/a.pdf') fills the open Open/Save dialog and confirms; {replace:true} overwrites",
@@ -102,12 +103,21 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
   };
 
   // ---- Bảng, danh sách, cây, chữ ----
+  const CELL = /^([A-Z]{1,3})(\d{1,7})$/, colNo = (s) => [...s].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0), colName = (n) => n > 0 ? colName(Math.floor((n - 1) / 26)) + String.fromCharCode(65 + (n - 1) % 26) : "";
+  /** Trang tính: mỗi ô mang địa chỉ làm mã. Cột gọi bằng chữ cái, thêm cột "#" là số dòng, đủ để viết lại địa chỉ ô. */
+  const cellsOf = (all, box) => {
+    const cells = all.filter((n) => n.p === box.i && CELL.test(n.id || "")); if (cells.length < 4) return null;
+    const full = cells.filter((n) => clean(n.v)), rows = new Map();
+    for (const n of full) { const [, col, no] = CELL.exec(n.id); if (!rows.has(no)) rows.set(no, { node: n, y: mid(n), h: n.r[3], cells: { "#": no } }); const row = rows.get(no); row.cells[col] = clean(n.v); if (n.sel) row.sel = true; }
+    return { columns: ["#", ...[...new Set(full.map((n) => CELL.exec(n.id)[1]))].sort((a, b) => colNo(a) - colNo(b))], rows: [...rows.values()].sort((a, b) => a.cells["#"] - b.cells["#"]) };
+  };
   /**
    * Bảng của WinForms, WPF, Windows và trang web dựng cây mỗi loại một kiểu, nên đọc theo chỗ đứng: tiêu đề cột ở hàng trên cùng, mỗi ô
    * thuộc cột nằm ngay trên nó. Dòng đang khuất không có chỗ đứng thì theo số thứ tự ghi trong tên hay mã của ô.
    */
   const tableOf = (v, box) => {
-    const T = treeOf(v), all = T.under(box), placed = (n) => n.r[2] > 0 && n.r[3] > 0, isHead = (n) => /^header(item)?$/.test(n.t) || /button$/.test(n.t) && (T.by.get(n.p) || {}).t === "header";
+    const T = treeOf(v), all = T.under(box), cells = cellsOf(all, box); if (cells) return cells;
+    const placed = (n) => n.r[2] > 0 && n.r[3] > 0, isHead = (n) => /^header(item)?$/.test(n.t) || /button$/.test(n.t) && (T.by.get(n.p) || {}).t === "header";
     const heads = all.filter((n) => isHead(n) && placed(n) && clean(n.n) && n.n !== "Top Left Header Cell" && !T.under(n).some(isHead)), bareGrid = new Map();
     // Lưới WinForms giấu hàng tiêu đề thì tên cột vẫn nằm trong tên ô.
     if (!heads.length) for (const n of all) { const cell = / Row \d+$/.exec(n.n || ""); if (cell && placed(n) && !bareGrid.has(n.n.slice(0, cell.index))) bareGrid.set(n.n.slice(0, cell.index), { n: n.n.slice(0, cell.index), r: n.r }); }
@@ -170,16 +180,16 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
   const few = (v) => !v.modal && v.nodes.filter(shows).length < 6;
   const drawn = (v) => (v.blank || []).length > 0;
   /** Chỗ này cây giao diện đã kể bằng chữ rồi. */
-  const told = (v, x, y) => v.nodes.some((n) => shows(n) && (isBox(n) || (n.f || n.b || /^(text|tab|menuitem|header|headeritem)$/.test(n.t)) && words(n.n || n.l || n.v || n.help)) && x >= n.r[0] && x < n.r[0] + n.r[2] && y >= n.r[1] && y < n.r[1] + n.r[3]);
+  const told = (v, x, y) => v.nodes.some((n) => shows(n) && (isBox(n) && treeOf(v).under(n).length || (n.f || n.b || /^(text|tab|menuitem|header|headeritem)$/.test(n.t)) && words(n.n || n.l || n.v || n.help)) && x >= n.r[0] && x < n.r[0] + n.r[2] && y >= n.r[1] && y < n.r[1] + n.r[3]);
   const { apart, differ, find, inRows, middle, phrase, rowText: rowSeen, seek, together } = (${drawnText.toString()})();
 
-  const sections = (v, rows) => {
+  const sections = (v, rows, told) => {
     const out = [], on = v.nodes.filter(shows), list = (name, items, max = 40) => { if (items.length) out.push(name + ": " + items.slice(0, max).join(" | ") + (items.length > max ? " | …+" + (items.length - max) : "")); };
     list("Tabs", on.filter((n) => n.t === "tab" && n.n).map((n) => short(n.n, 40) + (n.sel ? "*" : "")));
     list("Menu", on.filter((n) => n.t === "menuitem" && n.n).map((n) => short(pathOf(v, n), 60) + (n.dis ? " (locked)" : "") + (n.open ? " (open)" : "")));
     const inside = new Set();
     for (const box of outer(v)) {
-      const table = tableOf(v, box); for (const n of treeOf(v).under(box)) inside.add(n.i);
+      const table = tableOf(v, box); for (const n of treeOf(v).under(box)) inside.add(n.i); if (told && box.t === "grid") continue;
       const name = box.l || (box.n && !/^(DataGridView)$/.test(box.n) ? box.n : "");
       if (table) { const list = seenRows(table); out.push("Table" + (name ? " " + short(name, 40) : "") + ": " + table.columns.join(" | "), ...list.slice(0, rows).map((r) => "  " + rowText(table, r) + (r.sel ? " (selected)" : "")), ...(list.length > rows ? ["  …+" + (list.length - rows) + " rows, w.table()"] : [])); continue; }
       const items = itemsOf(v, box).filter((n) => shows(n) || box.t === "tree" && !n.off);
@@ -208,19 +218,31 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
 
   /** win: {w, title, app, pid, existing}. */
   const make = (win) => {
+    const excel = /^excel$/i.test(win.app), word = /^winword$/i.test(win.app);
     // was: cửa sổ ngay trước lệnh đang chạy. floor: mấy lần đọc trước nữa, lúc bắt đầu lệnh ấy.
     let cur = null, at = 0, dirty = true, next = {}, filling = false, over = {}, how = {}, picture = null, was = null, floor = null, views = [], news = [], gone = false, last = null, found = [], hints = [];
     // Tên của ô có khi chỉ là lời nhắc vẽ sẵn bên trong, gõ chữ vào là mất: trong lúc điền thì vẫn gọi nó bằng tên cũ. Chỗ soạn tin cao lên theo số dòng nên không so chiều dọc.
     const recall = (v) => { for (const h of hints) { const n = v.nodes.find((x) => x.f && x.t === h.t && (x.id || "") === h.id && x.r[0] === h.r[0] && (h.rich || x.r[1] === h.r[1])); if (n && bare(n.l || n.n) !== bare(h.name)) n.l = h.name; } };
-    const take = (v) => { recall(v); cur = v; at = Date.now(); dirty = false; win.title = v.title; views = [v, ...views].slice(0, 6); return v; };
-    const look = async (more = {}) => { const args = { op: "look", w: win.w, restore: true, ...next, ...more }; next = {}; return asRead(await callTool("desktop_look", args)); };
+    const take = (v) => { recall(v); if (word) v.blank = []; cur = v; at = Date.now(); dirty = false; win.title = v.title; views = [v, ...views].slice(0, 6); return v; };
+    const look = async (more = {}) => {
+      const args = { op: "look", restore: true, ...next, ...more }; next = {};
+      return asRead(await here(() => callTool("desktop_look", { ...args, w: win.w })));
+    };
+    /** Lệnh gửi tới một cửa sổ đã đóng thì chưa làm gì: có cửa sổ thay nó thì hỏi lại cửa sổ ấy. Không dùng cho lệnh nhắm vào một điều khiển đã đọc. */
+    const here = async (run) => { try { return await run(); } catch (e) { if (!/^GONE:/.test(msg(e)) || !await moved()) throw e; return run(); } };
+    /** Cửa sổ vừa đóng sau lệnh trước, và đúng một cửa sổ mới của ứng dụng hiện ra thay nó (Excel bỏ chế độ chỉ xem, màn đăng nhập nhường cho cửa sổ chính): w đi tiếp với cửa sổ ấy. */
+    const moved = async () => {
+      const { window: to } = await callTool("desktop_look", { op: "next", w: win.w }).catch(() => ({})); if (!to) return false;
+      console.log('"' + short(win.title, 60) + '" đã đóng, w nay là "' + short(to.title, 60) + '".'); Object.assign(win, { w: to.w, title: to.title, pid: to.pid });
+      cur = null; was = floor = null; views = []; news = []; found = []; gone = false; return true;
+    };
     /** Cửa sổ vừa đọc chưa quá một giây và chưa có lệnh nào làm nó đổi thì khỏi đọc lại. */
     const fresh = async () => cur && !dirty && Date.now() - at < 1000 ? cur : take(await look());
     /** Phần dùng chung chờ theo đồng hồ; ở đây bộ điều khiển chờ tới khi ứng dụng vẽ xong hoặc có gì đổi, thường chỉ vài chục ms. */
     const pause = async (ms) => { dirty = true; next = ms === 800 ? { calm: 800 } : { rest: Math.min(ms, 1500) }; };
     const act = async (args) => {
       dirty = true;
-      const r = await callTool("desktop_act", { w: win.w, ...args });
+      const run = () => callTool("desktop_act", { w: win.w, ...args }), r = await (args.i === undefined && args.x === undefined && args.op !== "close" ? here(run) : run());
       if (r.opened) news.push(...r.opened);
       if (r.gone || r.closed) gone = true; else if (r.look) take(asRead(r.look));
       return r;
@@ -283,7 +305,7 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
       return { controls: some(all), truncated: scrolls, total: v.total, page };
     };
 
-    const w = { app: win.app, id: win.w, get title() { return win.title; }, existing: !!win.existing, inspect };
+    const w = { app: win.app, get id() { return win.w; }, get title() { return win.title; }, existing: !!win.existing, inspect };
     makeForms(send, pause)(w);
     const base = { form: w.form, fill: w.fill, click: w.click };
 
@@ -294,7 +316,8 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
     const outcome = async (more, again = false) => {
       const out = { ...more }, begin = was, past = floor || []; was = floor = null;
       if (news.length) { out.opened = news.map((x) => x.title); news = []; }
-      if (gone) return { ...out, closed: true };
+      if (gone) { if (!await moved()) return { ...out, closed: true }; const v = take(await look()); return { ...out, window: win.title, ...(dialogOf(v) ? { dialog: dialogOf(v) } : { changes: linesOf(v).slice(0, 8).map((l) => short(l, 200)) }) }; }
+      if (dirty) take(await look());
       const now = linesOf(cur), d = dialogOf(cur), asked = begin && dialogOf(begin); if (d && (!asked || asked.title !== d.title || asked.text !== d.text)) { out.dialog = d; if (cur.nodes.some(fileField)) return out; }
       // Hộp thoại vừa đóng, hay quay lại một thẻ đã xem: so với lần trước thấy đúng màn hình ấy, kẻo cả cửa sổ bị kể là mới.
       let old = begin ? linesOf(begin) : [], least = extra(now, old).length;
@@ -305,10 +328,39 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
         const d = differ(begin.sights, await sights(cur)); fresh.push(...d.fresh); lost.push(...d.lost); if (!fresh.length && !lost.length && begin.sum !== cur.sum) fresh.push("(the picture changed, its text did not)");
       }
       // Ứng dụng đang bận thì cửa sổ đổi chậm hơn lệnh trả về: chưa thấy gì đổi thì nhìn thêm một lần nữa rồi mới nói là không đổi.
-      if (!again && !out.dialog && !out.opened && !fresh.length && !lost.length) { const more = await look({ rest: out.selected || "on" in out ? 150 : 400 }).catch((e) => { if (/^GONE:/.test(msg(e))) return null; throw e; }); if (!more) return { ...out, closed: true }; take(more); was = begin; floor = past; return outcome(out, true); }
+      const reading = /\bProtected View\b/.test(win.title);
+      if (!again && !out.dialog && !out.opened && !fresh.length && (!lost.length || reading)) {
+        // Bấm Enable Editing thì Office mất vài giây mới thay cửa sổ chỉ xem bằng cửa sổ sửa được, và cửa sổ đang đóng thì các nút mất dần.
+        const id = win.w; let more, left = reading ? 10 : 1;
+        do more = await look({ rest: out.selected || "on" in out ? 150 : 400 }).catch((e) => { if (/^GONE:/.test(msg(e))) return null; throw e; }); while (more && win.w === id && --left);
+        if (!more) return { ...out, closed: true }; if (win.w !== id) out.window = more.title; take(more); was = begin; floor = past; return outcome(out, true);
+      }
       if (lost.length && lost.length <= 4) out.removed = lost.map((l) => short(l, 200));
       if (fresh.length || !out.dialog && !out.removed) out.changes = fresh.slice(0, 8).map((l) => short(l, 200)).concat(fresh.length > 8 ? ["…+" + (fresh.length - 8)] : []);
       return out;
+    };
+
+    // ---- Excel, Word: đọc và ghi thẳng vào tài liệu đang mở, vì trên cửa sổ chỉ có những ô đang hiện, và ghi qua ô ấy thì bảng tính không nhận ----
+    const SPOT = /^(?:(?:'[^']+'|[^'!:]+)!)?\$?[a-z]{1,3}\$?\d{1,7}(?::\$?[a-z]{1,3}\$?\d{1,7})?$/i;
+    /** Tệp đang mở ở chế độ chỉ xem thì Excel chưa cho đọc lối này: trả về null, khi đó dùng những ô đang hiện trên cửa sổ. */
+    const sheetOf = async (more) => { try { return await here(() => callTool("desktop_look", { op: "sheet", w: win.w, ...more })); } catch (e) { if (/^OFFICE:/.test(msg(e))) return null; throw e; } };
+    const has = (x) => x !== null && x !== undefined && x !== "", sheetRows = (s) => s.cells.map((r, k) => ({ "#": s.at[0] + k, ...Object.fromEntries(r.map((x, c) => [colName(s.at[1] + c), x]).filter(([, x]) => has(x))) })).filter((r) => Object.keys(r).length > 1);
+    const sheetLines = (s, max) => {
+      const list = sheetRows(s), wide = Math.max(0, ...s.cells.map((r) => r.reduce((n, x, c) => has(x) ? c + 1 : n, 0))), made = Object.entries(s.formulas || {});
+      return ["Sheet " + short(s.sheet, 40) + ", cells " + s.used + (s.selected ? ", " + s.selected + " selected" : "") + (s.sheets.length > 1 ? ", all sheets: " + s.sheets.join(" | ") : "") + ". Write with w.fill({'B2':value or '=formula'}):",
+        ...(wide ? ["  # | " + Array.from({ length: wide }, (_, c) => colName(s.at[1] + c)).join(" | ")] : ["  (empty)"]), ...list.slice(0, max).map((r) => "  " + r["#"] + " | " + s.cells[r["#"] - s.at[0]].slice(0, wide).map((x) => short(x ?? "", 60)).join(" | ")),
+        ...(list.length > max || s.rows > s.cells.length ? ["  … " + s.rows + " rows, w.table() returns them"] : []), ...(made.length ? ["Formulas: " + made.slice(0, 12).map(([at, f]) => at + " " + short(f, 80)).join(" | ") + (made.length > 12 ? " | …+" + (made.length - 12) : "")] : [])];
+    };
+    const edit = async (edits) => {
+      if (!word) throw new Error("w.edit chỉ dùng cho văn bản đang mở trong Word. " + (excel ? "Ở Excel: w.fill({'B2': giá trị})." : "Ở đây dùng w.fill({'Nhãn': chữ})."));
+      const list = [edits].flat(); if (!list.length || list.some((x) => !x || typeof x.old !== "string" || !x.old || typeof x.new !== "string")) throw new Error("w.edit cần [{old:'chữ đang có', new:'chữ mới'}].");
+      return act({ op: "edit", edits: list.map((x) => ({ old: x.old, new: x.new, ...(x.all ? { all: true } : {}) })) });
+    };
+    /** Ghi ô rồi đọc lại. was là nội dung cũ: Excel không cho Hoàn tác những gì ghi kiểu này. */
+    const cells = async (values, replace) => {
+      const r = await act({ op: "cells", cells: values, ...(replace ? { replace: true } : {}) });
+      if (r.bad) throw new Error("đã ghi nhưng đọc lại thấy khác: " + Object.entries(r.bad).map(([at, x]) => at + " " + x).join("; ") + ". Nội dung cũ: " + short(JSON.stringify(r.was), 400));
+      return { ...r.now, was: r.was };
     };
 
     const form = async (query, { rows = 15 } = {}) => {
@@ -317,6 +369,10 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
       const lines = text.split("\n").filter((l) => !/^(Links: |Not all: )/.test(l));
       lines[0] = (d ? 'Dialog "' + d.title + '" of ' : "") + short(v.title) + " | " + v.app;
       if (!query) {
+        const text = word && !d && (await texts(v, 3000)).join("\n");
+        if (text) return [...lines, ...sections(v, rows), "Document" + (text.length >= 3000 ? ", its first 3000 characters, w.read() returns all" : "") + ". Change it with w.edit([{old,new}]):", text.slice(0, 3000)].join("\n");
+        const page = excel && !d && await sheetOf({ max: 200 });
+        if (page) return [...lines, ...sections(v, rows, true), ...sheetLines(page, rows)].join("\n");
         const seen = inRows(await sights(v)).map((r) => "  " + rowSeen(r)).join("\n");
         return [...lines, ...sections(v, rows), ...(seen ? ["Drawn by the app, read from its picture (accents and letters may be wrong, w.click('right text') finds them):\n" + (seen.length > 1500 ? seen.slice(0, 1500) + "…" : seen)]
           : few(v) ? ["Almost nothing here can be read as text. Look with w.shot() and code_run images:true, then w.click({x,y},{label})."] : [])].join("\n");
@@ -328,6 +384,11 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
       return lines.join("\n");
     };
     const fill = async (values, options) => {
+      const spots = excel && values && typeof values === "object" ? Object.keys(values).filter((k) => SPOT.test(k.trim())) : [];
+      if (spots.length) {
+        const done = await cells(Object.fromEntries(spots.map((k) => [k.trim(), values[k]])), options && options.replace), rest = Object.fromEntries(Object.entries(values).filter(([k]) => !spots.includes(k)));
+        return Object.keys(rest).length ? { ...await fill(rest, options), ...done } : done;
+      }
       filling = true; last = null; over = options && options.replace ? { replace: true } : {};
       try {
         // Tên của chỗ soạn tin thường đổi theo người đang chọn ("Nhập tin nhắn tới An"): cả cửa sổ chỉ có một chỗ soạn thì gọi "Nội dung" là đủ.
@@ -352,7 +413,7 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
         if (!n.open) await onto(find, (at) => act({ op: "click", ...at, ...(/e/.test(n.can || "") ? { how: "open" } : {}), after: true }));
         up = parts[k];
       }
-      was = begin; floor = []; const r = await base.click(parts.at(-1), { ...(options.waitText ? { waitText: options.waitText, ms: options.ms } : {}) });
+      was = begin; floor = []; how = { inside: true }; const r = await base.click(parts.at(-1), { ...(options.waitText ? { waitText: options.waitText, ms: options.ms } : {}) }).finally(() => { how = {}; });
       return outcome({ clicked: label, ...(r.saw ? { saw: r.saw } : {}), ...(gone ? {} : state(parts.at(-1))) });
     };
     /** Điểm trên ảnh vừa chụp thành điểm trên màn hình. */
@@ -382,6 +443,7 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
       if (label && typeof label === "object") return point(label, options);
       const text = String(label), parts = text.split(/\s*>\s*/).map(clean).filter(Boolean), v = await fresh();
       const direct = controlsOf(v).filter((c) => bare(c.name) === bare(text) || bare(c.text) === bare(text));
+      if (excel && SPOT.test(text) && !direct.length && !v.modal) { const r = await act({ op: "select", value: text }); return { selected: r.selected }; }
       if (parts.length > 1 && !direct.length) return walk(parts, options);
       // Mục menu còn nằm trong menu chưa mở: đi từ menu ngoài cùng.
       if (direct.length && direct.every((c) => c.node.t === "menuitem" && !shows(c.node))) return walk(pathOf(v, direct[0].node).split(" > "), options);
@@ -415,9 +477,16 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
     const keys = async (value, { waitText: want, ms } = {}) => { await fresh(); await press({ op: "keys", value: String(value) }); if (want) await waitText(want, ms); return outcome({ keys: String(value) }); };
     const type = async (text) => { await fresh(); await press({ op: "type", value: String(text) }); return outcome({ typed: String(text).length }); };
 
+    /** Chữ của những ô, văn bản dài hơn phần đã đọc cùng cửa sổ. */
+    const texts = async (v, max) => {
+      const list = []; for (const n of v.nodes) if (shows(n) && !n.pwd && (n.vl || n.t === "document" && /x/.test(n.can || "") && (n.f || !n.web))) { const r = await callTool("desktop_look", { op: "text", w: win.w, id: v.id, i: n.i, max: Math.max(1000, max) }); list.push(String(r.text ?? "").replace(/\r\n?|[\v\f\u0007]/g, "\n")); }
+      return list;
+    };
     const read = async (max = 20000) => {
-      const v = await fresh(), lines = [];
-      for (const n of v.nodes) if (shows(n) && !n.pwd && (n.vl || n.t === "document" && /x/.test(n.can || "") && (n.f || !n.web))) { const r = await callTool("desktop_look", { op: "text", w: win.w, id: v.id, i: n.i, max: Math.max(1000, max) }); lines.push(r.text); }
+      const v = await fresh(), page = excel && !v.modal && await sheetOf({ max: 5000 }); if (page) return sheetLines(page, Infinity).join("\n").slice(0, max);
+      const lines = await texts(v, max);
+      // Văn bản Word: tên hai trăm nút trên thanh công cụ chỉ làm loãng.
+      if (word && lines.length && !v.modal) return lines.join("\n").slice(0, max);
       return [...lines, ...linesOf(v, !lines.length), ...inRows(await sights(v)).map(rowSeen)].join("\n").slice(0, max);
     };
     const until = async (text, ms, away) => {
@@ -435,6 +504,8 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
 
     /** Bảng đọc hết cả những dòng đang khuất. Danh sách chỉ tạo dòng khi cuộn tới thì cuộn dần rồi nối lại. */
     const table = async (name, { rows = 200 } = {}) => {
+      const page = excel && await sheetOf({ max: Math.min(20000, rows), ...(name ? { find: String(name) } : {}) });
+      if (page) return { sheet: page.sheet, columns: ["#", ...page.cells[0].map((_, c) => colName(page.at[1] + c))], rows: sheetRows(page), total: page.rows, ...(Object.keys(page.formulas).length ? { formulas: page.formulas } : {}) };
       const want = bare(name), pick = (v) => { const all = outer(v), box = want ? all.filter((b) => [b.l, b.n].some((x) => bare(x).includes(want))) : all.filter((b) => b.t !== "tree"); const list = box.map((b) => ({ b, t: tableOf(v, b) })).sort((a, b) => !!b.t - !!a.t || treeOf(v).under(b.b).length - treeOf(v).under(a.b).length); return { all, hit: list[0] }; };
       const v = take(await look({ full: true })), { all, hit } = pick(v);
       if (!hit) throw new Error("không thấy bảng hay danh sách nào" + (want ? ' tên "' + name + '"' : "") + ". Đang có: " + (all.map((b) => b.l || b.n || b.t).join(" | ") || "(không có)") + ".");
@@ -488,7 +559,7 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
         await act({ op: "close", ...own }).catch(async (e) => { if (!/^DISABLED:/.test(msg(e))) throw e; await fresh(); });
         if (gone) break;
         const d = cur && dialogOf(cur), answer = discard && d && turn < 3 && no(); if (!answer) return { closed: false, ...(d ? { dialog: d } : {}) };
-        await act({ op: "click", id: cur.id, i: answer.i, after: true });
+        await onto(no, (at) => act({ op: "click", ...at, after: true }));
         for (let i = 0; !gone && i < 10; i++) { await pause(400); await fresh().catch((e) => { if (/^GONE:/.test(msg(e))) gone = true; else throw e; }); if (!gone && !dialogOf(cur)) break; }
       }
       return { closed: true };
@@ -505,7 +576,7 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
       if (busy) throw new Error("w." + name + " được gọi khi w." + busy + " chưa xong. Viết await trước từng lệnh của w.");
       busy = name; try { return await run(...args); } catch (e) { throw say(blockedBy(e)); } finally { busy = ""; }
     };
-    const all = { form, read, fill, click: agreeing(click), keys: agreeing(keys), type, waitText, waitGone, table, scroll, shot, choose, close };
+    const all = { form, read, fill, edit, click: agreeing(click), keys: agreeing(keys), type, waitText, waitGone, table, scroll, shot, choose, close };
     for (const [name, run] of Object.entries(all)) { w[name] = only(name, run); const doc = DOCS[name]; if (doc) Object.defineProperty(w[name], "toString", { value: () => doc }); }
     w.upload = () => { throw new Error("w không có upload. Bấm nút mở hộp chọn tệp, rồi w.choose('D:/…')."); };
     return w;
@@ -527,6 +598,7 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
     const args = whole ? whole[2] : Array.isArray(given) ? given.map((x) => quote(String(x))).join(" ") : String(given);
     const r = await callTool("desktop_act", { op: "open", file: (whole ? whole[1] : String(file)).trim().replace(/\//g, "\\"), args, ms });
     if (r.already) console.log("openApp: việc này đang mở sẵn " + r.already.map((x) => '"' + short(x.title, 60) + '" (' + x.app + ", id " + x.w + ")").join(", ") + ", nay có thêm một cửa sổ nữa. Muốn dùng cửa sổ cũ: useApp(id).");
+    if (r.again) console.log('"' + short(r.title, 60) + '" vẫn mở từ lần trước của việc này: dùng lại, nội dung chưa lưu còn nguyên.');
     if (r.existing) console.log('"' + short(r.title, 60) + '" đã mở từ trước: đây là cửa sổ của người dùng, w.close() sẽ không đóng nó.');
     return ready(make(r), options);
   };

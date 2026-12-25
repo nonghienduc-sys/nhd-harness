@@ -26,12 +26,15 @@ export type AppLook = { id: number; w: number; title: string; app: string; tops:
   /** Những khung ứng dụng tự vẽ, cây giao diện không kể gì bên trong: [x, y, rộng, cao] trên màn hình. */ blank?: AppNode["r"][] };
 export type AppWindow = { w: number; app: string; title: string; pid: number; /** Hộp thoại: cửa sổ chính của nó. */ owner?: number; /** Vì sao AI không được dùng cửa sổ này. */ blocked?: string; /** Cửa sổ do chính việc này mở: số lớn hơn là mở sau. */ mine?: number };
 export type LookInput = {
-  op: "windows" | "look" | "text" | "shot" | "words"; w?: number; id?: number; i?: number; max?: number; until?: Array<string | { re: string; flags?: string }>; gone?: boolean; ms?: number;
+  /** sheet: trang tính của Excel, find là tên trang, max là số dòng. next: cửa sổ vừa thay cho một cửa sổ đã đóng. */
+  op: "windows" | "look" | "text" | "shot" | "words" | "sheet" | "next"; w?: number; id?: number; i?: number; max?: number; until?: Array<string | { re: string; flags?: string }>; gone?: boolean; ms?: number;
   find?: string; full?: boolean; rest?: number; calm?: number; restore?: boolean; grid?: number; crop?: number[]; boxes?: number[][]; closer?: boolean;
 };
 export type ActInput = {
-  op: "open" | "click" | "set" | "keys" | "type" | "menu" | "scroll" | "close"; w?: number; id?: number; i?: number; value?: string; how?: string; x?: number; y?: number; label?: string;
+  op: "open" | "click" | "set" | "keys" | "type" | "menu" | "scroll" | "close" | "cells" | "select" | "edit"; w?: number; id?: number; i?: number; value?: string; how?: string; x?: number; y?: number; label?: string;
   dy?: number; after?: boolean; own?: boolean; replace?: boolean; file?: string; args?: string; ms?: number;
+  /** Nút nằm trong ngăn vừa bung ra: đừng đóng ngăn ấy trước khi bấm. */ inside?: boolean;
+  /** Excel: {địa chỉ ô: giá trị hay khối ô}. */ cells?: Record<string, unknown>; /** Word: những đoạn chữ cần thay. */ edits?: Array<{ old: string; new: string; all?: boolean }>;
 };
 type AppWorker = Pick<PersistentJsonWorker, "request" | "status" | "stop">;
 type OpenPlan = { file: string; args: string; dir: string; cui?: boolean; by?: string };
@@ -103,7 +106,7 @@ export class DesktopAppService {
   private async ask<T>(payload: Record<string, unknown>, ms = 0): Promise<T> {
     const send = () => this.worker.request(payload, ms + 60_000) as Promise<unknown> as Promise<T>;
     try { return await send(); } catch (error) {
-      if (!/^(?:windows|look|text|shot|words|which)$/.test(String(payload.op)) || !/persistent worker exited/.test(String(error))) throw error;
+      if (!/^(?:windows|look|text|shot|words|which|sheet)$/.test(String(payload.op)) || !/persistent worker exited/.test(String(error))) throw error;
       return send();
     }
   }
@@ -111,9 +114,10 @@ export class DesktopAppService {
   async look(input: LookInput): Promise<Record<string, unknown>> {
     this.assertEnabled();
     if (input.op === "windows") return { windows: await this.windows() };
+    if (input.op === "next") return this.next(input.w ?? 0);
     const win = await this.windowOf(input.w);
     try {
-      if (input.op === "text") return await this.ask({ ...input });
+      if (input.op === "text" || input.op === "sheet") return await this.ask({ ...input });
       // words: chữ đọc từ hình của cửa sổ, ngay trên máy. Vẫn là nhìn màn hình nên cùng một công tắc với chụp ảnh.
       if (input.op === "shot" || input.op === "words") {
         if (!this.config.screenEnabled) throw new Error("Screen access is disabled.");
@@ -129,6 +133,17 @@ export class DesktopAppService {
     if (!/^GONE:/.test(error instanceof Error ? error.message : String(error))) return error;
     const left = (await this.windows().catch((): AppWindow[] => [])).filter((x) => x.app === win.app && !x.owner && !x.blocked);
     return new Error("GONE: cửa sổ này đã đóng." + (left.length ? ` ${win.app} đang có: ${left.slice(0, 6).map((x) => `"${short(clean(x.title), 60)}"`).join(", ")}. Dùng tiếp bằng useApp('…').` : ` ${win.app} không còn cửa sổ nào.`));
+  }
+
+  /** Cửa sổ thay cho cửa sổ vừa đóng, để script đi tiếp mà khỏi hỏi lại. Của AI mở thì cửa sổ thay nó cũng là của AI mở. */
+  private async next(w: number): Promise<Record<string, unknown>> {
+    const old = this.opened.get(w), { window } = await this.ask<{ window?: AppWindow }>({ op: "next", w });
+    if (!window) return {};
+    this.assertAllowed(window.app, window.title);
+    if (old) this.opened.set(window.w, { ...old, pid: window.pid });
+    this.known.set(window.w, window);
+    this.take(window);
+    return { window };
   }
 
   private async windows(): Promise<AppWindow[]> {
@@ -219,6 +234,11 @@ export class DesktopAppService {
     if (input.op === "scroll") return undefined;
     if (input.op === "close") {
       if (!this.isMine(win) && !input.own) throw new Error("USER_WINDOW: cửa sổ này mở từ trước, có thể người dùng đang dùng. Chỉ đóng khi họ bảo.");
+      return undefined;
+    }
+    // Trang tính, văn bản: chỉ ghi nội dung vào đúng chỗ đã chỉ, không bấm nút nào. Công thức kiểu =cmd|'…'!A1 gọi chương trình khác chạy.
+    if (input.op === "cells" || input.op === "select" || input.op === "edit") {
+      if (hasDde(input.cells)) throw new Error("công thức gọi chương trình khác (DDE, có dấu |) bị chặn. Chưa ghi gì.");
       return undefined;
     }
     const pointed = input.i !== undefined, look = pointed ? this.looks.get(input.id ?? -1) : await this.latest(win.w);
@@ -351,11 +371,12 @@ export class DesktopAppService {
       const win = await this.ask<AppWindow & { existing?: boolean }>({ op: "open", file: plan.file, args: plan.args, dir: plan.dir, ms: input.ms ?? 20_000 }, input.ms ?? 20_000);
       this.known.set(win.w, win);
       this.assertAllowed(win.app, win.title);
-      const owner = currentTabOwner(), already = win.existing ? [] : [...this.opened].filter(([w, own]) => own.owner === owner && this.known.get(w)?.app === win.app).map(([w]) => ({ w, title: this.known.get(w)!.title, app: win.app }));
+      // Tài liệu do chính việc này mở lúc trước và còn mở: vẫn là cửa sổ của việc này, không phải của người dùng.
+      const owner = currentTabOwner(), again = Boolean(win.existing) && this.isMine(win) && this.opened.get(win.w)?.owner === owner, already = win.existing ? [] : [...this.opened].filter(([w, own]) => own.owner === owner && this.known.get(w)?.app === win.app).map(([w]) => ({ w, title: this.known.get(w)!.title, app: win.app }));
       if (!win.existing) this.opened.set(win.w, { pid: win.pid, owner, order: ++this.order });
       this.take(win);
       this.store.audit("desktop_app", "success", { op: "open", app: win.app, existing: Boolean(win.existing) });
-      return { ...win, ...(already.length ? { already } : {}) };
+      return { ...win, ...(again ? { existing: false, again } : {}), ...(already.length ? { already } : {}) };
     } catch (error) { this.store.audit("desktop_app", "failed", { op: "open" }); throw error; }
   }
 
@@ -376,6 +397,7 @@ export class DesktopAppService {
 
 /** Tên tài liệu là dữ liệu ("Bảng thanh toán tháng 12.xlsx"). Tên chương trình và tham số thì xét như một câu lệnh. */
 const assertNotPaying = (file: string, args: string) => assertPaymentAction(`open "${file.replaceAll('"', "")}" ${args}`, "command");
+const hasDde = (value: unknown): boolean => typeof value === "string" ? /^\s*[=+@-][^|]*\|/.test(value.replace(/"[^"]*"/g, "")) : value !== null && typeof value === "object" && Object.values(value).some(hasDde);
 const inDialog = (look: AppLook, node: AppNode) => look.tops.some((top) => top.w === node.w && top.cls === "#32770");
 const fileBox = (look: AppLook) => look.nodes.find((node) => isFileField(node) && inDialog(look, node));
 const isInside = (by: Map<number, AppNode>, node: AppNode, box: AppNode) => { for (let up = node.p; up !== undefined; up = by.get(up)?.p) if (up === box.i) return true; return false; };

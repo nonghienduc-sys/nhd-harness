@@ -1,10 +1,12 @@
 import { codeRunMonitor, codeRunSession } from "../code-run-monitor.js";
 import { isOpenAccess, credentialGuardActive } from "../access-mode.js";
+import { codeOnlyActive } from "../code-only.js";
 import { join } from "node:path";
 import { z } from "zod";
 import { repairToolArgs } from "../code-run-args.js";
 import { CODE_RUN_LIMITS, answerWithinMs, brokenPath, codeRunToolAllowed, runCodeScript, toolOutputValue, type CodeRunEvent, type CodeRunOptions, type CodeRunResult } from "../code-run.js";
-import { clientFamily, replyLimit } from "../client-profile.js";
+import { replyLimit, rulesInDescription } from "../client-profile.js";
+import { RULES_IN_DESCRIPTION, SERVER_INSTRUCTIONS_FOR } from "../server-instructions.js";
 import { cutNote, fitReply, resultSaver } from "../client-reply.js";
 import { renderRun, runningJob } from "../code-run-format.js";
 import { hintFor } from "../code-run-hints.js";
@@ -56,7 +58,7 @@ Windows apps, the same in the background: const w = await openApp('name or file'
 Others: await help('name'); wait(ms), retry(read,args), last() = a lost answer.`;
 /** Claude Code cắt mô tả ở 2.048 ký tự, Antigravity nhận trọn. Đo 25/12/2026: 3 trên 5 việc nó hỏi help('openApp') trước rồi mới mở ứng dụng. Đưa sẵn cách dùng tốn khoảng 120 token, đỡ được cả một lượt AI. */
 const APPS_IN_FULL = `
-w: form() = the window as text, drawn text too; fill({'Label':value}) takes text, dates, list items, true/false, reads all back, throws on a problem; click('Text',{confirm:'words of the question'}) presses once, answers that question, returns {changes, dialog?}; keys('CTRL+S'); shot() only to judge looks. So no help() first: script 1 = brain_start and openApp, return w.form(); script 2 = every step, return the proof.`;
+w: form() = the window as text, drawn text too; fill({'Label':value}) takes text, dates, list items, true/false, reads all back, throws on a problem; click('Text',{confirm:'words of the question'}) presses once, answers that question, returns {changes, dialog?}; keys('CTRL+S'); shot() only to judge looks. Excel already open: table('Sheet') = all of it, fill({B2:3,D5:'=SUM(D2:D4)'}); Word: read(), edit([{old,new}]). So no help() first: script 1 = brain_start and openApp, return w.form(); script 2 = every step, return the proof.`;
 /** Claude Code cắt mô tả ở 2.048 ký tự; test giữ cả câu dưới mức đó khi danh sách này đầy. */
 const SAVED_CHARS = 200;
 const LONG_RESULT = "Long values: fs_read resultFile.";
@@ -163,7 +165,7 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
         if (!open || !isOpenAccess(config) || !config.writeEnabled || config.emergencyStop) throw new Error("Lưu script cần chế độ mở và quyền ghi.");
         return saveScript(scriptsDir, name, source, evidence);
       },
-      describe: async (names) => describeTools(await wiring.listTools(), names, { open: open && isOpenAccess(config) }),
+      describe: async (names) => describeTools(await wiring.listTools(), names, { open: open && isOpenAccess(config), rules: SERVER_INSTRUCTIONS_FOR(config, open && isOpenAccess(config)) }),
       // 0.31.0: Object.keys(tools) liệt kê danh mục công cụ đang bật (kể cả công cụ ẩn sau mặt tiền).
       toolNames: async () => Object.entries((ctx.server as any)._registeredTools ?? {}).filter(([, t]: any) => t?.enabled !== false).map(([name]) => name),
       saveResult: saveFull,
@@ -192,11 +194,12 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
     const tip = hintFor(key, input, run);
     return text + (cut ? await cutNote(run.value, run.codeSha256, saveFull) : "") + (tip ? `\n[tip] ${tip}` : "");
   };
+  const uncut = open && rulesInDescription(wiring.clientName?.());
   const saved = open ? savedScriptNames(scriptsDir).join(", ") : "";
   // Tên đủ nói việc; cách dùng lấy bằng scripts.list().
   const savedNote = saved ? ` Saved scripts first: scripts.list('word'), scripts.name(args): ${saved.length > SAVED_CHARS ? saved.slice(0, saved.lastIndexOf(",", SAVED_CHARS)) + "…" : saved}.` : "";
   ctx.server.registerTool("code_run", {
-    description: open ? `${config.knowledgeLocalDir ? START : ""}${EVERYDAY}${clientFamily(wiring.clientName?.()) === "antigravity" ? APPS_IN_FULL : ""} ${wiring.onTask ? TASK_NOTE : detachNote(wiring.answerMs?.())} Payments, purchases${credentialGuardActive(config) ? ", password/OTP fields" : ""} blocked.${savedNote}` : DESCRIPTION,
+    description: open ? `${config.knowledgeLocalDir ? START : ""}${EVERYDAY}${uncut ? APPS_IN_FULL : ""} ${wiring.onTask ? TASK_NOTE : detachNote(wiring.answerMs?.())} Payments, purchases${credentialGuardActive(config) ? ", password/OTP fields" : ""} blocked.${savedNote}${uncut && codeOnlyActive(config, wiring.clientName?.()) ? "\n" + RULES_IN_DESCRIPTION(config) : ""}` : DESCRIPTION,
     // Không ghi trần vào lược đồ: Antigravity tự kiểm tham số trước khi gửi, xin max_result_chars 60.000 thay vì 50.000 là mất trắng
     // một lượt cùng cả script vừa viết. runCodeScript tự đưa về mức cho phép.
     inputSchema: {
