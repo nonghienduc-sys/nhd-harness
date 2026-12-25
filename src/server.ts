@@ -34,6 +34,7 @@ import { ProjectService } from "./project.js";
 import { DocumentService } from "./document.js";
 import { VERSION } from "./version.js";
 import { DesktopService } from "./desktop.js";
+import { DesktopAppService } from "./desktop-apps.js";
 import { IntakeService } from "./intake.js";
 import { PdfService } from "./pdf.js";
 import { warmPdfJs } from "./pdf-js.js";
@@ -150,6 +151,7 @@ function broadcastChatHealth(result: unknown = null) {
 }
 const documents = new DocumentService(config, store, files, projects, office);
 const desktop = new DesktopService(config, store, taskRuns.authorizations);
+const desktopApps = new DesktopAppService(config, store);
 const browser = new BrowserService(config, store);
 const intake = new IntakeService(config, store);
 const pdf = new PdfService(config, store, files, intake);
@@ -186,7 +188,7 @@ const healthSnapshot = new HealthSnapshotService(async () => {
 } });
 healthSnapshot.start();
 const workstationRuntime = createWorkstationRuntime({
-  config, store, files, terminal, office, skills, screen, projects, documents, desktop, intake, pdf, desktopIntake,
+  config, store, files, terminal, office, skills, screen, projects, documents, desktop, desktopApps, intake, pdf, desktopIntake,
   browser, terminalSessions, taskRuns, workspaceMemory, video, cocCocBridge, localIntelligence, executionLanes,
   isolatedAgent, backgroundTurbo, healthSnapshot, planState: plans, governor, harnessConnections, resultTelemetry, resultPayloadGateway, sbceExecutor, projectRagWatch,
 });
@@ -824,7 +826,7 @@ app.get("/api/tools", async (_request, response) => {
   const videoStatus = video.status();
   const availableIntakeRoots = intake.status().availableRoots;
   for (const tool of tools) {
-    if (tool.group === "Desktop" && tool.enabled && !desktopStatus.companion) Object.assign(tool, { enabled: false, status: "disabled", reason: "Desktop Companion chÃƒÆ’Ã¢â‚¬Â Ãƒâ€šÃ‚Â°a kÃƒÆ’Ã‚Â¡Ãƒâ€šÃ‚ÂºÃƒâ€šÃ‚Â¿t nÃƒÆ’Ã‚Â¡Ãƒâ€šÃ‚Â»ÃƒÂ¢Ã¢â€šÂ¬Ã‹Å“i trong phiÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Âªn Windows hiÃƒÆ’Ã‚Â¡Ãƒâ€šÃ‚Â»ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¡n tÃƒÆ’Ã‚Â¡Ãƒâ€šÃ‚ÂºÃƒâ€šÃ‚Â¡i." });
+    if (tool.group === "Desktop" && !/^desktop_(?:look|act)$/.test(tool.name) && tool.enabled && !desktopStatus.companion) Object.assign(tool, { enabled: false, status: "disabled", reason: "Desktop Companion chÃƒÆ’Ã¢â‚¬Â Ãƒâ€šÃ‚Â°a kÃƒÆ’Ã‚Â¡Ãƒâ€šÃ‚ÂºÃƒâ€šÃ‚Â¿t nÃƒÆ’Ã‚Â¡Ãƒâ€šÃ‚Â»ÃƒÂ¢Ã¢â€šÂ¬Ã‹Å“i trong phiÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Âªn Windows hiÃƒÆ’Ã‚Â¡Ãƒâ€šÃ‚Â»ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¡n tÃƒÆ’Ã‚Â¡Ãƒâ€šÃ‚ÂºÃƒâ€šÃ‚Â¡i." });
     if (tool.group === "Browser" && tool.enabled && !browserStatus.executable) Object.assign(tool, { enabled: false, status: "disabled", reason: "KhÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â´ng tÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¬m thÃƒÆ’Ã‚Â¡Ãƒâ€šÃ‚ÂºÃƒâ€šÃ‚Â¥y Chromium browser ÃƒÆ’Ã¢â‚¬Å¾ÃƒÂ¢Ã¢â€šÂ¬Ã‹Å“ÃƒÆ’Ã¢â‚¬Â Ãƒâ€šÃ‚Â°ÃƒÆ’Ã‚Â¡Ãƒâ€šÃ‚Â»Ãƒâ€šÃ‚Â£c hÃƒÆ’Ã‚Â¡Ãƒâ€šÃ‚Â»ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â trÃƒÆ’Ã‚Â¡Ãƒâ€šÃ‚Â»Ãƒâ€šÃ‚Â£." });
     if (tool.group === "Intake" && tool.enabled && availableIntakeRoots === 0) Object.assign(tool, { enabled: false, status: "disabled", reason: "KhÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â´ng cÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â³ thÃƒÆ’Ã¢â‚¬Â Ãƒâ€šÃ‚Â° mÃƒÆ’Ã‚Â¡Ãƒâ€šÃ‚Â»Ãƒâ€šÃ‚Â¥c intake nÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â o khÃƒÆ’Ã‚Â¡Ãƒâ€šÃ‚ÂºÃƒâ€šÃ‚Â£ dÃƒÆ’Ã‚Â¡Ãƒâ€šÃ‚Â»Ãƒâ€šÃ‚Â¥ng." });
     if (tool.group === "Video" && tool.enabled && !videoStatus.available) Object.assign(tool, { enabled: false, status: "disabled", reason: "Video Intelligence requires FFmpeg and ffprobe." });
@@ -1079,6 +1081,7 @@ const stopBackendOnly = (reason: "SIGINT" | "SIGTERM") => {
   runtimeLifecycle.markExit(reason);
   files.stopWatch();
   browser.stop();
+  desktopApps.stop();
   try { localHarnessServer?.close(); } catch {}
   harnessConnections.setLocalIngress({ listening:false, startedAt:null });
   sbceExecutor.stop();

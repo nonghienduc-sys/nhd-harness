@@ -53,7 +53,7 @@ Fields:
 Nội dung bài viết [rich text] = ""
 Ngày đăng [date] = ""
 Giờ [text] = ""
-Tỉnh thành [select of: Chọn Hà Nội Bắc Ninh] = "Chọn"
+Tỉnh thành [select of: Chọn | Hà Nội | Bắc Ninh] = "Chọn"
 Đăng lên Instagram [switch] = on
 Ghim [checkbox] = off
 Buttons: Lên lịch | Lên lịch thử | Hủy (locked)

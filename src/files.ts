@@ -1,7 +1,7 @@
 import { appendFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, copyFileSync, watch, type FSWatcher } from "node:fs";
 import { createHash } from "node:crypto";
 import { opendir, stat as fsStat } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import JSZip from "jszip";
 import ExcelJS from "exceljs";
 import mammoth from "mammoth";
@@ -57,6 +57,8 @@ const FIND_LIMIT = 20_000;
 const FIND_SKIP_DIR = /^(?:site-packages|__pycache__|\.venv|venv|\.tox|\.mypy_cache|\.pytest_cache|\.gradle|\.m2|\.nuget)$/i;
 const SECRET_NAME = /(^|[._-])(env|ssh|credential|credentials|secret|secrets|password|passwd|token|apikey|api-key|cookie|cookies)([._-]|$)/i;
 const EXCLUDED_DIR = /(^|\\|\/)(\$RECYCLE\.BIN|System Volume Information|node_modules|\.git|AppData-Moved|WebView2|browser|cache)(\\|\/|$)/i;
+/** Tệp giữ bí mật, hay thư mục không được đụng tới dù nằm trong vùng cho phép. */
+export const isBlockedPath = (path: string) => SECRET_NAME.test(win32.basename(path)) || EXCLUDED_DIR.test(path);
 const TEXT_EXT = new Set([".txt", ".md", ".json", ".toml", ".yaml", ".yml", ".xml", ".html", ".css", ".js", ".jsx", ".ts", ".tsx", ".py", ".ps1", ".psm1", ".cs", ".java", ".go", ".rs", ".sql", ".csv"]);
 const OFFICE_TEMP_NAME = /^~\$/;
 
@@ -140,11 +142,9 @@ export class FileService {
       if (!isPathWithinRoots(realCandidate, this.config.roots)) {
         throw new Error("Symbolic links and junction traversal outside configured roots are blocked.");
       }
-      if (SECRET_NAME.test(basename(realCandidate)) || EXCLUDED_DIR.test(realCandidate)) {
-        throw new Error("Sensitive or excluded path is blocked.");
-      }
+      if (isBlockedPath(realCandidate)) throw new Error("Sensitive or excluded path is blocked.");
     }
-    if (SECRET_NAME.test(basename(candidate)) || EXCLUDED_DIR.test(candidate)) throw new Error("Sensitive or excluded path is blocked.");
+    if (isBlockedPath(candidate)) throw new Error("Sensitive or excluded path is blocked.");
     return candidate;
   }
 

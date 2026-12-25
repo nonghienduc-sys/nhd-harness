@@ -31,6 +31,18 @@ export function registerMediaTools(ctx: ToolRegistryContext) {
       return result(await desktop.action({ action, windowId: window_id, selectorId: selector_id, text, key, xRatio: x_ratio, yRatio: y_ratio, milliseconds, direction, amount, taskRunId: task_run_id }));
     } catch (e) { return failure(e); }
   });
+  // 0.42.0: hai lệnh nằm dưới openApp, useApp và apps của code_run.
+  const { desktopApps } = runtime;
+  if (desktopApps) {
+    const at = { w: z.number().int().optional(), id: z.number().int().optional(), i: z.number().int().optional() };
+    server.registerTool("desktop_look", { description: "Read a Windows app window in the background, without a screenshot. Inside code_run use openApp, useApp and apps instead.", inputSchema: { op: z.enum(["windows", "look", "text", "shot"]), ...at, find: z.string().max(300).optional(), full: z.boolean().optional(), until: z.array(z.union([z.string(), z.object({ re: z.string(), flags: z.string().optional() })])).max(20).optional(), gone: z.boolean().optional(), ms: z.number().max(60_000).optional(), rest: z.number().optional(), calm: z.number().optional(), restore: z.boolean().optional(), max: z.number().optional(), grid: z.number().optional(), crop: z.array(z.number()).length(4).optional() }, annotations: readOnly }, async (input) => {
+      try {
+        const { data, mime, ...view } = await desktopApps.look(input);
+        return typeof data === "string" ? { structuredContent: view, content: [{ type: "text" as const, text: JSON.stringify(view) }, { type: "image" as const, data, mimeType: String(mime) }] } : result(view);
+      } catch (e) { return failure(e); }
+    });
+    server.registerTool("desktop_act", { description: "Press, fill or type in a Windows app window in the background, without the user's mouse or keyboard. Inside code_run use openApp and useApp instead.", inputSchema: { op: z.enum(["open", "click", "set", "keys", "type", "menu", "scroll", "close"]), ...at, value: z.string().max(200_000).optional(), how: z.enum(["double", "right", "open", "shut"]).optional(), x: z.number().optional(), y: z.number().optional(), label: z.string().max(400).optional(), dy: z.number().optional(), after: z.boolean().optional(), own: z.boolean().optional(), replace: z.boolean().optional(), file: z.string().max(1000).optional(), args: z.string().max(4000).optional(), ms: z.number().max(120_000).optional() }, annotations: navigation }, async (input) => { try { return result(await desktopApps.act(input)); } catch (e) { return failure(e); } });
+  }
   server.registerTool("intake_files", { description: "Inspect approved read-only document inboxes, list recent completed files, or wait for a new stable file. This never exposes the whole user profile.", inputSchema: { action: z.enum(["status", "list_recent", "wait"]), extension: z.string().max(12).optional(), since: z.string().datetime().optional(), limit: z.number().int().min(1).max(200).optional(), timeout_seconds: z.number().int().min(1).max(120).optional() }, annotations: readOnly }, async ({ action, extension, since, limit, timeout_seconds }) => {
     try {
       if (action === "status") return result(intake.status());

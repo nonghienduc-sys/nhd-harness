@@ -48,7 +48,7 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait) => (t) => {
   const isTime = (c) => c.role === "application" && /^\d{1,2} ?: ?\d\d( ?([ap]m|sa|ch))?$/i.test(clean(c.text));
   const isField = (c) => !isButton(c) && (isToggle(c) || isSelect(c) || isTime(c) || c.contentEditable || /^(textarea|input)$/.test(c.tag) || /^(textbox|searchbox|spinbutton)$/.test(c.role));
   const isClickable = (c) => isButton(c) || isToggle(c) || isSelect(c) || /^(a|summary)$/.test(c.tag) || /^(button|link|tab|option|menuitem\w*|treeitem|gridcell)$/.test(c.role);
-  const kind = (c) => isToggle(c) ? c.role || c.type : isTime(c) ? "time" : isSelect(c) ? "select" + (c.tag === "select" && c.text ? " of: " + short(c.text, 120) : "") : c.contentEditable ? "rich text" : c.type === "date-picker" ? "date" : c.tag === "textarea" ? "long text" : c.type || "text";
+  const kind = (c) => isToggle(c) ? c.role || c.type : isTime(c) ? "time" : isSelect(c) ? "select" + (c.options ? " of: " + short(c.options.join(" | "), 160) : c.tag === "select" && c.text ? " of: " + short(c.text, 120) : "") : c.contentEditable ? "rich text" : c.type === "date-picker" ? "date" : c.tag === "textarea" ? "long text" : c.type || "text";
   const shown = (c) => isToggle(c) ? (c.value === "checked" ? "on" : c.value === "unchecked" ? "off" : "?") : isTime(c) ? clean(c.text).replace(/ ?: ?/, ":") : c.contentEditable ? c.text : c.value || (isSelect(c) && c.tag !== "select" ? c.text : "");
   const labelsOf = (c, click) => [c.name, (click ? !isField(c) : isToggle(c)) ? c.text : "", isButton(c) ? c.value : "", isTime(c) ? "time" : ""].filter((l) => key(l));
   const nameOf = (c) => clean(c.name) || clean(c.text) || clean(c.value);
@@ -348,7 +348,7 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait) => (t) => {
       const nth = (seen.get(key(c.name)) || 0) + 1; seen.set(key(c.name), nth);
       // Ô trống hiện "" thì ô có chữ cũng phải có ngoặc kép: đo 24/12/2026, AI tự kiểm bằng form.includes('"19"') rồi không dám bấm.
       const value = isToggle(c) ? shown(c) : c.tag === "select" && /^\d+$/.test(c.value) ? "code " + c.value : '"' + ends(shown(c)) + '"';
-      return (c.name ? short(c.name) + (count.get(key(c.name)) > 1 ? "#" + nth : "") : query ? "(no label)" : "#" + (i + 1)) + " [" + kind(c) + (c.disabled ? ", locked" : "") + "] = " + value;
+      return (c.name ? short(c.name) + (count.get(key(c.name)) > 1 ? "#" + nth : "") : query ? "(no label)" : "#" + (i + 1)) + " [" + kind(c) + (c.note ? ", " + c.note : "") + (c.disabled ? ", locked" : "") + "] = " + value;
     };
     const buttons = [...new Set(buttonsOf(all.filter((c) => c.tag !== "a")).map((c) => short(nameOf(c), 60) + (c.disabled ? " (locked)" : "")).filter((s) => s && s !== " (locked)"))];
     return [short(r.page && r.page.title) + " | " + (r.page ? r.page.url : ""),
@@ -369,6 +369,6 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait) => (t) => {
     busy = name; try { return await run(...args); } finally { busy = ""; }
   };
   Object.assign(t, { form, fill: alone("fill", fill), click: alone("click", click), upload: alone("upload", upload), close: alone("close", close) });
-  for (const [name, doc] of Object.entries(${JSON.stringify(TAB_DOCS)})) Object.defineProperty(t[name], "toString", { value: () => doc });
+  for (const [name, doc] of Object.entries(${JSON.stringify(TAB_DOCS)})) if (t[name]) Object.defineProperty(t[name], "toString", { value: () => doc });
   return t;
 })`;

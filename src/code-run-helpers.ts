@@ -2,6 +2,7 @@
 // mọi cổng (chặn thanh toán, checkTool, governor) vẫn áp dụng. Đồng hồ chờ do tiến trình cha giữ.
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { APP_BOOTSTRAP, APP_DOCS } from "./code-run-app.js";
 import { FORM_BOOTSTRAP, TAB_DOCS } from "./code-run-form.js";
 import { mediaFolderNames } from "./media-folders.js";
 import { redactSecrets } from "./sbce-core.js";
@@ -52,7 +53,7 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
     throw new Error("Không xác định được đúng một Google Chrome (" + ok.length + " khớp). Truyền {browser: browserId}. Đang nối: " +
       JSON.stringify(all.map((b) => ({ browserId: b.browserId, ua: (/Chrome\/\d+/.exec(b.userAgent || "") || [])[0] }))));
   })().catch((e) => { chrome = undefined; throw e; });
-  const withForms = ${FORM_BOOTSTRAP}(callTool, wait);
+  const makeForms = ${FORM_BOOTSTRAP}, withForms = makeForms(callTool, wait), { openApp, useApp, apps } = ${APP_BOOTSTRAP}(callTool, makeForms);
   const tabOf = (tabId, browser) => {
     const inspect = (args) => retry("coc_coc_inspect", { tab_id: tabId, browser, ...args });
     // Ba hàm đọc trang tự báo hoặc tự lật phần còn lại, nên tiến trình cha không ghi [incomplete] cho chúng nữa.
@@ -164,7 +165,7 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
   const job = (fn, { args, ...options } = {}) => callTool("code_job", { op: "start",
     code: typeof fn === "string" ? fn : "return await (" + fn + ")(" + JSON.stringify(args === undefined ? {} : args) + ");", ...options });
   const last = () => ask({ type: "last" });
-  Object.assign(globalThis, { scripts, job, wait, help, last, retry, chromeId, withTab, openTab, useTab: (tabId, browser) => tabOf(tabId, browser) });
+  Object.assign(globalThis, { scripts, job, wait, help, last, retry, chromeId, withTab, openTab, useTab: (tabId, browser) => tabOf(tabId, browser), openApp, useApp, apps });
 })`;
 
 /** What tools return and the traps a schema does not show. Parameters come from the live schema. */
@@ -270,6 +271,10 @@ export const HELPER_DOCS: Record<string, string> = {
     + Object.values(TAB_DOCS).join(". ") + ". Same label twice: 'Label#2'; no label: '#3' from t.form(). Raw ids: t.tabId, t.browser.",
   openTab: "const t = await openTab(url, {browser?, waitText?, waitMs?}) is withTab without the closing: the tab stays for your next script, useTab(tabId). Call t.close() when the job is done. Methods of t: help('withTab').",
   useTab: "useTab(tabId, browser?) gives the t object of withTab for a tab that is already open; it does not close it. Methods of t: help('withTab').",
+  openApp: "const w = await openApp('Calculator' | 'D:/a.docx' | 'D:/x/app.exe', {args?, waitText?, ms?}) opens a Windows app or document behind the user's windows; the user's mouse and keyboard are never used. "
+    + Object.values(APP_DOCS).join(". ") + ". Browsers, AI apps, terminals and password managers are refused.",
+  useApp: "const w = await useApp('words of the window title, or the app name') takes a window that is already open. It is the user's: w.close() is refused. Methods of w: help('openApp').",
+  apps: "await apps() lists the open windows: [{title, app, minimized?, front?}]. Then useApp('title').",
   chromeId: "await chromeId() returns the browserId of the one Google Chrome, or of the preferred profile when several are connected.",
   retry: "await retry(name, args, {times=4, delay=700}) repeats a READ tool after a transient error (bridge_missing, page_slow, timeout). Refuses writes.",
   wait: "await wait(ms) pauses the script; it cannot wait past the code_run time left.",
@@ -289,8 +294,8 @@ export function describeTools(tools: any[], names: string[], options?: { maxChar
     const folded = FOLDED.get(name);
     const tool = tools.find(t => t.name === (folded?.tool ?? name));
     if (tool) return (folded ? `${name} = ${folded.tool} with op:'${folded.op}'. ` : "") + compactToolHelp(tool, options);
-    // help('upload'), help('t.fill'): lệnh của t trong withTab.
-    const helper = HELPER_DOCS[name] ?? TAB_DOCS[name.replace(/^t\./, "")] ?? (/^t\./.test(name) ? HELPER_DOCS.withTab : undefined);
+    // help('upload'), help('t.fill'): lệnh của t trong withTab. help('w.fill'): lệnh của w trong openApp.
+    const helper = HELPER_DOCS[name] ?? (/^w\./.test(name) ? APP_DOCS[name.slice(2)] ?? HELPER_DOCS.openApp : TAB_DOCS[name.replace(/^t\./, "")] ?? (/^t\./.test(name) ? HELPER_DOCS.withTab : APP_DOCS[name]));
     if (helper) return helper;
     const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 1);
     const near = tools.map(t => ({ name: String(t.name), hit: words.filter(w => String(t.name).includes(w)).length }))

@@ -75,6 +75,7 @@ __pycache__/
 !/scripts/publish-lite-github.ps1
 !/scripts/qa_admin_pdf_geometry.py
 !/scripts/restart-electron-control-plane-v0241.ps1
+!/scripts/run-tests.mjs
 !/scripts/setup-isolated-agent.ps1
 !/scripts/smoke-atomic-release.ps1
 !/scripts/smoke-lite-ui.mjs

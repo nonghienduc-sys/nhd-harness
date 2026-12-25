@@ -175,6 +175,7 @@ export class RuntimeIdentityService {
     if (this.deploymentHashValue === undefined) {
       const files = [
         ...listFiles(resolve(this.runtimeRoot, "dist"), /\.(?:js|json)$/i),
+        ...listFiles(resolve(this.runtimeRoot, "workers"), /\.(?:cs|ps1|py)$/i),
         resolve(this.runtimeRoot, "package.json"),
       ].filter((path) => existsSync(path));
       this.deploymentHashValue = treeHash(this.runtimeRoot, files);

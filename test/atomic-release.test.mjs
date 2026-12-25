@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import {
   RELEASE_MODEL,
   bootstrapReleaseState,
+  descriptorFromRelease,
   materializeWorkspaceRelease,
   markCandidateVerified,
   promoteCandidate,
@@ -146,6 +147,23 @@ test('real release-state parser rejects a current path outside releases root', (
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+
+test('a release carries its own workers, and a changed worker is a new release', () => {
+  const root = makeWorkspace();
+  try {
+    const plain = materializeWorkspaceRelease(root);
+    mkdirSync(join(root, 'workers'));
+    writeFileSync(join(root, 'workers', 'desktop-worker.cs'), 'class A {}\n', 'utf8');
+    const source = sourceHash(root), one = materializeWorkspaceRelease(root);
+    writeFileSync(join(root, 'workers', 'desktop-worker.cs'), 'class B {}\n', 'utf8');
+    const two = materializeWorkspaceRelease(root);
+    assert.equal(new Set([plain.id, one.id, two.id]).size, 3);
+    assert.notEqual(sourceHash(root), source);
+    assert.equal(readFileSync(join(one.path, 'workers', 'desktop-worker.cs'), 'utf8'), 'class A {}\n');
+    assert.equal(readFileSync(join(two.path, 'workers', 'desktop-worker.cs'), 'utf8'), 'class B {}\n');
+    assert.equal(descriptorFromRelease(root, plain.path).id, plain.id, 'a release made before workers were copied still verifies');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test('source hash tracks runtime Office/Python worker scripts used by release code', () => {
   const root=makeWorkspace();

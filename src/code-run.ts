@@ -66,7 +66,7 @@ export type CodeRunDeps = {
   lastRuns?: () => unknown;
 };
 
-export type CodeRunCall = { name: string; status: "not_started" | "unfinished" | "ok" | "err"; ok: boolean; ms: number; error?: string };
+export type CodeRunCall = { name: string; status: "not_started" | "unfinished" | "ok" | "err"; ok: boolean; ms: number; error?: string; /** Lệnh này đã làm gì, để câu báo lỗi kể lại rõ hơn cái tên. */ note?: string };
 
 export type CodeRunResult = {
   ok: boolean;
@@ -429,6 +429,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
           // Lệnh mở về sau khi script đã bị dừng.
           if (settled) return void await closeOwnTabs();
         }
+        if (name === "desktop_act" && args.op === "open" && out.ok) call.note = `openApp "${String((out.value as any)?.title ?? "").slice(0, 60)}" (still open, go on with useApp)`;
         if (name === "coc_coc_tab" && args.action === "close" && out.ok && (out.value as any)?.ok !== false) keptTabs.delete(Number(args.tab_id));
         if (out.ok && options.whole) { lastValues.delete(name); lastValues.set(name, out.value); }
         const target = `${name} ${String(args.path ?? args.url ?? args.tab_id ?? args.query ?? "").slice(0, 200)}`.trim(), missing = out.ok && !paged ? partialNote(out.value, args) : null;

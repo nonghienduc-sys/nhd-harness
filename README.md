@@ -78,6 +78,8 @@ The Screen Companion runs only in the signed-in interactive Windows session. Min
 
 ## Desktop and document intake
 
+Since 0.42.0 an AI works in Windows apps from one `code_run` script: `openApp("name or file")` or `useApp("window title")`, then `w.form()`, `w.fill({...})`, `w.click("Button")`. The whole window is read as text, commands run in the background without the user's mouse, keyboard or foreground window, and each command reports what changed. See `docs/COMPUTER_USE.md`. The tools below remain for clients without code mode.
+
 Use `desktop_windows`, `desktop_inspect`, and `desktop_action` for verified read-only navigation. UI Automation is preferred. When an application such as a browser sidebar exposes no controls, the owner may enable visual fallback and ChatGPT can use `screen_capture` followed by normalized `click_point` actions. Each coordinate click is hit-tested against the selected window, returns detected-control metadata, and must be checked with a new screen capture after the action.
 
 `intake_files` reads only dashboard-approved inbox roots. `pdf_document` handles PDF inspect/read/search/render/OCR. `desktop_document_intake` combines these layers for workflows such as finding the latest PDF in a named Zalo conversation. See `docs/INTERACTIVE_DOCUMENT_INTAKE.md`.

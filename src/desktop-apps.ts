@@ -1,0 +1,359 @@
+// Dùng ứng dụng Windows ở nền (0.42.0). Bộ điều khiển (workers/desktop-worker.cs) đọc cả cửa sổ trong một lần hỏi
+// cây giao diện của Windows, rồi bấm và điền bằng chính lệnh mà cây đó cho phép: không chụp màn hình, không dùng
+// chuột, bàn phím hay cửa sổ người dùng đang dùng. Phần này là cổng an toàn và trí nhớ: ứng dụng nào được đụng tới,
+// nút nào không được bấm, chữ nào của người dùng không được ghi đè, cửa sổ nào do AI mở.
+import { existsSync } from "node:fs";
+import { dirname, resolve, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
+import { assertOpenControlMeta, credentialGuardActive, isOpenAccess, paymentControlMatch, type ControlMeta } from "./access-mode.js";
+import { validateUploadPath } from "./coc-coc-bridge.js";
+import type { AppConfig } from "./config.js";
+import type { Store } from "./db.js";
+import { isBlockedPath } from "./files.js";
+import { mediaFolderNames } from "./media-folders.js";
+import { assertPaymentAction, paymentBlockedMessage } from "./payment-policy.js";
+import { PersistentJsonWorker } from "./persistent-json-worker.js";
+import { currentTabOwner } from "./tab-ownership.js";
+import { safeProcessEnvironment } from "./terminal.js";
+
+/** Một điều khiển trên cửa sổ, theo cách viết gọn của bộ điều khiển: t loại, n tên, l nhãn đứng cạnh, v giá trị, r chỗ đứng. */
+export type AppNode = {
+  i: number; t: string; p?: number; n?: string; l?: string; v?: string; help?: string; id?: string; w?: number;
+  f?: boolean; b?: boolean; on?: boolean; off?: boolean; dis?: boolean; pwd?: boolean; rich?: boolean; web?: boolean; r: [number, number, number, number];
+};
+export type AppLook = { id: number; w: number; title: string; app: string; tops: Array<{ w: number; title: string; cls: string; main: boolean }>; nodes: AppNode[] };
+export type AppWindow = { w: number; app: string; title: string; pid: number; /** Vì sao AI không được dùng cửa sổ này. */ blocked?: string; /** Cửa sổ do chính việc này mở: số lớn hơn là mở sau. */ mine?: number };
+export type LookInput = {
+  op: "windows" | "look" | "text" | "shot"; w?: number; id?: number; i?: number; max?: number; until?: Array<string | { re: string; flags?: string }>; gone?: boolean; ms?: number;
+  find?: string; full?: boolean; rest?: number; calm?: number; restore?: boolean; grid?: number; crop?: number[];
+};
+export type ActInput = {
+  op: "open" | "click" | "set" | "keys" | "type" | "menu" | "scroll" | "close"; w?: number; id?: number; i?: number; value?: string; how?: string; x?: number; y?: number; label?: string;
+  dy?: number; after?: boolean; own?: boolean; replace?: boolean; file?: string; args?: string; ms?: number;
+};
+type AppWorker = Pick<PersistentJsonWorker, "request" | "status" | "stop">;
+type OpenPlan = { file: string; args: string; dir: string; cui?: boolean; by?: string };
+
+const clean = (text?: string) => (text ?? "").replace(/\s+/g, " ").trim();
+const fold = (text?: string) => clean(text).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
+const short = (text: string, max = 80) => text.length > max ? text.slice(0, max) + "…" : text;
+
+/** Ứng dụng AI không được điều khiển qua cửa sổ, kèm lối nên đi. So với tên tiến trình. */
+const OFF_LIMITS: Array<[RegExp, string]> = [
+  [/^(?:chrome|msedge|firefox|brave|opera|opera_gx|vivaldi|chromium|iexplore|edge|coccoc|coc coc|browser)$/, "là trình duyệt: dùng openTab(url) hoặc useTab()"],
+  [/^(?:claude|chatgpt|codex|antigravity|cursor|windsurf|copilot|gemini|perplexity|grok|code|code - insiders)$/, "có AI làm việc bên trong: chỉ người dùng được bấm vào đó"],
+  [/^(?:cmd|powershell|powershell_ise|pwsh|windowsterminal|openconsole|conhost|mintty|putty|kitty|wsl|alacritty|wezterm-gui)$/, "là cửa sổ dòng lệnh: dùng terminal_execute"],
+  [/^(?:regedit|mmc|msconfig)$/, "là công cụ chỉnh hệ thống: dùng terminal_execute"],
+  [/^(?:keepass|keepassxc|1password|bitwarden|lastpass|dashlane|nordpass|enpass|roboform|proton ?pass|.*authenticator|credentialuibroker|sechealthui|consent|logonui)$/, "giữ mật khẩu hoặc quyền của máy"],
+  [/^(?:ultraviewer|teamviewer|anydesk|rustdesk|mstsc)/, "là ứng dụng điều khiển máy từ xa"],
+  [/(?:^|[^a-z])(?:momo|zalopay|vnpay|binance|metamask|electrum|exodus|ledger live)(?:[^a-z]|$)/, "là ứng dụng tiền"],
+];
+/** Cửa sổ của chính Harness chạy bằng electron.exe nên chỉ nhận ra được bằng tiêu đề. */
+const OWN_WINDOW = /^NHD (?:MCP|Harness)\b/i;
+export function appOffLimits(app: string, title = ""): string | null {
+  if (OWN_WINDOW.test(title)) return "là bảng điều khiển của Harness: chỉ người dùng được bấm vào đó";
+  return OFF_LIMITS.find(([name]) => name.test(app.toLowerCase()))?.[1] ?? null;
+}
+const READ_ONLY = /^(?:outlook|olk|hxoutlook)$/i;
+/** Tệp chọn trong các ứng dụng này là tệp gửi ra ngoài: cùng cổng với tải tệp lên web. */
+const OUTBOUND = /^(?:zalo|telegram|messenger|viber|skype|teams|ms-teams|slack|discord|whatsapp(?:\.root)?|wechat|weixin|line|signal|thunderbird)$/i;
+
+const SCRIPT_FILE = /\.(?:ps1|psm1|psd1|bat|cmd|com|vbs|vbe|js|mjs|cjs|jse|wsf|wsh|hta|msi|msp|msix|appx|msc|reg|scr|pif|cpl|jar|py|pyw|sh|inf|scf|lnk|url|appref-ms|application)$/i;
+const WEB_FILE = /\.(?:html?|mht|mhtml|xhtml|svg)$/i;
+const SCRIPT_HOST = /^(?:cmd|powershell|powershell_ise|pwsh|wt|bash|wsl|wslg|git-bash|git-cmd|wscript|cscript|mshta|rundll32|regsvr32|msiexec|python\d*|pythonw|pyw?|node|deno|bun|javaw?|ruby|perl|php|regedt32|control)$/i;
+const SCRIPT_STORE = /windowsterminal|powershell|python|ubuntu|debian|kali|suse|subsystemforlinux/i;
+
+/** 1148 là ô tên tệp của hộp Open, 1001 của hộp Save As, trên mọi thứ tiếng của Windows. */
+const isFileField = (node: AppNode) => Boolean(node.f) && !node.off && (/^(?:1148|1001)$/.test(node.id ?? "") || /^(?:file name|ten tep|ten tap tin)/.test(fold(node.l || node.n)));
+const isTall = (node: AppNode) => Boolean(node.rich) || node.t === "document" || (node.t === "edit" && node.r[3] > 60);
+const holds = ([x, y, width, height]: AppNode["r"], px: number, py: number) => px >= x && px < x + width && py >= y && py < y + height;
+
+const LOOKS_KEPT = 24, LOOK_FRESH_MS = 10_000, HOLD_MS = 15_000, OWN_KEPT = 40;
+
+export class DesktopAppService {
+  private readonly worker: AppWorker;
+  private readonly known = new Map<number, AppWindow>();
+  private readonly looks = new Map<number, AppLook & { at: number }>();
+  /** Cửa sổ do AI mở, còn nhớ cả khi bộ điều khiển đã tự tắt rồi chạy lại. */
+  private readonly opened = new Map<number, { pid: number; owner?: string; order: number }>();
+  private order = 0;
+  /** Chữ AI đã viết vào từng cửa sổ, để phân biệt với tin nháp của người dùng. */
+  private readonly written = new Map<number, string[]>();
+  private readonly composing = new Set<number>();
+  private readonly holders = new Map<number, { owner?: string; at: number }>();
+
+  constructor(private readonly config: AppConfig, private readonly store: Pick<Store, "audit">, options: { worker?: AppWorker; root?: string } = {}) {
+    this.worker = options.worker ?? startWorker(options.root ?? process.cwd());
+  }
+
+  status() { return { available: process.platform === "win32", windowsOpened: this.opened.size, worker: this.worker.status() }; }
+  stop() { this.worker.stop(); }
+
+  private assertEnabled() {
+    if (this.config.emergencyStop || !this.config.desktopEnabled) throw new Error("Desktop navigation is disabled by the owner.");
+    if (!isOpenAccess(this.config)) throw new Error("openApp và useApp chỉ chạy ở chế độ mở. Ở chế độ có duyệt, dùng desktop_action.");
+  }
+
+  /** Bộ điều khiển tự tắt sau một lúc không có việc. Lệnh đọc rơi đúng lúc đó thì hỏi lại; lệnh bấm thì không. */
+  private async ask<T>(payload: Record<string, unknown>, ms = 0): Promise<T> {
+    const send = () => this.worker.request(payload, ms + 60_000) as Promise<unknown> as Promise<T>;
+    try { return await send(); } catch (error) {
+      if (!/^(?:windows|look|text|shot|which)$/.test(String(payload.op)) || !/persistent worker exited/.test(String(error))) throw error;
+      return send();
+    }
+  }
+
+  async look(input: LookInput): Promise<Record<string, unknown>> {
+    this.assertEnabled();
+    if (input.op === "windows") return { windows: await this.windows() };
+    const { w } = await this.windowOf(input.w);
+    if (input.op === "text") return this.ask({ ...input });
+    if (input.op === "shot") {
+      if (!this.config.screenEnabled) throw new Error("Screen access is disabled.");
+      this.store.audit("desktop_app", "success", { op: "shot", app: this.known.get(w)?.app });
+      return this.ask({ ...input, restore: true });
+    }
+    return this.keep(await this.ask<AppLook>({ ...input }, input.ms));
+  }
+
+  private async windows(): Promise<AppWindow[]> {
+    const { windows } = await this.ask<{ windows: AppWindow[] }>({ op: "windows" });
+    this.known.clear();
+    for (const win of windows) {
+      const why = appOffLimits(win.app, win.title);
+      if (why) win.blocked = why;
+      const own = this.opened.get(win.w);
+      if (own?.pid === win.pid && own.owner === currentTabOwner()) win.mine = own.order;
+      this.known.set(win.w, win);
+    }
+    for (const [w, { pid }] of this.opened) if (this.known.get(w)?.pid !== pid) this.forget(w);
+    return windows;
+  }
+
+  private async windowOf(w?: number): Promise<AppWindow> {
+    if (!w) throw new Error("WINDOW: thiếu mã cửa sổ.");
+    if (!this.known.has(w)) await this.windows();
+    const win = this.known.get(w);
+    if (!win) throw new Error("GONE: cửa sổ này đã đóng.");
+    this.assertAllowed(win.app, win.title);
+    return win;
+  }
+
+  private assertAllowed(app: string, title: string) {
+    const why = appOffLimits(app, title);
+    if (!why) return;
+    this.store.audit("desktop_app", "blocked", { app, reason: "off_limits" });
+    throw new Error(`APP_BLOCKED: ${app} ${why}.`);
+  }
+
+  private keep(look: AppLook): AppLook {
+    this.assertAllowed(look.app, look.title);
+    this.looks.set(look.id, { ...look, at: Date.now() });
+    while (this.looks.size > LOOKS_KEPT) this.looks.delete(this.looks.keys().next().value!);
+    return look;
+  }
+
+  private isMine(win: AppWindow) { return this.opened.get(win.w)?.pid === win.pid; }
+
+  private forget(w: number) {
+    for (const memory of [this.known, this.opened, this.written, this.composing, this.holders]) memory.delete(w);
+    for (const [id, look] of this.looks) if (look.w === w) this.looks.delete(id);
+  }
+
+  async act(input: ActInput): Promise<Record<string, unknown>> {
+    this.assertEnabled();
+    if (input.op === "open") return this.open(input);
+    const win = await this.windowOf(input.w);
+    const log = (status: string, node?: AppNode) => this.store.audit("desktop_app", status, { op: input.op, app: win.app, ...(node ? { type: node.t } : {}), ...(input.how ? { how: input.how } : {}) });
+    let node: AppNode | undefined;
+    try {
+      this.take(win);
+      node = await this.assertSafe(win, input);
+    } catch (error) { log("blocked", node); throw error; }
+    try {
+      const { label: _label, replace: _replace, ...rest } = input;
+      const done = await this.ask<{ look?: AppLook; closed?: boolean; gone?: boolean }>({ ...rest, ...(input.op === "close" && this.isMine(win) ? { pid: win.pid } : {}) }, input.ms);
+      if (input.op === "set" || input.op === "type") this.remember(win.w, input.value ?? "");
+      if (node && (input.op === "set" || input.op === "click")) { if (isTall(node)) this.composing.add(win.w); else if (node.f) this.composing.delete(win.w); }
+      if (done.closed || done.gone) this.forget(win.w); else if (done.look) this.keep(done.look);
+      log("success", node);
+      return done;
+    } catch (error) { log("failed", node); throw error; }
+  }
+
+  /** Hai việc không cùng bấm một cửa sổ: việc đang dùng giữ nó thêm một lúc sau mỗi lệnh. */
+  private take(win: AppWindow) {
+    const owner = currentTabOwner(), held = this.holders.get(win.w), now = Date.now();
+    if (held && held.owner !== owner && now - held.at < HOLD_MS) throw new Error(`BUSY: việc khác${held.owner ? ` (${held.owner.replace(/^viec:|^task:/, "")})` : ""} vừa dùng cửa sổ này. Chưa làm gì, thử lại sau ${Math.ceil((HOLD_MS - now + held.at) / 1000)} giây.`);
+    this.holders.set(win.w, { owner, at: now });
+  }
+
+  private remember(w: number, text: string) {
+    const own = clean(text);
+    if (own) this.written.set(w, [...(this.written.get(w) ?? []), own].slice(-OWN_KEPT));
+  }
+
+  /** Lần đọc mới nhất của cửa sổ; cũ quá thì đọc lại, để cổng chặn xét đúng thứ đang hiện. */
+  private async latest(w: number): Promise<AppLook> {
+    const last = [...this.looks.values()].reverse().find((look) => look.w === w);
+    return last && Date.now() - last.at < LOOK_FRESH_MS ? last : this.keep(await this.ask<AppLook>({ op: "look", w, restore: true }));
+  }
+
+  private async assertSafe(win: AppWindow, input: ActInput): Promise<AppNode | undefined> {
+    if (READ_ONLY.test(win.app)) throw new Error(`${win.app} chỉ được đọc. Chưa làm gì.`);
+    if (input.op === "scroll") return undefined;
+    if (input.op === "close") {
+      if (!this.isMine(win) && !input.own) throw new Error("USER_WINDOW: cửa sổ này mở từ trước, có thể người dùng đang dùng. Chỉ đóng khi họ bảo.");
+      return undefined;
+    }
+    const pointed = input.i !== undefined, look = pointed ? this.looks.get(input.id ?? -1) : await this.latest(win.w);
+    const node = pointed ? look?.nodes.find((n) => n.i === input.i) : undefined;
+    if (!look || look.w !== win.w || (pointed && !node)) throw new Error("STALE: chưa đọc cửa sổ này hoặc lần đọc đã cũ, đọc lại rồi làm tiếp.");
+    if (node?.pwd) this.assertControl({ tag: "input", type: "password", name: node.n });
+
+    if (input.op === "set") {
+      this.assertField(node!);
+      if (isFileField(node!) && inDialog(look, node!)) await this.assertFile(win, input.value ?? "", node!.id !== "1001");
+      else this.assertNotDraft(win, node!, input);
+    } else if (input.op === "click") {
+      if (node) this.assertPress(look, node); else this.assertPoint(look, input);
+      if (node && !input.own) this.assertNotUserClose(win, look, node);
+      const box = fileBox(look);
+      if (box && node && node.w === box.w) {
+        if (/button$/.test(node.t) && node.id === "1") await this.assertFile(win, box.v ?? "", box.id !== "1001");
+        else if (input.how === "double") await this.assertFile(win, node.n ?? "", box.id !== "1001");
+      }
+    } else if (input.op === "menu") {
+      for (const name of (input.value ?? "").split(">")) this.assertControl({ role: "menuitem", name: clean(name) });
+    } else {
+      if (node) this.assertField(node);
+      if (look.nodes.some((n) => n.pwd && !n.off) && (input.op === "type" || (input.value ?? "").split(" ").some((key) => key.length === 1))) throw new Error("CREDENTIAL_BLOCKED: cửa sổ đang có ô mật khẩu nên không gõ tự do được. Điền ô khác bằng w.fill, còn mật khẩu người dùng tự nhập.");
+      const box = fileBox(look), enters = input.op === "type" ? /[\r\n]/.test(input.value ?? "") : /(?:^|[+\s])(?:ENTER|RETURN|SPACE)(?:\s|$)/i.test(input.value ?? "");
+      if (box && input.op === "type") throw new Error("hộp chọn tệp đang mở: dùng w.choose('D:/…/tên tệp').");
+      if (box && enters) await this.assertFile(win, box.v ?? "", box.id !== "1001");
+      if (enters) this.assertNoPaymentButton(look, this.composing.has(win.w));
+    }
+    return node;
+  }
+
+  private assertControl(meta: ControlMeta) { assertOpenControlMeta(meta, credentialGuardActive(this.config)); }
+
+  private assertField(node: AppNode) {
+    for (const name of [node.l, node.n, node.help]) if (name) this.assertControl({ tag: "input", role: "textbox", name: clean(name) });
+    if (node.on !== undefined) this.assertControl({ role: "checkbox", name: clean(node.n || node.l) });
+  }
+
+  /** Bấm vào chữ hay hình nằm trong một nút cũng là bấm nút đó, nên xét cả những khối bấm được bao quanh nó. */
+  private assertPress(look: AppLook, node: AppNode) {
+    const by = new Map(look.nodes.map((n) => [n.i, n]));
+    let up: AppNode | undefined = node;
+    for (let level = 0; up && level < 5; level++, up = up.p === undefined ? undefined : by.get(up.p)) {
+      if (level && !up.b) continue;
+      if (up.f) this.assertField(up);
+      // Dòng của bảng, tệp trong thư mục, mục của cây là nội dung: "Bảng thanh toán.xlsx" không phải nút thanh toán.
+      const content = !up.web && /^(?:item|row|treeitem|text)$/.test(up.t);
+      if (!content && !up.f) this.assertControl({ tag: "button", name: clean(up.n || up.help), text: up.n ? "" : clean(look.nodes.filter((n) => n.t === "text" && isInside(by, n, up!)).map((n) => n.n).join(" ")) });
+    }
+    const top = look.tops.find((t) => t.w === node.w && !t.main);
+    if (top && top.title.length <= 60 && !/^(?:huy|dong|khong|cancel|close|no|back|quay lai)\b/.test(fold(node.n))) {
+      const pay = paymentControlMatch(top.title);
+      if (pay) throw new Error(paymentBlockedMessage(pay));
+    }
+  }
+
+  private assertPoint(look: AppLook, input: ActInput) {
+    const names = clean(input.label).split(" / ").filter(Boolean);
+    if (!names.some((name) => name.length > 1)) throw new Error("bấm theo tọa độ phải ghi chỗ đó là gì: w.click({x,y},{label:'Duyệt'}).");
+    for (const name of names) this.assertControl({ tag: "button", name: name.slice(0, 100) });
+    for (const node of look.nodes) if (node.b && !node.off && holds(node.r, input.x ?? -1, input.y ?? -1)) this.assertPress(look, node);
+  }
+
+  /** ENTER và SPACE bấm vào nút đang được chọn sẵn, nên đang có nút trả tiền thì không gửi hai phím đó. Đang soạn tin thì chúng là xuống dòng, gửi tin. */
+  private assertNoPaymentButton(look: AppLook, composing: boolean) {
+    for (const node of look.nodes) {
+      if (composing && node.w === look.w) continue;
+      const pay = /button$/.test(node.t) && !node.off && !node.dis && paymentControlMatch(clean(node.n || node.help));
+      if (pay) throw new Error(paymentBlockedMessage(pay));
+    }
+  }
+
+  private async assertFile(win: AppWindow, value: string, opening: boolean) {
+    for (const part of value.includes('"') ? [...value.matchAll(/"([^"]+)"/g)].map((m) => m[1]) : [value]) {
+      const path = part.trim();
+      if (!path) continue;
+      if (isBlockedPath(win32.normalize(path))) throw new Error("Sensitive or excluded path is blocked.");
+      if (!opening || !OUTBOUND.test(win.app)) continue;
+      const checked = await validateUploadPath(path);
+      if (!checked.ok) throw new Error(`${checked.error}: tệp gửi qua ${win.app} phải là ảnh hoặc video nằm trong ${mediaFolderNames()}. Chép tệp vào đó, rồi w.choose('đường dẫn đầy đủ').`);
+    }
+  }
+
+  /** Chỗ soạn tin hay văn bản đang có chữ không phải do AI viết thì đó là của người dùng. */
+  private assertNotDraft(win: AppWindow, node: AppNode, input: ActInput) {
+    const now = clean(node.v), mine = this.isMine(win);
+    if (input.replace || !now || !isTall(node) || (mine && !node.rich && node.t !== "document")) return;
+    if (now === clean(input.value) || now === clean(node.n) || now === clean(node.help)) return;
+    if (this.written.get(win.w)?.some((own) => own === now || (now.length > 900 && own.startsWith(now.slice(0, 900))))) return;
+    throw new Error(`DRAFT: "${short(clean(node.l || node.n) || "ô này")}" đang có chữ không phải do AI viết: "${short(now, 200)}". Chưa ghi đè. Đúng là cần thay thì w.fill({...}, {replace:true}).`);
+  }
+
+  /** Ứng dụng tự vẽ thanh tiêu đề thì nút đóng cũng là một nút thường: cùng luật với w.close(). */
+  private assertNotUserClose(win: AppWindow, look: AppLook, node: AppNode) {
+    if (this.isMine(win) || !/button$/.test(node.t) || !/^(?:close|dong|thoat|exit|quit)\b/.test(fold(node.n || node.help)) || node.w !== win.w) return;
+    const frame = look.nodes.find((n) => n.p === undefined)?.r;
+    if (frame && node.r[1] < frame[1] + 90) throw new Error("USER_WINDOW: nút này đóng cửa sổ hay thẻ của người dùng. Chỉ bấm khi họ bảo: w.click('" + short(clean(node.n || node.help), 40) + "', {asked:true}).");
+  }
+
+  private async open(input: ActInput): Promise<Record<string, unknown>> {
+    const file = (input.file ?? "").trim(), args = (input.args ?? "").trim();
+    try {
+      if (!file) throw new Error("openApp cần tên ứng dụng hoặc đường dẫn tệp.");
+      assertNotPaying(file, args);
+      const scheme = /^([a-z][a-z0-9+.-]+):/i.exec(file)?.[1].toLowerCase();
+      if (scheme && scheme !== "ms-settings") throw new Error(/^https?$/.test(scheme) ? "địa chỉ web thì dùng openTab(url)." : `không mở được địa chỉ kiểu ${scheme}:`);
+      const plan = scheme ? { file, args: "", dir: "" } : await this.ask<OpenPlan>({ op: "which", file, args });
+      this.assertOpenable(file, plan);
+      const win = await this.ask<AppWindow & { existing?: boolean }>({ op: "open", file: plan.file, args: plan.args, dir: plan.dir, ms: input.ms ?? 20_000 }, input.ms ?? 20_000);
+      this.known.set(win.w, win);
+      this.assertAllowed(win.app, win.title);
+      const owner = currentTabOwner(), already = win.existing ? [] : [...this.opened].filter(([w, own]) => own.owner === owner && this.known.get(w)?.app === win.app).map(([w]) => ({ w, title: this.known.get(w)!.title, app: win.app }));
+      if (!win.existing) this.opened.set(win.w, { pid: win.pid, owner, order: ++this.order });
+      this.take(win);
+      this.store.audit("desktop_app", "success", { op: "open", app: win.app, existing: Boolean(win.existing) });
+      return { ...win, ...(already.length ? { already } : {}) };
+    } catch (error) { this.store.audit("desktop_app", "failed", { op: "open" }); throw error; }
+  }
+
+  private assertOpenable(asked: string, plan: OpenPlan) {
+    const name = win32.basename(plan.file).replace(/\.exe$/i, ""), store = /^shell:/i.test(plan.file);
+    const refuse = (why: string) => { throw new Error(`APP_BLOCKED: "${short(asked)}" ${why}. Chưa mở.`); };
+    if (SCRIPT_FILE.test(plan.file) || SCRIPT_HOST.test(name) || plan.cui || (store && SCRIPT_STORE.test(name))) refuse("chạy lệnh hoặc mã, không phải ứng dụng có cửa sổ: dùng terminal_execute");
+    if (WEB_FILE.test(plan.file)) refuse("là trang web: dùng openTab");
+    // Ứng dụng từ Microsoft Store có tên kiểu "OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0!ChatGPT".
+    for (const part of [name, clean(asked), ...(store ? name.split(/[.!_-]/) : [])]) { const why = appOffLimits(part); if (why) refuse(why); }
+    const by = plan.by && appOffLimits(fold(plan.by).replace(/^(?:google|microsoft|mozilla) /, ""));
+    if (by) refuse(/\.pdf$/i.test(plan.file) ? "là PDF, trên máy này mở bằng trình duyệt: đọc bằng pdf_document" : `mở bằng ${plan.by}, ${by}`);
+    if (/[\\/]/.test(plan.file) && !/\.exe$/i.test(plan.file) && !store && isBlockedPath(plan.file)) throw new Error("Sensitive or excluded path is blocked.");
+    for (const [, quoted, bare] of plan.args.matchAll(/"([^"]+)"|(\S+)/g)) { const path = quoted ?? bare; if (/[\\/]/.test(path) && isBlockedPath(win32.normalize(path))) throw new Error("Sensitive or excluded path is blocked."); }
+    assertNotPaying(plan.file, plan.args);
+  }
+}
+
+/** Tên tài liệu là dữ liệu ("Bảng thanh toán tháng 12.xlsx"). Tên chương trình và tham số thì xét như một câu lệnh. */
+const assertNotPaying = (file: string, args: string) => assertPaymentAction(`open "${file.replaceAll('"', "")}" ${args}`, "command");
+const inDialog = (look: AppLook, node: AppNode) => look.tops.some((top) => top.w === node.w && top.cls === "#32770");
+const fileBox = (look: AppLook) => look.nodes.find((node) => isFileField(node) && inDialog(look, node));
+const isInside = (by: Map<number, AppNode>, node: AppNode, box: AppNode) => { for (let up = node.p; up !== undefined; up = by.get(up)?.p) if (up === box.i) return true; return false; };
+
+/** Ứng dụng mở từ đây cần đủ biến môi trường của Windows, nhưng không được thấy bí mật của Harness. */
+function appEnvironment(): NodeJS.ProcessEnv {
+  const names = ["SystemDrive", "ProgramData", "ALLUSERSPROFILE", "PUBLIC", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "ProgramW6432", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "LOGONSERVER", "OS", "SESSIONNAME", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "OneDrive", "OneDriveConsumer"];
+  return { ...safeProcessEnvironment(), ...Object.fromEntries(names.map((name) => [name, process.env[name]]).filter((entry) => entry[1])) };
+}
+
+/** Bản phát hành mang theo bộ điều khiển của chính nó; chạy từ mã nguồn thì lấy trong thư mục workers của kho. */
+function startWorker(root: string): PersistentJsonWorker {
+  const beside = resolve(dirname(fileURLToPath(import.meta.url)), "..", "workers", "desktop-worker.ps1");
+  const script = existsSync(beside) ? beside : resolve(root, "workers", "desktop-worker.ps1");
+  return new PersistentJsonWorker("desktop-apps", "powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", script], root, { env: appEnvironment(), closeMs: 800 });
+}

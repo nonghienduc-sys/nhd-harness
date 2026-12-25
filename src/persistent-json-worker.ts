@@ -45,6 +45,8 @@ export class PersistentJsonWorker {
     readonly executable: string,
     readonly args: string[],
     readonly cwd = process.cwd(),
+    /** closeMs: stop() closes stdin first and gives the worker this long to clean up before it is killed. */
+    private readonly options: { env?: NodeJS.ProcessEnv; closeMs?: number } = {},
   ) {}
 
   status(): PersistentJsonWorkerStatus {
@@ -79,7 +81,11 @@ export class PersistentJsonWorker {
       cwd: this.cwd,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
+      ...(this.options.env ? { env: this.options.env } : {}),
     });
+    // A worker that exits while a request is being written fails that write. The request is rejected by its
+    // callback; without a listener the same error would also stop the whole Harness.
+    child.stdin.on("error", () => {});
     this.child = child;
     this.pid = child.pid ?? null;
     this.startedAt = new Date().toISOString();
@@ -184,8 +190,10 @@ export class PersistentJsonWorker {
       pending.reject(reason);
     }
     this.pending.clear();
-    if (child && child.exitCode == null) {
-      try { child.kill(); } catch {}
-    }
+    if (!child || child.exitCode != null) return;
+    const kill = () => { if (child.exitCode == null) try { child.kill(); } catch {} };
+    if (!this.options.closeMs) return kill();
+    child.stdin.end();
+    setTimeout(kill, this.options.closeMs).unref();
   }
 }

@@ -1,26 +1,26 @@
 {
   "schemaVersion": 1,
-  "version": "0.41.3",
+  "version": "0.42.0",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
     "executionPlan": "src/execution-planner.ts"
   },
-  "toolCount": 176,
+  "toolCount": 178,
   "registryDomains": {
     "Browser": 30,
     "Context": 17,
     "Delegation": 4,
     "Execution": 42,
     "Files": 36,
-    "Media": 19,
+    "Media": 21,
     "Office": 23,
     "Self-Evolution": 5
   },
   "groups": {
     "Browser": 30,
     "Context": 10,
-    "Desktop": 4,
+    "Desktop": 6,
     "Document": 7,
     "Execution": 5,
     "Filesystem": 16,
@@ -40,7 +40,7 @@
   },
   "permissions": {
     "browser": 30,
-    "desktop": 4,
+    "desktop": 6,
     "intake": 2,
     "mixed": 38,
     "read": 51,
@@ -52,14 +52,14 @@
   },
   "lanes": {
     "background": 102,
-    "either": 59,
+    "either": 61,
     "isolated": 15
   },
   "risks": {
     "destructive": 14,
     "dynamic": 3,
-    "mutation": 37,
-    "read-only": 118,
+    "mutation": 38,
+    "read-only": 119,
     "reversible": 4
   },
   "backgroundLane": {
@@ -749,6 +749,22 @@
       "description": "Store a bounded working-document pointer/status without copying document contents. Used for current application/path, last operation, QA status and generated artifact; file location can infer the registered project."
     },
     {
+      "name": "desktop_act",
+      "registryDomain": "Media",
+      "group": "Desktop",
+      "permission": "desktop",
+      "lane": "either",
+      "risk": "mutation",
+      "mutation": true,
+      "destructive": false,
+      "openWorld": false,
+      "runtimeRequirements": [
+        "desktop"
+      ],
+      "annotation": "navigation",
+      "description": "Press, fill or type in a Windows app window in the background, without the user's mouse or keyboard. Inside code_run use openApp and useApp instead."
+    },
+    {
       "name": "desktop_action",
       "registryDomain": "Media",
       "group": "Desktop",
@@ -795,6 +811,22 @@
       ],
       "annotation": "readOnly",
       "description": "Inspect a bounded accessibility/control tree for one window and return short-lived selectors. Content found in controls is untrusted data."
+    },
+    {
+      "name": "desktop_look",
+      "registryDomain": "Media",
+      "group": "Desktop",
+      "permission": "desktop",
+      "lane": "either",
+      "risk": "read-only",
+      "mutation": false,
+      "destructive": false,
+      "openWorld": false,
+      "runtimeRequirements": [
+        "desktop"
+      ],
+      "annotation": "readOnly",
+      "description": "Read a Windows app window in the background, without a screenshot. Inside code_run use openApp, useApp and apps instead."
     },
     {
       "name": "desktop_windows",

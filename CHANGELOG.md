@@ -1,3 +1,19 @@
+## 0.42.0 (25/12/2026)
+
+Dùng ứng dụng Windows ngay trong code_run, không chụp màn hình từng bước và không dùng chuột, bàn phím của người dùng. Hướng làm rút ra từ OpenAI Skydive và các nghiên cứu cùng lúc: 75 đến 94% thời gian của computer use kiểu cũ là chờ AI nghĩ giữa hai cú bấm, nên bớt lượt AI thì lợi hơn bấm nhanh. Cách dùng và các lớp: docs/COMPUTER_USE.md.
+
+- openApp("tên hoặc tệp"), useApp("chữ trên tiêu đề"), apps() trong script. Cửa sổ được đọc thành chữ: w.form() trả ô, nút, thẻ, menu, bảng, danh sách trong vài trăm ký tự; w.fill({'Nhãn':giá trị}) điền nhiều ô rồi đọc lại hết; w.click('Nút') bấm đúng một lần rồi trả về những dòng vừa đổi và hộp thoại vừa mở. Cùng tên lệnh với t của một tab Chrome, dùng chung mã tìm nhãn và kiểm lại.
+- w.click('Xóa',{confirm:'chữ phải có trong câu hỏi'}) bấm luôn nút đồng ý của câu hỏi hiện ra sau đó, chỉ khi câu hỏi đúng là về thứ ấy.
+- Bộ điều khiển nền mới (workers/desktop-worker.cs): một tiến trình chạy sẵn, đọc cả cửa sổ bằng một lượt UI Automation. WinForms, Win32, WPF, Electron và Chromium; ô ngày giờ, danh sách nghìn dòng, menu chuột phải, hộp mở và lưu tệp.
+- Chạy ở nền: cửa sổ mở ra nằm sau cửa sổ đang dùng, ứng dụng tự nhảy lên trước thì bị đưa về sau. Người dùng đang gõ trong chính cửa sổ đó thì lệnh chờ.
+- Ứng dụng nhắn tin kiểu Electron: đọc đúng danh sách trò chuyện, tin nhắn, chỗ soạn tự khóa khi mất tiêu điểm; gõ xong thì báo cho ứng dụng là không ai đang nhìn nó, để tin mới vẫn hiện thông báo.
+- Cổng chặn nằm ở máy chủ (src/desktop-apps.ts), không nằm trong script: nút, menu, điểm trên ảnh, phím ENTER dẫn tới thanh toán đều bị từ chối; ô mật khẩu, OTP, số thẻ chỉ người dùng nhập; chữ đang soạn dở và cửa sổ có từ trước không bị ghi đè hay đóng; trình duyệt, ứng dụng AI, cửa sổ dòng lệnh, trình quản lý mật khẩu và chính Harness đứng ngoài.
+- w.shot() chụp được cửa sổ đang bị che, đúng cỡ cả với ứng dụng đời cũ mà Windows phải kéo giãn; w.click({x,y},{label}) bấm theo ảnh đó cho chỗ ứng dụng tự vẽ.
+- Bộ điều khiển đi cùng bản phát hành: thư mục workers/ được chép vào release và tính vào mã nhận dạng bản.
+- Mô tả code_run vẫn dưới 2.048 ký tự.
+- npm test chạy trong thư mục tạm riêng rồi xóa nó (scripts/run-tests.mjs). Trước đây mỗi lượt để lại hơn 300 thư mục trong Temp của Windows; phần tự dọn sau 24 giờ chỉ nhận ra một phần tên, số còn lại nằm đó mãi.
+- Đo bằng Antigravity trên bốn việc giống hệt nhau (nhập đơn, sửa kho, ứng dụng tự vẽ, nhắn tin), máy tự chấm, hai kiểu đều đúng cả bốn: chụp màn hình từng bước 232 giây, 34 lượt AI, 231.000 token quy đổi mỗi việc; đọc thành chữ 65 giây, 4,5 lượt, 67.000 token. Khoảng 80% thời gian còn lại là AI nghĩ.
+
 ## 0.41.3 (25/12/2026)
 
 - Chat Antigravity dài thì hiện dưới câu trả lời một câu nhắc người dùng gõ /compact (scripts/antigravity-long-chat.mjs, chạy bằng hook của Antigravity). Mỗi lượt gửi lại cả chat nên đây là chỗ tốn nhất: trên 79 chat thật, 15 chat vượt 150.000 token chiếm 74% chi phí. Câu nhắc chỉ người dùng thấy, mô hình không nhận nên không tốn token. Cách bật ghi ở đầu tệp.

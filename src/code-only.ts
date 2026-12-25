@@ -66,7 +66,7 @@ export function codeOnlyTools<T extends { name: string; description?: string }>(
   const inner = tools.filter(tool => !exposed.has(tool.name)).map(tool => tool.name);
   return tools.filter(tool => exposed.has(tool.name)).map(tool => {
     if (tool.name === "code_run") return { ...tool, description:
-      "The only way to use the NHD tools on the user's Windows PC: files, terminal, Python, Office, PDF, web, the user's Chrome. " + (tool.description ?? "") };
+      "The only way to use the user's Windows PC: files, terminal, Office, PDF, web, Chrome, any Windows app. " + (tool.description ?? "") };
     if (tool.name === "tool_describe") {
       const head = "Parameters and results of the NHD tools that the code_run description does not show. Call them inside code_run: ";
       return { ...tool, description: head + codeOnlyIndex(inner, MAX_INDEX_CHARS - head.length) };

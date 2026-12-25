@@ -341,7 +341,7 @@ function failures(calls: CodeRunCall[] | undefined, returned = false): string {
 /** Lệnh đã chạy xong trước khi hỏng: chạy lại mà không xem là gửi hai lần. */
 function finished(calls: CodeRunCall[] | undefined, counted: Record<string, number> = {}): string {
   const groups = new Map<string, number>(Object.entries(counted));
-  for (const c of calls ?? []) if (c.status === "ok") groups.set(c.name, (groups.get(c.name) ?? 0) + 1);
+  for (const c of calls ?? []) if (c.status === "ok") groups.set(c.note ?? c.name, (groups.get(c.note ?? c.name) ?? 0) + 1);
   return groups.size ? `[already done before this error] ${[...groups].slice(0, 12).map(([k, n]) => n > 1 ? `${k} ×${n}` : k).join(", ")}` : "";
 }
 

@@ -8,6 +8,7 @@ import type { ScreenService } from "./screen.js";
 import type { ProjectService } from "./project.js";
 import type { DocumentService } from "./document.js";
 import type { DesktopService } from "./desktop.js";
+import type { DesktopAppService } from "./desktop-apps.js";
 import type { IntakeService } from "./intake.js";
 import type { PdfService } from "./pdf.js";
 import type { DesktopIntakeWorkflow } from "./desktop-intake.js";
@@ -46,6 +47,7 @@ export type WorkstationRuntime = Readonly<{
   projects: ProjectService;
   documents: DocumentService;
   desktop: DesktopService;
+  desktopApps?: DesktopAppService;
   intake: IntakeService;
   pdf: PdfService;
   desktopIntake: DesktopIntakeWorkflow;

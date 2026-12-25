@@ -45,9 +45,12 @@ function treeHash(root, files) {
   return hash.digest('hex');
 }
 
+const workerFiles = root => listFiles(join(root, 'workers'), p => /\.(?:cs|ps1|py)$/i.test(p));
+
 export function deploymentHash(root) {
   const files = [
     ...listFiles(join(root, 'dist'), p => /\.(?:js|json)$/i.test(p)),
+    ...workerFiles(root),
     join(root, 'package.json'),
   ].filter(existsSync);
   if (!files.length) throw new Error(`Release payload has no hashable files: ${root}`);
@@ -58,6 +61,7 @@ export function sourceHash(root) {
   const files = [
     ...listFiles(join(root, 'src'), p => /\.ts$/i.test(p)),
     ...listFiles(join(root, 'office'), p => /\.(?:py|ps1)$/i.test(p)),
+    ...workerFiles(root),
     join(root, 'package.json'),
     join(root, 'tsconfig.json'),
   ].filter(existsSync);
@@ -155,6 +159,8 @@ export function materializeWorkspaceRelease(root = DEFAULT_ROOT, options = {}) {
   ensureDir(temp);
   try {
     cpSync(join(root, 'dist'), join(temp, 'dist'), { recursive: true, force: false, errorOnExist: true });
+    // dist/desktop-apps.js and its worker speak one protocol: a rollback must bring the pair back.
+    if (existsSync(join(root, 'workers'))) cpSync(join(root, 'workers'), join(temp, 'workers'), { recursive: true });
     copyFileSync(join(root, 'package.json'), join(temp, 'package.json'));
     const runtimeManifest = join(root, 'runtime', 'deployment-manifest.json');
     if (existsSync(runtimeManifest)) {

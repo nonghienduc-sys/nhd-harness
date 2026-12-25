@@ -67,7 +67,7 @@ export const BACKGROUND_LANE_FORBIDDEN = Object.freeze([
 
 const EVOLUTION_MUTATIONS = new Set(["self_evolution_record_feedback", "self_evolution_propose", "self_evolution_feedback"]);
 // v0.24.15: facades whose op set includes a mutating member (members keep their own metadata).
-const FACADE_MUTATIONS = new Set(["isolated_browser_act", "isolated_agent_control", "screen_capture", "project_open", "execution_control"]);
+const FACADE_MUTATIONS = new Set(["desktop_act", "isolated_browser_act", "isolated_agent_control", "screen_capture", "project_open", "execution_control"]);
 const PROJECT_PARTIAL_TOOLS = new Set(["project_open", "project_memory", "project_decision", "project_sources", "project_snapshot"]);
 const WRITE_TOOLS = new Set([
   "fs_preview_write", "fs_preview_move", "fs_preview_delete", "fs_append", "fs_delete_many",
