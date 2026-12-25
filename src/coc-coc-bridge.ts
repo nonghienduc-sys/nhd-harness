@@ -321,7 +321,7 @@ export class CocCocBridgeService {
     return tab?.browserId || "legacy";
   }
   /** Chạy fn khi tới lượt gõ/bấm thật của trình duyệt này. debugger_busy lúc chưa gõ gì thì thử lại một lần. */
-  private inInputLane<T>(tabId: unknown, what: string, taskRunId: string | undefined, fn: () => Promise<T>): Promise<T> {
+  private inInputLane<T>(tabId: unknown, what: string, taskRunId: string | undefined, fn: () => Promise<T>, typing = false): Promise<T> {
     const owner = this.callerOwner(taskRunId);
     const label = `${owner ? describeOwner(owner) : "lệnh không tên"} (${what}, tab ${Number(tabId)})`;
     return this.inputLanes.run(this.laneKey(tabId), label, async () => {
@@ -332,7 +332,7 @@ export class CocCocBridgeService {
         await new Promise(resolve => setTimeout(resolve, 1500));
         return fn();
       }
-    });
+    }, owner ?? (what === "tab_open" ? undefined : `tab ${Number(tabId)}`), typing);
   }
   /** v0.24.82 composer draft guard: live settings getter (config.composerDraftGuard) and the last harness fill per tab. */
   composerDraftGuardSettings: () => ComposerDraftGuardSettings | null | undefined = () => undefined;
@@ -792,6 +792,8 @@ export class CocCocBridgeService {
     for (const [key, selector] of this.selectors) if (selector.tabId === tabId) this.selectors.delete(key);
     for (const command of this.commands.values()) {
       if (command.tabId !== tabId) continue;
+      // Lệnh nền (mở, liệt kê, chụp hay đóng một tab khác) chỉ mượn tab này làm đường đi: Tiện ích vẫn làm và vẫn trả lời.
+      if ((command.type === "browser_command" || command.type === "screenshot") && command.payload.tabId !== command.nativeTabId) continue;
       const waiter = this.waiters.get(command.id);
       if (waiter) {
         clearTimeout(waiter.timer);
@@ -1237,7 +1239,7 @@ export class CocCocBridgeService {
 
   private realAction(input: { action: string; selectorId?: string; tabId?: number; browser?: string; value?: string; key?: string; taskRunId?: string; xRatio?: number }) {
     const tabId = input.selectorId ? this.selectors.get(input.selectorId)?.tabId ?? input.tabId : input.tabId;
-    return this.inInputLane(tabId, input.action, input.taskRunId, () => this.realActionNow(input));
+    return this.inInputLane(tabId, input.action, input.taskRunId, () => this.realActionNow(input), input.action !== "click");
   }
   private async realActionNow(input: { action: string; selectorId?: string; tabId?: number; browser?: string; value?: string; key?: string; taskRunId?: string; xRatio?: number }) {
     const key = String(input.key ?? "").toUpperCase();

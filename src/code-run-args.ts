@@ -43,6 +43,7 @@ const ALIASES: Record<string, Record<string, string>> = {
 
 const VALUE_ALIASES: Record<string, Record<string, Record<string, unknown>>> = {
   coc_coc_inspect: { op: { controls: "inspect" } },
+  coc_coc_tab: { action: { new: "open", create: "open" } },
 };
 
 /** Khóa thừa nhưng không làm sai kết quả, nên không cần báo. */

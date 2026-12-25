@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { extname, basename } from "node:path";
 import { createHash } from "node:crypto";
 import ExcelJS from "exceljs";
+import { loadPdfJs } from "../pdf-js.js";
 
 export type DongChuan = {
   ngay: string | null; so_ct: string | null; ky_hieu: string | null;
@@ -392,7 +393,7 @@ async function bangExcel(path: string): Promise<unknown[][][]> {
 
 async function xmlDinhKemPdf(buf: Buffer): Promise<{ ten: string; text: string } | null> {
   try {
-    const pdfjs: any = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const pdfjs: any = await loadPdfJs();
     const doc = await pdfjs.getDocument({ data: new Uint8Array(buf), isEvalSupported: false, useSystemFonts: false, verbosity: 0 }).promise;
     try {
       const att = await doc.getAttachments();

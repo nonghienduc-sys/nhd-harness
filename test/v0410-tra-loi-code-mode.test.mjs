@@ -286,8 +286,16 @@ test("mỗi lời mách chỉ nói một lần cho một chat", () => {
   const inspect = "const r = await tools.coc_coc_inspect({tab_id:1,browser:'c'});", act = `${inspect} await tools.coc_coc_click({tab_id:1,browser:'c',selector_id:r.controls[0].selectorId});`;
   assert.equal(hintFor("chat-g", { code: inspect }, seen(1)), null);
   assert.equal(hintFor("chat-g", { code: `${act} await t.click('Lưu')` }, seen(1)), null);
+  // Script sửa một tệp hướng dẫn có nhắc tên các công cụ này thì không phải đang bấm tay.
+  assert.equal(hintFor("chat-g", { code: "s = s.replace('coc_coc_inspect rồi coc_coc_click', 'script có sẵn')", lang: "py" }, seen(1)), null);
   assert.match(hintFor("chat-g", { code: act }, seen(1)), /^No selectors needed: .*t\.fill\(\{'Label':value\}\)/);
   assert.equal(hintFor("chat-g", { code: act }, seen(1)), null);
+  // Chở cả tệp bằng base64, liền một mạch hay ngắt 76 ký tự một dòng: chỉ cách khỏi phải tự viết ra. Mã thường, đường dẫn dài thì thôi.
+  const b64 = "iVBORw0KGgo+/9z".repeat(300), lines = b64.match(/.{76}/g).join("\n");
+  assert.match(hintFor("chat-h", { code: `open('a.png','ab').write(b64decode('${b64}'))`, lang: "py" }, seen(1)), /^Base64 makes you type the whole file.*device_commit_files it into any folder that get_device_info lists as connected/);
+  assert.equal(hintFor("chat-h", { code: b64 }, seen(1)), null);
+  assert.match(hintFor("chat-i", { code: `const a = \`${lines}\`` }, seen(1)), /^Base64/);
+  assert.equal(hintFor("chat-k", { code: `await tools.fs_read({path:"D:/Thu_Muc_Lam_Viec_Chung/${"thu-muc/".repeat(9)}"});\n`.repeat(60) }, seen(1)), null);
 });
 
 test("last() giữ ba lượt gần nhất của đúng chat đó, quá một giờ thì thôi", () => {
@@ -384,6 +392,7 @@ test("mô tả code_run mang luật mở đầu, được nạp sẵn và không
   assert.deepEqual(tool.inputSchema.properties.lang.enum, ["js", "py", "ps"]);
   const guide = SERVER_INSTRUCTIONS_FOR({ accessMode: OPEN, codeOnly: { enabled: true }, scratchRoot: "D:\\Mot_Thu_Muc_Kha_Dai_Tren_May\\_tmp\\viec" }, true);
   assert.ok(guide.length <= 4_096, `Claude Code cắt ở 4.096 ký tự, đang là ${guide.length}`);
+  assert.match(guide, /cloud sandbox: device_commit_files, never typed base64/);
   const about = await call("tool_describe", { names: ["fs_edit", "khong_co"] });
   assert.match(about.text, /fs_edit/);
   assert.match(about.text, /edits/);

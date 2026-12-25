@@ -9,6 +9,7 @@ import { IntakeService } from "./intake.js";
 import { OcrDispatcher, RequestedOcrEngine, RenderedOcrImage, OcrResult } from "./ocr.js";
 import { joinOcrPages, OcrPageReader, OCR_DEFAULT_SECONDS, OCR_MAX_PAGES_PER_CALL } from "./pdf-ocr-pages.js";
 import { PersistentJsonWorker } from "./persistent-json-worker.js";
+import { loadPdfJs } from "./pdf-js.js";
 import { pdfItemsToText } from "./pdf-text.js";
 
 import { resolveNhdPython } from "./python-runtime.js";
@@ -284,7 +285,7 @@ export class PdfService {
     if (existing) { this.documents.delete(path); try { void existing.document.destroy?.(); } catch {} }
     const bytes = readFileSync(path);
     const hash = createHash("sha256").update(bytes).digest("hex");
-    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const pdfjs = await loadPdfJs();
     const document = await pdfjs.getDocument({ data: new Uint8Array(bytes), useSystemFonts: true }).promise;
     const entry: PdfCacheEntry = { path, size: stat.size, mtimeMs: stat.mtimeMs, hash, document, pages: new Map() };
     boundedSet(this.documents, path, entry, 8, (evicted) => { try { void evicted.document.destroy?.(); } catch {} });

@@ -58,40 +58,64 @@ export class TabOwnership {
   }
 }
 
-/** Hàng chờ FIFO cho thao tác thật, mỗi trình duyệt một hàng. */
+type LaneTurn = { who?: string; go: () => void };
+type Lane = { holder?: { label: string; since: number }; waiting: LaneTurn[]; kept?: { who: string; from: number; until: number }; timer?: NodeJS.Timeout };
+
+/**
+ * Hàng chờ FIFO cho thao tác thật, mỗi trình duyệt một hàng.
+ * Phím gõ liền tay của một việc được đi liền nhau (0.41.3): sau mỗi phím, hàng giữ chỗ burstGapMs cho lệnh kế
+ * tiếp của đúng việc đó. Ô giờ của Facebook nhận từng số một, chậm vài giây giữa hai số thì nó coi như gõ lại:
+ * ngày 25/12 gõ 11:30 ra 11:00 vì một cú bấm 7,5 giây của việc khác chen vào giữa số 3 và số 0.
+ */
 export class InputLanes {
-  private readonly tails = new Map<string, Promise<void>>();
-  private readonly holders = new Map<string, { label: string; since: number }>();
-  constructor(public waitMs = 45_000, private readonly now = () => Date.now()) {}
+  private readonly lanes = new Map<string, Lane>();
+  /** Một chuỗi phím chỉ bắt việc khác chờ tối đa maxBurstMs, sau đó tới lượt người đứng đầu hàng. */
+  constructor(public waitMs = 45_000, private readonly now = () => Date.now(), public burstGapMs = 1_500, public maxBurstMs = 10_000) {}
 
-  holder(key: string) { return this.holders.get(key); }
+  holder(key: string) { return this.lanes.get(key)?.holder; }
 
-  async run<T>(key: string, label: string, fn: () => Promise<T>): Promise<T> {
-    const previous = this.tails.get(key) ?? Promise.resolve();
-    let done!: () => void;
-    const mine = new Promise<void>(resolve => { done = resolve; });
-    const tail = previous.then(() => mine);
-    this.tails.set(key, tail);
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      await Promise.race([
-        previous,
-        new Promise<void>((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), this.waitMs); }),
-      ]);
-    } catch {
-      // Bỏ lượt: người sau vẫn phải chờ người trước mình, nên nối tiếp vào previous.
-      const held = this.holders.get(key);
-      done();
-      throw new Error(`ban_phim_that_dang_ban: ${held ? `${held.label} đang gõ/bấm thật từ ${Math.round((this.now() - held.since) / 1000)} giây trước` : "luồng khác đang gõ/bấm thật"}; ` +
-        `đã chờ ${Math.round(this.waitMs / 1000)} giây. Chưa gõ, chưa bấm gì. Thử lại sau ít phút.`);
-    } finally { if (timer) clearTimeout(timer); }
-    this.holders.set(key, { label, since: this.now() });
+  async run<T>(key: string, label: string, fn: () => Promise<T>, who?: string, typing = false): Promise<T> {
+    let lane = this.lanes.get(key);
+    if (!lane) this.lanes.set(key, lane = { waiting: [] });
+    const mine = lane;
+    let from = 0;
+    await new Promise<void>((resolve, reject) => {
+      const turn: LaneTurn = { who, go: () => {
+        clearTimeout(timer);
+        const since = this.now();
+        from = mine.kept && mine.kept.who === who ? mine.kept.from : since;
+        mine.holder = { label, since };
+        resolve();
+      } };
+      const timer = setTimeout(() => {
+        // Bỏ lượt: rời hàng, người sau vẫn chờ đúng thứ tự.
+        mine.waiting.splice(mine.waiting.indexOf(turn), 1);
+        const held = mine.holder;
+        reject(new Error(`ban_phim_that_dang_ban: ${held ? `${held.label} đang gõ/bấm thật từ ${Math.round((this.now() - held.since) / 1000)} giây trước` : "luồng khác đang gõ/bấm thật"}; ` +
+          `đã chờ ${Math.round(this.waitMs / 1000)} giây. Chưa gõ, chưa bấm gì. Thử lại sau ít phút.`));
+      }, this.waitMs);
+      mine.waiting.push(turn);
+      this.next(key, mine);
+    });
     try { return await fn(); }
     finally {
-      this.holders.delete(key);
-      done();
-      if (this.tails.get(key) === tail) this.tails.delete(key);
+      const now = this.now();
+      if (!mine.waiting.length) from = now; // chưa ai phải chờ chuỗi phím này
+      mine.holder = undefined;
+      mine.kept = typing && who !== undefined && now - from < this.maxBurstMs ? { who, from, until: now + this.burstGapMs } : undefined;
+      this.next(key, mine);
     }
+  }
+
+  private next(key: string, lane: Lane) {
+    clearTimeout(lane.timer);
+    if (lane.holder) return;
+    const left = lane.kept ? lane.kept.until - this.now() : 0;
+    if (left <= 0) lane.kept = undefined;
+    if (!lane.waiting.length) { if (!lane.kept) this.lanes.delete(key); return; }
+    const i = lane.kept ? lane.waiting.findIndex(turn => turn.who === lane.kept!.who) : 0;
+    if (i >= 0) lane.waiting.splice(i, 1)[0].go();
+    else lane.timer = setTimeout(() => this.next(key, lane), left);
   }
 }
 export const describeOwner = shown;

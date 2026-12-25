@@ -186,6 +186,16 @@ export function restartBlockers(root = ROOT, { now = new Date(), emergency = '',
   return blockers;
 }
 
+/**
+ * 25/12/2026: chạy bộ thử lúc đang xuất phim làm máy cạn bộ nhớ, phim đứng ở khung 840 trên 3.966 rồi phải xuất lại từ đầu.
+ * Bộ xuất ghi sổ mỗi 60 khung và tự bỏ phim đứng 20 phút, nên sổ cũ hơn 25 phút là phim đã dừng.
+ */
+export function testBlockers(root = ROOT, now = Date.now()) {
+  const { videoQueueDir } = loadConfig(root);
+  const film = videoQueueDir ? readVideos(videoQueueDir).find(v => ['dang_xuat', 'dang_ghep'].includes(v.trang_thai) && now - v.sua_luc < 25 * 60_000) : undefined;
+  return film ? [`Đang xuất phim ${film.phim} (${film.khung}/${film.so_khung} khung). Chạy đủ bộ thử lúc này làm máy cạn bộ nhớ và phim đứng giữa chừng. Chờ hàng đợi trống, hoặc chỉ chạy tệp cần thử bằng node --test.`] : [];
+}
+
 /** Lượt code_run đang chạy trên harness hiện tại. Không hỏi được (harness đang tắt) thì coi như không có. */
 export async function runningCodeRuns(port = 39100) {
   try {
@@ -306,6 +316,7 @@ const HELP = `node scripts/harness-guard.mjs <lệnh>
   luu --ai "Claude" [--tieu_de ".."] [--ky "dòng cuối"]  quét rồi commit tại chỗ, không push
   khoi_dong [--ai ".."] [--khan "lý do"] [--cho 180] kiểm điều kiện khởi động lại, gồm lượt code_run đang chạy (mã thoát 1: chưa được)
   thu                                   thử 3 việc mẫu sau khởi động
+  duoc_thu                              npm test hỏi trước khi chạy (mã thoát 1: đang xuất phim; NHD_TEST_KHI_XUAT_PHIM=1 để vẫn chạy)
   trang                                 ghi lại trang tình hình`;
 
 async function cli() {
@@ -336,7 +347,10 @@ async function cli() {
     if (text('khan')) log(root, 'khoi_dong_khan', { ly_do: oneLine(args.khan), blockers });
     if (blockers.length) { console.error(blockers.join('\n')); process.exitCode = 1; } else console.log('Khởi động lại được.');
   } else if (command === 'thu') { const r = await smoke(root); console.log(JSON.stringify(r, null, 2)); if (!r.ok) process.exitCode = 1; }
-  else if (command === 'trang') console.log(writeStatusPage(root) ?? 'Chưa cấu hình statusPage.');
+  else if (command === 'duoc_thu') {
+    const blockers = process.env.NHD_TEST_KHI_XUAT_PHIM === '1' ? [] : testBlockers(root);
+    if (blockers.length) { console.error(blockers.join('\n')); process.exitCode = 1; }
+  } else if (command === 'trang') console.log(writeStatusPage(root) ?? 'Chưa cấu hình statusPage.');
   else { console.log(HELP); if (command !== 'help') process.exitCode = 2; }
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) cli().catch(error => { console.error(error.message); process.exitCode = 1; });

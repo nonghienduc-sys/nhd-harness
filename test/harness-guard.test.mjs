@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { autoCommit, fileHeld, inWindow, readLock, releaseLock, restartBlockers, scanDiff, scanLine, statusText, takeLock, writeStatusPage } from '../scripts/harness-guard.mjs';
+import { autoCommit, fileHeld, inWindow, readLock, releaseLock, restartBlockers, scanDiff, scanLine, statusText, takeLock, testBlockers, writeStatusPage } from '../scripts/harness-guard.mjs';
 
 const NIGHT = new Date(2026, 0, 5, 23, 0), DAY = new Date(2026, 0, 5, 14, 0);
 function workspace(t) {
@@ -33,6 +33,21 @@ test('edit lock admits one AI and only its owner releases it', t => {
   put('runtime/harness-edit-lock.json', JSON.stringify({ ai: 'A', viec: 'old', luc: new Date(Date.now() - 7 * 3_600_000).toISOString() }));
   assert.throws(() => takeLock(root, 'B', 'fix y'), /thay_khoa_cu/);
   assert.equal(takeLock(root, 'B', 'fix y', { takeStale: true }).ai, 'B');
+});
+
+test('the full test run waits while a film is being exported, not for one that waits or died', t => {
+  const { root, put } = workspace(t);
+  const film = (trang_thai, khung = 840) => put('video/_hang_doi/x.json', JSON.stringify({ phim: 'x', trang_thai, khung, so_khung: 3966 }));
+  assert.deepEqual(testBlockers(root), []);
+  for (const state of ['cho', 'xong', 'loi']) { film(state); assert.deepEqual(testBlockers(root), [], state); }
+  film('dang_xuat');
+  assert.match(testBlockers(root)[0], /Đang xuất phim x \(840\/3966 khung\)/);
+  assert.deepEqual(testBlockers(root, Date.now() + 26 * 60_000), []);
+  const ask = env => execFileSync(process.execPath, [join(import.meta.dirname, '..', 'scripts', 'harness-guard.mjs'), 'duoc_thu', '--root', root], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, NHD_TEST_KHI_XUAT_PHIM: '', ...env } });
+  assert.throws(() => ask({}), error => error.status === 1 && /Đang xuất phim x/.test(error.stderr));
+  assert.equal(ask({ NHD_TEST_KHI_XUAT_PHIM: '1' }), '');
+  put('runtime/harness-guard.json', '{}');
+  assert.equal(ask({}), '');
 });
 
 test('auto-commit needs a version change and leaves the index alone when a scan fails', t => {

@@ -110,6 +110,7 @@ test("code_run: quá giờ thì nói rõ đang kẹt ở đâu; wait dài hơn p
   assert.equal(shortWait.value, "da_cho");
 });
 
+// wait(200): lệnh gọi rồi thoát ngay có thể chưa kịp bắt đầu khi lá thư "done" tới, còn bài này đo hàng đợi khi bốn lệnh đang chạy.
 for (const early of [false, true]) {
   test("code_run stops queued calls on " + (early ? "early return" : "timeout"), async () => {
     const { promise, resolve } = Promise.withResolvers();
@@ -117,7 +118,7 @@ for (const early of [false, true]) {
     const r = await runCodeScript({ timeoutMs: early ? 10000 : 1500, code: `
       await tools.ro_first({});
       const pending = Array.from({ length: 7 }, (_, i) => tools.ro_hold({ i }));
-      ${early ? "return 1;" : "await Promise.all(pending);"}
+      ${early ? "await wait(200); return 1;" : "await Promise.all(pending);"}
     ` }, deps);
     resolve(ok({}));
     await sleep(50);

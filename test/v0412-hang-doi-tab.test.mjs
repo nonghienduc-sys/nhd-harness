@@ -21,7 +21,7 @@ function extension(t) {
       onRemoved: event(), onUpdated: event(), onActivated: event(), onCreated: event(),
       query: async query => query.active ? [other] : [tab, other], get: async id => ({ ...(id === 42 ? other : tab) }), update: async () => tab,
       sendMessage: async (id, message) => { sent.push([id, message.command.id]); return hung && id === 41 ? new Promise(() => {}) : { id: message.command.id, ok: true, result: { text: 'đọc được' } }; },
-      remove: async id => { removed.push(id); },
+      remove: async id => { removed.push(id); }, create: async ({ url }) => ({ ...other, id: 43, url }),
     },
     windows: { get: async id => ({ id, type: 'normal', incognito: false }) },
     scripting: { executeScript: async () => hung ? new Promise(() => {}) : [{ result: false }] },
@@ -66,6 +66,14 @@ test('tab treo không giữ tab khác lại', async t => {
   const f = extension(t);
   await f.queue('doc', 'snapshot'); await f.queue('doc-khac', 'snapshot', {}, 42);
   assert.equal(f.answers.get('doc-khac').ok, true);
+});
+
+test('mở tab và liệt kê tab không xếp sau lệnh đang chạy của tab được mượn làm đường đi', async t => {
+  const f = extension(t);
+  await f.queue('doc', 'snapshot');
+  await f.queue('mo', 'browser_command', { action: 'create_tab', url: 'https://example.test/moi' });
+  await f.queue('liet-ke', 'browser_command', { action: 'list_tabs' });
+  assert.equal(f.answers.get('mo')?.ok, true); assert.equal(f.answers.get('liet-ke')?.ok, true);
 });
 
 test('Tiện ích tự nạp bản mới sau khi lệnh treo hết thời gian, không nạp giữa chừng', async t => {

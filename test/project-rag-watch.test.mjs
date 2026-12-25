@@ -125,13 +125,13 @@ const watched = async (names, manifest = () => []) => {
 };
 
 test("đồng bộ: tệp đã có trong chỉ mục và chưa đổi thì không kiểm đường dẫn lại, tệp đã đổi hay mới thì kiểm rồi nạp", async () => {
-  const names = ["a.md", "docs/b.json", "docs/sau/c.txt", "anh/1.png", "anh/2.mp4", "_tmp/d.md", ".git/e.md", "docs/~$f.docx"];
-  const listed = root => ["a.md", "docs/b.json", "docs/mat.md"].map(name => { const s = statSync(join(root, name), { throwIfNoEntry: false }); return { source: join(root, name), size_bytes: s?.size ?? 1, modified_ms: s?.mtimeMs ?? 1 }; });
+  const names = ["a.md", "docs/b.json", "docs/sau/c.txt", "anh/1.png", "anh/2.mp4", "_tmp/d.md", ".git/e.md", "docs/~$f.docx", "docs/_tmp_2512/g.md", "docs/_tmp/moi.md"];
+  const listed = root => ["a.md", "docs/b.json", "docs/mat.md", "docs/_tmp_2512/g.md"].map(name => { const s = statSync(join(root, name), { throwIfNoEntry: false }); return { source: join(root, name), size_bytes: s?.size ?? 1, modified_ms: s?.mtimeMs ?? 1 }; });
   const it = await watched(names, listed);
   try {
     assert.deepEqual([...new Set(it.done.checked)], ["docs/sau/c.txt"], "mỗi lần kiểm tốn khoảng 2 ms đọc đĩa trên Windows; cả nghìn tệp là Harness đứng");
     assert.deepEqual(it.done.ingested, ["docs/sau/c.txt"]);
-    assert.deepEqual(it.done.removed, ["docs/mat.md"], "tệp không còn thì vẫn được gỡ khỏi chỉ mục");
+    assert.deepEqual(it.done.removed, ["docs/mat.md", "docs/_tmp_2512/g.md"], "tệp không còn, và tệp nháp lỡ nạp từ trước, được gỡ khỏi chỉ mục");
     it.reset(); writeFileSync(join(it.root, "a.md"), "nội dung mới, dài hơn", "utf8");
     await it.report(["change", "a.md"]);
     assert.deepEqual([it.done.synced, it.done.ingested], [0, ["a.md"]], "sửa một tệp chỉ nạp lại đúng tệp đó");
@@ -139,9 +139,9 @@ test("đồng bộ: tệp đã có trong chỉ mục và chưa đổi thì khôn
 });
 
 test("theo dõi: chỉ thư mục mới hoặc đổi tên mới phải quét lại; thư mục loại trừ, tệp tạm và kho chỉ mục thì không", async () => {
-  const it = await watched(["docs/a.md", "docs/moi/b.md", "_tmp/viec/x.md", ".nhd/rag/semantic.db"]);
+  const it = await watched(["docs/a.md", "docs/moi/b.md", "_tmp/viec/x.md", "docs/phim/_tmp_2512/y.md", ".nhd/rag/semantic.db"]);
   try {
-    it.reset(); await it.report(["change", "docs"], ["rename", "_tmp/viec"], ["change", "_tmp"], ["rename", ".nhd/rag"], ["change", ".nhd/rag/semantic.db"]);
+    it.reset(); await it.report(["change", "docs"], ["rename", "_tmp/viec"], ["change", "_tmp"], ["rename", "docs/phim/_tmp_2512"], ["change", "docs/phim/_tmp_2512/y.md"], ["rename", ".nhd/rag"], ["change", ".nhd/rag/semantic.db"]);
     assert.deepEqual(it.done, { checked: [], synced: 0, removed: [], ingested: [] });
     await it.report(["rename", "docs/a.json.tmp"], ["rename", "docs/khung_001.png"], ["rename", "docs/thu_muc_da_xoa"]);
     assert.deepEqual(it.done.removed, [], "tệp không thể có trong chỉ mục thì đừng gọi Python để gỡ");

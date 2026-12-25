@@ -1,3 +1,16 @@
+## 0.41.3 (25/12/2026)
+
+- Hai việc cùng dùng Chrome không còn chen vào chữ của nhau. Mỗi phím gõ thật là một lệnh riêng nên việc khác bấm được vào giữa hai phím: sáng 25/12 script hẹn bài gõ 11:30 ra 11:00 vì một cú bấm 7,5 giây của việc khác chen giữa số 3 và số 0 (script đọc lại thấy sai nên tự dừng, không hẹn nhầm). Nay sau mỗi phím, hàng gõ giữ chỗ 1,5 giây cho phím kế tiếp của đúng việc đó; việc khác chờ tối đa 10 giây rồi vẫn tới lượt. Từ 10/12 có 155 phút hai việc cùng gõ hay bấm thật.
+- Chụp trang, mở tab, liệt kê tab không còn hỏng khi việc khác đóng một tab. Các lệnh này mượn đường của một tab bất kỳ đang mở; tab đó đóng thì lệnh báo "tab closed before the DOM command completed" dù Tiện ích vẫn làm xong. Tiện ích 0.5.49 cũng không bắt lệnh mở và liệt kê tab chờ sau lệnh đang chạy của tab cho mượn đường.
+- brain_start đưa trọn phần "Hay sai ở đâu" của quy trình. Việc tự học mỗi đêm chèn lên đầu một dòng lỗi mới chọn theo tên công cụ, thường không dính gì tới việc đang làm: ở 14 trên 26 quy trình dòng đó chiếm khoảng 210 trên 300 ký tự, còn điều hay sai bị cắt giữa chữ.
+- Tệp làm trong máy ảo của Claude được gửi thẳng sang máy thay vì gõ lại thành base64. Từ 10/12 có 129 script gõ kiểu đó; riêng 13 lượt dựng phim 3D ngày 22 và 23/12 gõ 402.000 ký tự, khoảng 300.000 token đầu ra, và có lần sai một ký tự phải dò lại. Hướng dẫn máy chủ nay dặn trước: dùng device_commit_files vào một thư mục đã nối với phiên. Script base64 đầu tiên của mỗi chat cũng được mách cách đó: thư mục đã nối nào cũng nhận được, rồi chép sang chỗ cần.
+- npm test không chạy khi máy đang xuất phim. Sáng 25/12 bộ thử chạy cùng lúc làm máy cạn bộ nhớ ảo, phim đứng giữa chừng và phải xuất lại từ đầu. Cần chạy gấp thì đặt NHD_TEST_KHI_XUAT_PHIM=1.
+- Mô tả code_run gửi cho Claude dài 2.096 ký tự từ bản 0.41.1, quá mức 2.048 nên có thể mất phần đuôi là danh sách script đã lưu. Nay rút lời, dài nhất 2.047.
+- Tệp PDF đầu tiên sau khi khởi động không còn làm cả Harness đứng. Thư viện đọc PDF nạp lần đầu ngay trên luồng chính: sáng 25/12, lúc máy đang xuất phim, một tệp 190 KB bắt mọi AI chờ 4,4 giây. Nay Harness nạp sẵn một phút sau khi khởi động (src/pdf-js.ts).
+- Chỉ mục tài liệu bỏ qua thư mục nháp _tmp ở mọi tầng, không chỉ ở tầng đầu của dự án. Có dự án 299 trên 1.474 tệp trong chỉ mục là tệp nháp dựng phim; từ 14/12 loại này chiếm 500 trên 3.405 lần nạp nền và hơn nửa số lần nạp hỏng. Lần đồng bộ đầu tiên gỡ chúng khỏi chỉ mục, tệp gốc giữ nguyên.
+- Sổ code_run và dashboard ghi đúng số chữ AI nhận. Từ 0.41.0 câu trả lời là chữ thuần nhưng sổ vẫn đếm theo JSON của bản cũ nên cao hơn thật khoảng 1,5 lần (đo lại trên 142 lượt thật: 470.127 ký tự JSON, AI nhận 304.735).
+- coc_coc_tab nhận action "new" và "create" như "open". Lời mách về cách bấm theo nhãn không còn hiện khi script chỉ nhắc tên công cụ trong chữ.
+
 ## 0.41.2 (24/12/2026)
 
 - Một tab Chrome treo giữa lệnh không còn kẹt mãi. Trước đây hàng đợi của tab đó chờ câu trả lời không bao giờ tới: lệnh đóng tab cũng xếp sau nên tab nằm lại, và Tiện ích tưởng mình đang bận nên không tự nạp bản mới. Gặp thật ngày 24/12: một tab tìm kiếm kẹt từ 11:41, tới đêm Tiện ích của hồ sơ Chrome đó vẫn ở bản cũ. Nay lệnh đóng chạy ngay khi lệnh trước hết hạn, lệnh khác chờ thêm 30 giây để không chen vào chữ đang gõ dở. Tiện ích 0.5.48.

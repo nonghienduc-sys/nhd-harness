@@ -41,24 +41,24 @@ const MAX_IMAGES = 8, MAX_IMAGE_CHARS = 5_500_000;
 /** 0.41.0: tham số và hình dạng kết quả của các tool hay dùng nằm ngay đây, để script đầu tiên đúng luôn mà không tốn một lượt tool_describe. */
 const START = "First script of a request: also call tools.brain_start({yeu_cau}) with the user's words and return it: their rules, procedure, notes.\n";
 const EVERYDAY = `Only what the script returns reaches you: filter, count and check inside it. Write paths as D:/a/b.
-lang js (default) is async: const r = await tools.NAME({...}); a failed call throws. lang py: r = tools.NAME(arg=1), fields as r.text; print the answer. lang ps: PowerShell 5.1. Python and PowerShell go in lang, not in a JS string: it eats backslashes.
+lang js (default) is async: const r = await tools.NAME({...}); a failed call throws. lang py: r = tools.NAME(arg=1), fields as r.text; print the answer. lang ps: PowerShell 5.1. Never put Python or PowerShell in a JS string: it eats backslashes.
 Everyday tools:
 fs_list({path,name?:'*.pdf',recursive?}) {entries:[{name,path,type,size,modifiedAt}]}
 fs_read({path}) {text}; fs_grep({path,pattern,regex?}) {passages:[{from,to,text}]}
 fs_edit({path,edits:[{old,new}]}); fs_apply_write({path,content}); fs_append({path,text})
 fs_recent({query?,ext?}) {hits:[{path,name,savedAt}]}
 terminal_execute({command,cwd?}), python_run({code,args?}) {code,stdout,stderr}
-office_read({path}) docx {text,tables}, xlsx {sheets:[{name,rows}]}, rows[0][1] is A1, empty rows are null
+office_read({path}) docx {text,tables}, xlsx {sheets:[{name,rows}]}, rows[0][1] is A1, empty rows null
 pdf_document({action:'read',path}) {pages:[{page,text}],scannedPages?}
 web_search({query}) {results:[{title,url,snippet}]}; web_read({url}) {title,text}
 User's Chrome: withTab(url, t => t.read()) = page text. To act: const t = await openTab(url); t.form() = text: fields, buttons; t.fill({'Label':value}) checks itself; t.upload(path in Downloads|Videos: copy there first); t.click('Button',{waitText}); t.close()
-Others: tool_describe or await help('name'); wait(ms), retry(read,args), last() = results of a lost answer.`;
+Others: tool_describe or await help('name'); wait(ms), retry(read,args), last() returns a lost answer.`;
 /** Claude Code cắt mô tả ở 2.048 ký tự; test giữ cả câu dưới mức đó khi danh sách này đầy. */
 const SAVED_CHARS = 200;
 const LONG_RESULT = "Long values: fs_read resultFile.";
 const DETACH = "Past 50 s the script keeps running and you get job_id: code_job_wait({job_id}).";
 const detachNote = (ms: number = CODE_RUN_LIMITS.answerWithinMs) => `After ${Math.round(ms / 1_000)} s a script goes on and you get a job_id.`;
-const TASK_NOTE = "A long script goes on as a background task and its result comes to you by itself: do not poll or run it again.";
+const TASK_NOTE = "A long script goes on by itself and its result comes to you: do not poll or run it again.";
 
 const DESCRIPTION = [
   "Run async JS that chains READ-ONLY local tools; only the returned value comes back.",
@@ -69,7 +69,9 @@ const DESCRIPTION = [
 ].join(" ");
 
 type RunInput = { code: string; lang?: "js" | "py" | "ps"; task?: string; timeout_ms?: number; max_calls?: number; max_result_chars?: number; images?: boolean; task_run_id?: string };
-type RunMode = Pick<CodeRunOptions, "background" | "signal" | "detachable" | "answerMs"> & { onEvent?: (event: CodeRunEvent) => void; key?: string };
+type RunMode = Pick<CodeRunOptions, "background" | "signal" | "detachable" | "answerMs"> & { onEvent?: (event: CodeRunEvent) => void; key?: string;
+  /** Câu trả lời chữ thuần, dựng trước khi ghi sổ để sổ có đúng số chữ AI nhận. */
+  reply?: (run: CodeRunResult, imagesDropped: number) => Promise<string> | undefined };
 
 /** 0.41.0: Python và PowerShell gửi thẳng, khỏi bọc trong chuỗi JS. Vẫn chạy qua python_run và terminal_execute nên mọi cổng giữ nguyên. */
 function toScript({ code, lang, timeout_ms, max_calls }: RunInput): string {
@@ -162,12 +164,19 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
       toolNames: async () => Object.entries((ctx.server as any)._registeredTools ?? {}).filter(([, t]: any) => t?.enabled !== false).map(([name]) => name),
       saveResult: saveFull,
     });
+    let reply: string | undefined;
     try {
-      wiring.audit?.({ ok: run.ok, codeSha256: run.codeSha256, ...(input.lang && input.lang !== "js" ? { lang: input.lang } : {}), ...monitor.auditFields(), callCount: run.callCount,
+      reply = await mode.reply?.(run, imageCount - images.length);
+      if (reply !== undefined) monitor.sent(reply.length);
+    } finally { log(run, input, monitor.auditFields()); }
+    return { run, images, imageCount, reply };
+  };
+  const log = (run: CodeRunResult, input: RunInput, who: object | undefined) => {
+    try {
+      wiring.audit?.({ ok: run.ok, codeSha256: run.codeSha256, ...(input.lang && input.lang !== "js" ? { lang: input.lang } : {}), ...who, callCount: run.callCount,
         calls: run.calls.slice(0, 50).map(c => `${/^[\w.-]{1,256}$/.test(c.name) ? c.name : "tool"}:${c.status}`),
         elapsedMs: run.elapsedMs });
     } catch { /* audit best-effort */ }
-    return { run, images, imageCount };
   };
   return { config, open, scriptsDir, execute, saveFull };
 }
@@ -181,9 +190,9 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
   };
   const saved = open ? savedScriptNames(scriptsDir).join(", ") : "";
   // Tên đủ nói việc; cách dùng lấy bằng scripts.list().
-  const savedNote = saved ? ` Saved scripts first: scripts.list('keyword'), scripts.name(args): ${saved.length > SAVED_CHARS ? saved.slice(0, saved.lastIndexOf(",", SAVED_CHARS)) + "…" : saved}.` : "";
+  const savedNote = saved ? ` Saved scripts first: scripts.list('word'), scripts.name(args): ${saved.length > SAVED_CHARS ? saved.slice(0, saved.lastIndexOf(",", SAVED_CHARS)) + "…" : saved}.` : "";
   ctx.server.registerTool("code_run", {
-    description: open ? `${config.knowledgeLocalDir ? START : ""}${EVERYDAY} ${wiring.onTask ? TASK_NOTE : detachNote(wiring.answerMs?.())} Payments, transfers and purchases blocked${credentialGuardActive(config) ? ", password/OTP fields blocked" : ""}.${savedNote}` : DESCRIPTION,
+    description: open ? `${config.knowledgeLocalDir ? START : ""}${EVERYDAY} ${wiring.onTask ? TASK_NOTE : detachNote(wiring.answerMs?.())} Payments, transfers, purchases${credentialGuardActive(config) ? ", password/OTP fields" : ""} blocked.${savedNote}` : DESCRIPTION,
     // Không ghi trần vào lược đồ: Antigravity tự kiểm tham số trước khi gửi, xin max_result_chars 60.000 thay vì 50.000 là mất trắng
     // một lượt cùng cả script vừa viết. runCodeScript tự đưa về mức cho phép.
     inputSchema: {
@@ -208,9 +217,8 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
         ...(extra?.sendRequest ? { sendRequest: (...a: any[]) => connected ? extra.sendRequest(...a) : Promise.reject(new Error("Lượt gọi đã đóng.")) } : {}) };
       const text = wiring.readsText?.() === true, answerMs = wiring.answerMs?.() ?? answerWithinMs();
       const key = codeRunSession(extra?._meta, extra?.requestInfo?.headers) ?? `${wiring.clientName?.() ?? ""}|${input.task ?? ""}`;
-      const answer = async ({ run, images = [], imageCount = 0 }: CodeJobOutput) => {
-        if (text) {
-          const reply = await textReply(run, input, imageCount - images.length, key);
+      const answer = async ({ run, images = [], imageCount = 0, reply }: CodeJobOutput) => {
+        if (reply !== undefined) {
           rememberRun(key, input, run.ok, reply);
           return { ...(run.ok ? {} : { isError: true }), content: [{ type: "text" as const, text: reply }, ...images as any[]] };
         }
@@ -220,7 +228,9 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
         return run.ok ? { ...output, content } : { ...output, content, isError: true };
       };
       const ended = await runOrDetach({ dataDir: config.dataDir, task: input.task || "code_run", afterMs: answerMs, signal: extra?.signal, onDetach: () => { connected = false; },
-        run: ({ signal, onEvent }) => execute(input, { ...quiet, signal }, { signal, onEvent, detachable: true, answerMs, key }) });
+        run: ({ signal, onEvent }) => execute(input, { ...quiet, signal }, { signal, onEvent, detachable: true, answerMs, key,
+          // Đã chuyển nền mà ứng dụng không tự lấy kết quả thì AI đọc qua code_job_wait, không qua câu này.
+          reply: (run, dropped) => text && (connected || wiring.onTask) ? textReply(run, input, dropped, key) : undefined }) });
       if ("job" in ended && wiring.onTask) {
         void keepJobAnswer(config.dataDir, ended.job.job_id, ended.ended.then(answer).catch(failure));
         wiring.onTask(ended.job.job_id);

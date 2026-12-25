@@ -10,12 +10,17 @@ const chats = new Map<string, Chat>();
 const MAX_CHATS = 500, IDLE_MS = 2 * 60 * 60 * 1000;
 
 const RULES: Rule[] = [
+  // Từ 10 đến 25/12/2026 có 129 script chở tệp dưới dạng base64 (ảnh, mã nguồn nén), 13 lượt dựng phim gõ 402.000 ký tự. AI phải tự viết ra
+  // từng ký tự: 4.000 ký tự là khoảng 3.000 token đầu ra. Các phần đi liền nhau trong một lượt AI nên lời này chỉ kịp cho lần sau;
+  // câu dặn trước nằm ở mục FILES của hướng dẫn máy chủ.
+  { id: "b64", when: ({ code }) => (code.match(/[A-Za-z0-9+/]{60,}/g) ?? []).join("").length >= 3000,
+    text: "Base64 makes you type the whole file, about 3,000 output tokens per 4,000 characters, and one wrong character breaks it. From Claude's cloud sandbox send the file itself: save it under /mnt/project-files, device_commit_files it into any folder that get_device_info lists as connected, then copy it to its place in a script. No folder connected: device_request_folder_access, only while the user is there to answer. Images, Word and Excel files can also be made on this PC: lang:'py' has Pillow, python-docx, python-pptx, openpyxl." },
   // Đo 24/12/2026: thấy biểu mẫu xong, AI mất một lượt in mã nguồn của t.fill, t.upload ra đọc, một lượt vì ảnh nằm sai thư mục, và viết
   // hơn nửa script để tự kiểm những thứ t.fill đã kiểm.
   { id: "form", when: ({ code }, run) => /\.form\(/.test(code) && !/\.(fill|upload|click)\(/.test(code) && JSON.stringify([run.value, run.logs]).includes("Fields:\\n"),
     text: () => `t.fill({'Label exactly as printed':'text','Switch':true}) reads every field back and throws if one did not take its value. t.upload(path) takes only files in ${mediaFolderNames()}: copy yours there first. t.click('Button',{waitText:'text shown when done'}) clicks once and throws if that text never shows. So copy, fill, upload and click fit in one script and need no further checks. A switch can add fields: call t.form() again.` },
   // Đếm 4.018 script từ 20/12/2026: 157 script tự soi trang, tự lọc selector rồi mới bấm hay gõ, trung bình 1.288 ký tự mã một script.
-  { id: "hand", when: ({ code }) => code.includes("coc_coc_inspect") && /coc_coc_(?:click|fill|edit_text|upload_file|action)\b/.test(code) && !/\.(form|fill|upload|click)\(/.test(code),
+  { id: "hand", when: ({ code }) => /tools\.coc_coc_inspect\(/.test(code) && /tools\.coc_coc_(?:click|fill|edit_text|upload_file|action)\(/.test(code) && !/\.(form|fill|upload|click)\(/.test(code),
     text: "No selectors needed: withTab(url, async t => ...) or useTab(tabId) gives t.form(), t.fill({'Label':value}) which reads back, t.upload(path), t.click('Button',{waitText:'text shown after'})." },
   { id: "word", when: ({ code }) => /ExportAsFixedFormat|ComObject\s+Word\.Application|Dispatch(?:Ex)?\(["']Word\.Application/i.test(code),
     text: "Word without COM code: office_word_job({op:'export_pdf',input,output}) uses its own hidden Word, pdf_pages_view shows the pages, office_open_for_user opens the file for the user." },

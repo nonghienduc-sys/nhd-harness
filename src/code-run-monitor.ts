@@ -206,6 +206,11 @@ export class CodeRunMonitor {
     const counts = new Map<string, number>();
     let target: string | null = null;
     let order = 0;
+    const tell = (item: Run) => {
+      for (const fn of this.listeners) {
+        try { void Promise.resolve(fn(summary(item))).catch(() => {}); } catch { /* độc lập */ }
+      }
+    };
     const feed = (event: CodeRunEvent) => {
       if (event.type === "start") {
         if (run) return;
@@ -273,11 +278,11 @@ export class CodeRunMonitor {
           if (this.runs.size <= 30) break;
         }
       }
-      for (const fn of this.listeners) {
-        try { void Promise.resolve(fn(summary(run))).catch(() => {}); } catch { /* độc lập */ }
-      }
+      tell(run);
     };
     return Object.assign(feed, {
+      /** 0.41.3: số chữ AI thật sự nhận. Sự kiện finish chỉ biết cỡ JSON, mà câu trả lời chữ thuần ngắn hơn khoảng một phần ba. */
+      sent: (chars: number) => { if (run) { run.returnedChars = chars; tell(run); } },
       auditFields: () => run && { ...attribution(run), code: run.code.slice(0, 4000), error: run.error?.slice(0, 500) },
     });
   }

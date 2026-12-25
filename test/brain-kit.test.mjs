@@ -40,6 +40,22 @@ test("only approved lessons and all user memories appear", t => {
   assert.equal(out.bai_hoc[0].id, "da_duyet");
   assert.ok(out.memory.find(x => x.id === "nguoi_dung"));
 });
+test("the note keeps the pitfalls whole, without the unrelated error line the nightly job puts first", t => {
+  const f = fixture(); t.after(() => rmSync(f.base, { recursive: true, force: true }));
+  const note = body => {
+    f.save(f.priv, "quy_trinh/bao_cao.md", `---\nid: bao_cao\nten: Báo cáo riêng\ntu_khoa: [báo cáo, rà soát, chính sách]\nkhi_nao: Soạn báo cáo\nbuoc:\n  - so: 1\n    viec: Đối chiếu\n---\n${body}`);
+    return brainStart({ yeu_cau: "soạn báo cáo rà soát chính sách" }, f.opts).quy_trinh.ghi_chu;
+  };
+  const other = `Lỗi mới (sổ lỗi 22/12, terminal_execute): ${"chuyện của việc khác ".repeat(8)}`;
+  const wrong = `Hay sai ở đâu: ${"điền nhầm ô ngày; ".repeat(16)}không địa chỉ cũ.`;
+  assert.equal(note(`${other}\n${wrong}\n`), wrong);
+  assert.equal(note(`Nguồn mẫu ở ổ D.\n${other}\n${wrong}\n`), `${wrong}\nNguồn mẫu ở ổ D.`);
+  const long = note(`${other}\nHay sai ở đâu: ${"Ghi sai số hiệu. ".repeat(60)}`);
+  assert.match(long, /^Hay sai ở đâu: .*Ghi sai số hiệu\. … \(đủ: tri_thuc op get\)$/);
+  assert.ok(long.length <= 430, String(long.length));
+  assert.match(note(`Hay sai ở đâu: ${"chữ ".repeat(200)}`), /chữ … \(đủ: tri_thuc op get\)$/);
+  assert.equal(note(other), "");
+});
 test("bounded output preserves the entire law", t => {
   const f = fixture(); t.after(() => rmSync(f.base, { recursive: true, force: true }));
   const out = brainStart({ yeu_cau: "soạn báo cáo rà soát", max_chars: 900 }, f.opts);

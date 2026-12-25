@@ -75,6 +75,8 @@ test("tên đồng nghĩa và kiểu viết khác được đổi về tên củ
   assert.deepEqual((await received("fs_apply_move", { path: z.string(), destination: z.string() }, { from: "a", to: "b" })).got, { path: "a", destination: "b" });
   assert.deepEqual((await received("pdf_pages_view", { path: z.string(), pages: z.union([z.array(z.number().int()), z.literal("all")]) }, { path: "a.pdf", pages: "1,5-7" })).got.pages, [1, 5, 6, 7]);
   assert.equal((await received("pdf_pages_view", { path: z.string(), pages: z.union([z.array(z.number().int()), z.literal("all")]) }, { path: "a.pdf", pages: "all" })).got.pages, "all");
+  // Gặp thật 25/12/2026: mở tab bằng action "new".
+  assert.deepEqual((await received("coc_coc_tab", { action: z.enum(["list", "open", "navigate", "close"]), url: z.string().optional() }, { action: "new", url: "https://a.vn" })).got, { action: "open", url: "https://a.vn" });
 });
 
 test("tên đúng đã có thì không đụng tới; khóa lạ được báo một lần", async () => {

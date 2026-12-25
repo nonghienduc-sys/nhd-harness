@@ -13,6 +13,8 @@ type RagChunk = { text: string; page?: number; section?: string; locator: string
 type RagServiceOptions = { pythonPath?: string; scriptPath?: string; modelCache?: string };
 const ALLOWED = new Set([".txt", ".md", ".markdown", ".csv", ".json", ".docx", ".pdf"]);
 const FORBIDDEN = /(?:^|[\\/])(?:\.git|node_modules|\.nhd|\.ssh|secrets?|credentials?|browser-profile)(?:[\\/]|$)|(?:^|[\\/])(?:\.env(?:\..*)?|id_rsa|id_ed25519|.*\.key)$/i;
+/** Dot folders and scratch folders (`_tmp`, `_tmp_2512`) at any depth: a watched project's own exclude list only names places from its root. */
+const UNWATCHED = /^(?:\.|_tmp)/i;
 const within = (parent: string, child: string) => {
   const rel = relative(parent, child);
   return rel === "" || (rel !== ".." && !rel.startsWith(".." + "\\") && !rel.startsWith(".." + "/") && !isAbsolute(rel));
@@ -177,7 +179,7 @@ export class ProjectRagService {
     try { this.source(root, path); return true; } catch { return false; }
   }
   /**
-   * Files below root whose name and place allow ingestion, skipping excluded relative directories and dot folders.
+   * Files below root whose name and place allow ingestion, skipping excluded relative directories, dot folders and scratch folders.
    * Reads one folder at a time off the main thread: walking three projects in one go froze the whole harness for 20 s (24/12/2026).
    * The caller checks eligible() before it ingests a file.
    */
@@ -193,7 +195,7 @@ export class ProjectRagService {
       for (const entry of entries) {
         const full = join(dir, entry.name);
         if (entry.isDirectory()) {
-          if (!entry.name.startsWith(".") && !FORBIDDEN.test(full) && !skip.has(relative(root, full).replace(/\//g, "\\").toLowerCase())) inner.push(full);
+          if (!UNWATCHED.test(entry.name) && !FORBIDDEN.test(full) && !skip.has(relative(root, full).replace(/\//g, "\\").toLowerCase())) inner.push(full);
         } else if (entry.isFile() && isRagSource(full) && !this.excluded(root, full, skip)) {
           yield full;
           if (++found >= maxFiles) return;
@@ -204,7 +206,7 @@ export class ProjectRagService {
   }
   excluded(root: string, full: string, skip: Set<string>): boolean {
     const rel = relative(root, full).replace(/\//g, "\\").toLowerCase();
-    if (rel.split("\\").some(part => part.startsWith("."))) return true;
+    if (rel.split("\\").some(part => UNWATCHED.test(part))) return true;
     for (const dir of skip) if (rel === dir || rel.startsWith(dir + "\\")) return true;
     return false;
   }

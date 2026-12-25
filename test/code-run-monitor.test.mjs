@@ -100,6 +100,17 @@ test("audit includes only cleaned attribution and call metadata, never dynamic a
   }
 });
 
+test("sổ ghi số chữ AI thật sự nhận: câu chữ thuần nếu ứng dụng đọc chữ, cỡ JSON nếu không", async () => {
+  for (const readsText of [true, false]) {
+    let handler, audit;
+    registerCodeRunTool({ runtime:{config:{}}, server:{registerTool(name, schema, fn) { handler = fn; }} },
+      { readsText: () => readsText, audit: data => { audit = data; } });
+    const reply = await handler({ code: "return Array.from({length:30},(_,i)=>({ten:'Tủ '+i,gia:i*1000}))" }, {});
+    assert.equal(audit.returnedChars, readsText ? reply.content[0].text.length : JSON.stringify(reply.structuredContent).length);
+    assert.equal(codeRunMonitor.list()[0].returnedChars, audit.returnedChars);
+  }
+});
+
 test("session accepts chat identifiers and transport headers only", () => {
   const bearer = { authorization: "Bearer synthetic-12345678901" };
   assert.equal(codeRunSession({ progressToken: 3, "claudecode/toolUseId": "call", requestId: "request" }, bearer), null);

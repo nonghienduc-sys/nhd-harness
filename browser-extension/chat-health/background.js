@@ -1694,7 +1694,9 @@ function queueCommand(command) {
   if (command.type === 'browser_command' && command.payload?.action === 'handle_dialog') {
     return dispatchCommand(command).catch(() => {});
   }
-  const tabId = command.type === 'browser_command' || command.type === 'screenshot' ? Number(command.payload?.tabId ?? command.tabId) : command.tabId;
+  // Opening or listing tabs touches no tab: it must not wait behind the tab whose connection it borrows.
+  const background = command.type === 'browser_command' || command.type === 'screenshot';
+  const tabId = !background ? command.tabId : command.payload?.tabId == null ? 'browser' : Number(command.payload.tabId);
   const ahead = tabQueues.get(tabId);
   const expiresAt = Math.max(ahead?.expiresAt || 0, command.expiresAt || Date.now() + 60000);
   const closing = command.type === 'browser_command' && command.payload?.action === 'close_tab';

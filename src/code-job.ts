@@ -20,7 +20,7 @@ type Saved = { job_id: string; task: string; trang_thai: CodeJobStatus; bat_dau:
 type Live = Saved & { started: number; lastAt: number; step: Map<number, { tool: string; at: number }>; names: string[]; abort: AbortController; images?: unknown[] };
 
 /** images stay in memory only: they are too large for the job file. */
-export type CodeJobOutput = { run: CodeRunResult; images?: unknown[]; imageCount?: number };
+export type CodeJobOutput = { run: CodeRunResult; images?: unknown[]; imageCount?: number; reply?: string };
 export type CodeJobStart = { dataDir: string; task: string;
   run: (hooks: { signal: AbortSignal; onEvent: (event: CodeRunEvent) => void }) => Promise<CodeJobOutput> };
 

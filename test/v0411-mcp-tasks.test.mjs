@@ -14,10 +14,10 @@ const freePort = () => new Promise((done, fail) => { const s = createServer(); s
 const MODERN = "2026-07-28", KEY = "io.modelcontextprotocol/", TASKS = `${KEY}tasks`;
 
 /** Harness thật, trả lời một lượt gọi trong một giây để script dài chuyển nền ngay. */
-async function start(t, dataDir, clientProfile) {
+async function start(t, dataDir, clientProfile, more = {}) {
   const root = join(dataDir, "work"), port = await freePort(), local = await freePort();
   mkdirSync(root, { recursive: true });
-  writeFileSync(join(dataDir, "config.json"), JSON.stringify({ roots: [root], accessMode: { mode: "open", credentialGuard: true }, codeOnly: { enabled: true }, terminalEnabled: true, writeEnabled: true, backupDir: join(dataDir, "backups"), clientProfile }));
+  writeFileSync(join(dataDir, "config.json"), JSON.stringify({ roots: [root], accessMode: { mode: "open", credentialGuard: true }, codeOnly: { enabled: true }, terminalEnabled: true, writeEnabled: true, backupDir: join(dataDir, "backups"), clientProfile, ...more }));
   const child = spawn(process.execPath, [fileURLToPath(new URL("../dist/server.js", import.meta.url))], {
     cwd: fileURLToPath(new URL("..", import.meta.url)), windowsHide: true, stdio: ["ignore", "ignore", "pipe"],
     env: { ...process.env, WORKSTATION_MCP_DATA_DIR: dataDir, WORKSTATION_MCP_PORT: String(port), WORKSTATION_MCP_LOCAL_ENABLED: "1", WORKSTATION_MCP_LOCAL_PORT: String(local), WORKSTATION_OPENAI_TUNNEL_ENABLED: "0", WORKSTATION_COMPANION_SECRET: "v0411-test-secret", NHD_BRAIN_ONLY: "0", NHD_CODE_RUN_ANSWER_MS: "1000" },
@@ -61,13 +61,20 @@ test("chưa bật thì Harness từ chối bản mới bằng đúng câu trả 
 });
 
 test("script dài trả về task rồi kết quả tự tới, giống hệt câu trả lời của script ngắn", async t => {
-  const dataDir = fresh(), first = await start(t, dataDir, { tasks: true });
+  const dataDir = fresh(), scripts = join(dataDir, "code-scripts");
+  mkdirSync(scripts);
+  for (let i = 0; i < 20; i++) writeFileSync(join(scripts, `script_da_luu_${i}.js`), "return 1;");
+  const first = await start(t, dataDir, { tasks: true }, { knowledgeLocalDir: dataDir });
   const { result: found } = await first.modern("server/discover");
   assert.deepEqual([found.resultType, found.supportedVersions, found.capabilities], ["complete", [MODERN], { tools: {}, extensions: { [TASKS]: {} } }]);
   assert.match(found.instructions, /CODE MODE/);
   const { result: list } = await first.modern("tools/list");
   assert.ok(list.ttlMs > 0 && list.cacheScope === "private" && list.resultType === "complete");
-  assert.match(list.tools.find(x => x.name === "code_run").description, /its result comes to you by itself: do not poll/);
+  const { description } = list.tools.find(x => x.name === "code_run");
+  assert.match(description, /its result comes to you: do not poll/);
+  // Dạng dài nhất: có brain_start, có task, danh sách script đã lưu dài quá mức.
+  assert.match(description, /brain_start.*script_da_luu_0, .*…\.$/s);
+  assert.ok(description.length <= 2_048, String(description.length));
 
   const quick = await first.run("return {ten:'tủ bếp', gia:12}");
   assert.equal(quick.result.resultType, "complete");

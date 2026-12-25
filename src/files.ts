@@ -17,6 +17,7 @@ import {
 } from "./resource-guard.js";
 import { assertNoIntroducedRedaction, nowIso, redact, redactWithFlag, sha256 } from "./security.js";
 import { appendOnlyViolation, isAppendOnlyLog } from "./housekeeping.js";
+import { loadPdfJs } from "./pdf-js.js";
 import { pdfItemsToText } from "./pdf-text.js";
 
 /** v0.28.2: tên cần tìm. Có * hoặc ? thì so cả tên, không thì tìm chuỗi con; không phân biệt hoa thường. */
@@ -601,7 +602,7 @@ export class FileService {
       return { kind: "pptx", content: chunks.join("\n") };
     }
     if (ext === ".pdf") {
-      const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+      const pdfjs = await loadPdfJs();
       const document = await pdfjs.getDocument({ data: new Uint8Array(readFileSync(path)), useSystemFonts: true }).promise;
       const pages: string[] = [];
       for (let i = 1; i <= Math.min(document.numPages, 200); i++) {

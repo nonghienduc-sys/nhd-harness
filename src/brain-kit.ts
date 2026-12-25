@@ -156,6 +156,17 @@ function gateInfo(store: ReturnType<typeof loadKnowledge>, ids: string[]): Recor
     return [id, Object.fromEntries(Object.entries({ mo_ta, cmd, expect_exit, expect_regex }).filter(([, v]) => v !== undefined))];
   }));
 }
+/**
+ * Điều hay sai của quy trình, trọn câu. Việc tự học mỗi đêm chèn lên đầu một dòng "Lỗi mới (sổ lỗi …)" chọn theo tên công cụ, thường không
+ * dính gì tới việc đang làm: ngày 25/12/2026 nó chiếm khoảng 210 trên 300 ký tự ở 14 trên 26 quy trình, còn điều hay sai bị cắt giữa chữ.
+ */
+function pitfalls(body: string, max = 400): string {
+  const lines = body.split("\n").filter(line => line.trim() && !line.startsWith("Lỗi mới (sổ lỗi"));
+  const text = [...lines.filter(line => line.startsWith("Hay sai")), ...lines.filter(line => !line.startsWith("Hay sai"))].join("\n");
+  if (text.length <= max) return text;
+  const head = text.slice(0, max), sentence = Math.max(head.lastIndexOf(". "), head.lastIndexOf(".\n"));
+  return `${head.slice(0, sentence > max / 2 ? sentence + 1 : head.lastIndexOf(" "))} … (đủ: tri_thuc op get)`;
+}
 export function brainStart(input: BrainStartInput, opts: BrainKitOptions) {
   if (!input.yeu_cau?.trim()) throw new Error("yeu_cau bắt buộc");
   const max = Math.max(300, Math.min(50000, input.max_chars ?? 6000));
@@ -185,7 +196,7 @@ export function brainStart(input: BrainStartInput, opts: BrainKitOptions) {
   const result: any = {
     luat_nen: store.law || "Chưa cấu hình luật nền.",
     ung_vien: candidateInfo,
-    quy_trinh: best ? { id: best.id, ten: best.fields.ten, buoc: steps, ghi_chu: best.body.slice(0, 300), ung_vien: candidates.slice(1).map(x => ({ id: x.item.id, ten: x.item.fields.ten, diem: rounded(x.diem) })) }
+    quy_trinh: best ? { id: best.id, ten: best.fields.ten, buoc: steps, ghi_chu: pitfalls(best.body), ung_vien: candidates.slice(1).map(x => ({ id: x.item.id, ten: x.item.fields.ten, diem: rounded(x.diem) })) }
       : null,
     // AI đọc tên quy trình hiểu ý tốt hơn cách so chữ này, nên luôn đưa đủ tên để nó tự chọn khi gợi ý trật.
     ...(!best ? { quy_trinh_khac: processes.map(p => p.id).filter(id => !candidates.some(x => x.item.id === id)) } : {}),

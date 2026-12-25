@@ -36,6 +36,7 @@ import { VERSION } from "./version.js";
 import { DesktopService } from "./desktop.js";
 import { IntakeService } from "./intake.js";
 import { PdfService } from "./pdf.js";
+import { warmPdfJs } from "./pdf-js.js";
 import { DesktopIntakeWorkflow } from "./desktop-intake.js";
 import { BrowserService } from "./browser.js";
 import { TerminalSessionManager } from "./terminal-session.js";
@@ -1053,6 +1054,8 @@ const onListening = () => {
     catch (error) { store.audit("recent_files", "start_failed", { error: error instanceof Error ? error.message : String(error) }); }
   }
   store.audit("runtime", "started", runtimeLifecycle.status());
+  // 0.41.3: nạp sẵn pdf.js. Để tới tệp PDF đầu tiên mới nạp thì mọi AI đang gọi đứng chờ vài giây.
+  setTimeout(() => void warmPdfJs().catch((error) => store.audit("pdf_js_warm", "failure", { error: String(error).slice(0, 300) })), 60_000).unref();
   if (config.tunnelEnabled && !config.emergencyStop) void tunnel.start().catch((error) => store.audit("tunnel_supervisor", "start_failed", { error: error instanceof Error ? error.message : String(error) }));
 };
 const onBindError = (error: unknown) => {
