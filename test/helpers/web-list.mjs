@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { APP_BOOTSTRAP } from "../../dist/code-run-app.js";
 import { FORM_BOOTSTRAP } from "../../dist/code-run-form.js";
+import { throughGates } from "./desktop-gates.mjs";
 
 export const TOP = 200;
 const LEFT = 10, WIDE = 600;
@@ -96,6 +97,6 @@ export function webList({
     // Trang trả lời theo đúng thứ tự ấy: những dòng trước, đang ở đâu sau. Nó có thể vừa đo lại bề cao các dòng.
     const part = args.box !== undefined ? { part: draw(true) } : {}, most = doc ? long : range(); return { percent: most ? 100 * (doc ? state.page : state.off) / most : -1, page: 100 * seen / (most + seen), ...part, ...after() };
   };
-  const context = vm.createContext({ console: { log() {} }, setTimeout }), api = vm.runInContext(APP_BOOTSTRAP, context)(callTool, vm.runInContext(FORM_BOOTSTRAP, context));
+  const context = vm.createContext({ console: { log() {} }, setTimeout }), api = vm.runInContext(APP_BOOTSTRAP, context)(throughGates(callTool), vm.runInContext(FORM_BOOTSTRAP, context));
   return { ...api, state, truth: Array.from({ length: n }, (_, i) => columns ? Object.fromEntries(columns.map((c, k) => [c, text(i)[k]])) : text(i)), scrolls: () => state.calls.filter((c) => c === "scroll").length };
 }

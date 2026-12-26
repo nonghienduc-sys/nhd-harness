@@ -11,6 +11,9 @@ const MAX_CHATS = 500, IDLE_MS = 2 * 60 * 60 * 1000;
 
 const APP_SCRIPT = /\b(?:openApp|useApp)\(/;
 const RULES: Rule[] = [
+  // Đo 26/12/2026: cmd /c start mở một phần mềm có cửa sổ, lệnh đứng chờ hết 120 giây rồi phần mềm bị tắt theo. Start-Process thì trả về ngay.
+  { id: "start", when: ({ code }, run) => /\bcmd(?:\.exe)?\s+\/[cs]\s+"?start\b/i.test(code) && run.calls.some(({ name, ms }) => name === "terminal_execute" && ms >= 20_000),
+    text: "cmd /c start holds terminal_execute until that program closes, then the time limit kills both. Open a program with openApp('D:/x/app.exe',{args}); a script that has a window with Start-Process -FilePath '...' -ArgumentList '...', then useApp('title',{ms:15000})." },
   // Từ 10 đến 25/12/2026 có 129 script chở tệp dưới dạng base64 (ảnh, mã nguồn nén), 13 lượt dựng phim gõ 402.000 ký tự. AI phải tự viết ra
   // từng ký tự: 4.000 ký tự là khoảng 3.000 token đầu ra. Các phần đi liền nhau trong một lượt AI nên lời này chỉ kịp cho lần sau;
   // câu dặn trước nằm ở mục FILES của hướng dẫn máy chủ.

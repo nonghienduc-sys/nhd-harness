@@ -5,6 +5,7 @@ import vm from "node:vm";
 import test from "node:test";
 import { APP_BOOTSTRAP } from "../dist/code-run-app.js";
 import { FORM_BOOTSTRAP } from "../dist/code-run-form.js";
+import { throughGates } from "./helpers/desktop-gates.mjs";
 
 const plain = (x) => JSON.parse(JSON.stringify(x)), sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 /**
@@ -27,7 +28,7 @@ const moving = (parts, { web = true } = {}) => {
     if (tool === "desktop_look") { state.looks.push(args.rest || 0); const next = state.from ? times.filter((x) => x > spent()).sort((a, b) => a - b)[0] : undefined; if (args.rest) await sleep(Math.min(args.rest, next === undefined ? args.rest : next - spent() + 1)); return look(); }
     if (args.op === "click") { state.pressed.push(args.i); state.from = Date.now(); await sleep(30); return { how: "mouse", ...(args.after ? { look: look() } : {}) }; } throw new Error("không ngờ tới lệnh " + args.op);
   };
-  const context = vm.createContext({ console: { log() {} }, setTimeout }); return { state, ...vm.runInContext(APP_BOOTSTRAP, context)(callTool, vm.runInContext(FORM_BOOTSTRAP, context)) };
+  const context = vm.createContext({ console: { log() {} }, setTimeout }); return { state, ...vm.runInContext(APP_BOOTSTRAP, context)(throughGates(callTool), vm.runInContext(FORM_BOOTSTRAP, context)) };
 };
 
 test("a menu that slides in is reported once it has arrived", async () => {

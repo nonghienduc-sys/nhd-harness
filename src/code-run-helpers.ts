@@ -53,7 +53,7 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
     throw new Error("Không xác định được đúng một Google Chrome (" + ok.length + " khớp). Truyền {browser: browserId}. Đang nối: " +
       JSON.stringify(all.map((b) => ({ browserId: b.browserId, ua: (/Chrome\/\d+/.exec(b.userAgent || "") || [])[0] }))));
   })().catch((e) => { chrome = undefined; throw e; });
-  const makeForms = ${FORM_BOOTSTRAP}, withForms = makeForms(callTool, wait), { openApp, useApp, apps } = ${APP_BOOTSTRAP}(callTool, makeForms);
+  const makeForms = ${FORM_BOOTSTRAP}, withForms = makeForms(callTool, wait), { openApp, useApp, apps } = ${APP_BOOTSTRAP}(callTool, makeForms, wait);
   const tabOf = (tabId, browser) => {
     const inspect = (args) => retry("coc_coc_inspect", { tab_id: tabId, browser, ...args });
     // Ba hàm đọc trang tự báo hoặc tự lật phần còn lại, nên tiến trình cha không ghi [incomplete] cho chúng nữa.
@@ -220,7 +220,7 @@ const NOTES: Record<string, string> = {
   print_duplex_plan: "Returns {plan_id,paper_sheets,passes:[{pass,side,pages,sheets}],instructions}. Tell the user instructions.truoc_luot_1, then print_pass({plan_id, pass:1}), one pass per code_run: pass 2 only after the user says the paper is back in the tray. BLANK_PAGES names pages to remove first.",
   print_pass: "Returns tell_user: say it to the user as is. PRINTER_OFFLINE or PRINTER_BUSY = nothing was sent. PRINT_NOT_QUEUED or PASS_ALREADY_SENT = ask what came out before again:true.",
   fs_stat: "Returns {type,size,hash}.",
-  terminal_execute: "Returns {code,stdout,stderr,timedOut}; a non-zero code does not throw. PowerShell 5.1: no && or ||. It is already PowerShell: write the command itself, not powershell -Command \"...\". Whole-drive name search: fs_list({path, name, recursive:true}).",
+  terminal_execute: "Returns {code,stdout,stderr,timedOut}; a non-zero code does not throw. PowerShell 5.1: no && or ||. It is already PowerShell: write the command itself, not powershell -Command \"...\". Whole-drive name search: fs_list({path, name, recursive:true}). A program with a window: openApp, or Start-Process; cmd /c start waits until that program closes.",
   python_run: "Returns {code,stdout,stderr,json?}; json when stdout is JSON. args is a global in the code. The code can call tools too: tools.fs_read(path='D:/a.txt').text, call_many([(name, args), ...]) runs 4 at a time. Non-zero code does not throw. Isolated: sys.path.insert(0, dir) to import local modules.",
   fs_grep: "For files too long for fs_read. Returns {hitCount,returned,passages:[{from,to,hits,text}]}; each line of text starts with its number.",
   video_queue: "xem returns {videos:[{phim,trang_thai,percent,eta,loi}]}; them/bo need ten = film folder; han_dang gio_dang:[{ten,luc:'2026-12-14T19:30'}] returns {canh_bao}. Films take hours: never wait for one.",
@@ -276,7 +276,7 @@ export const HELPER_DOCS: Record<string, string> = {
   useTab: "useTab(tabId, browser?) gives the t object of withTab for a tab that is already open; it does not close it. Methods of t: help('withTab').",
   openApp: "const w = await openApp('Calculator' | 'D:/a.docx' | 'D:/x/app.exe', {args?, waitText?, ms?}) opens a Windows app or document behind the user's windows; the user's mouse and keyboard are never used. "
     + Object.values(APP_DOCS).join(". ") + ". Browsers, AI apps, terminals and password managers are refused.",
-  useApp: "const w = await useApp('words of the window title, or the app name') takes a window that is already open. It is the user's: w.close() is refused. Methods of w: help('openApp').",
+  useApp: "const w = await useApp('words of the window title, or the app name', {ms?}) takes a window that is already open; ms: wait that long for one that is still starting. It is the user's: w.close() is refused. Methods of w: help('openApp').",
   apps: "await apps() lists the open windows: [{title, app, minimized?, front?}]. Then useApp('title').",
   chromeId: "await chromeId() returns the browserId of the one Google Chrome, or of the preferred profile when several are connected.",
   retry: "await retry(name, args, {times=4, delay=700}) repeats a READ tool after a transient error (bridge_missing, page_slow, timeout). Refuses writes.",

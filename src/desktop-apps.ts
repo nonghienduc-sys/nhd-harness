@@ -24,9 +24,9 @@ const LOAN_MARK = /^nhd-cua-so-(\d+)\.txt$/;
 /** Harness vừa chạy lại: chờ phần khởi động nặng xong rồi mới xem có cửa sổ nào bị bỏ lại không. */
 const HEAL_AFTER_MS = 5_000;
 
-/** Một điều khiển trên cửa sổ, theo cách viết gọn của bộ điều khiển: t loại, n tên, l nhãn đứng cạnh, v giá trị, r chỗ đứng. */
+/** Một điều khiển trên cửa sổ, theo cách viết gọn của bộ điều khiển: t loại, n tên, l nhãn đứng cạnh, v giá trị (thanh trượt, ô số chỉ báo con số), ph lời nhắc trang vẽ trong một ô soạn trống, r chỗ đứng. */
 export type AppNode = {
-  i: number; t: string; p?: number; n?: string; l?: string; v?: string; help?: string; id?: string; w?: number;
+  i: number; t: string; p?: number; n?: string; l?: string; v?: string | number; ph?: string; help?: string; id?: string; w?: number;
   f?: boolean; b?: boolean; on?: boolean; off?: boolean; far?: boolean; dis?: boolean; pwd?: boolean; rich?: boolean; web?: boolean; r: [number, number, number, number];
 };
 export type AppLook = { id: number; w: number; title: string; app: string; tops: Array<{ w: number; title: string; cls: string; main: boolean }>; nodes: AppNode[];
@@ -47,7 +47,7 @@ type AppWorker = Pick<PersistentJsonWorker, "request" | "status" | "stop">;
 type OpenPlan = { file: string; args: string; dir: string; cui?: boolean; by?: string };
 type OwnWindow = { pid: number; owner?: string; order: number; /** Lệnh đã mở nó, chỉ còn ghi khi AI mới nhìn mà chưa bấm hay gõ gì. */ plan?: OpenPlan; /** Các tệp của lệnh ấy, lúc AI nhìn cửa sổ lần cuối. */ files?: string };
 
-const clean = (text?: string) => (text ?? "").replace(/\s+/g, " ").trim();
+const clean = (text?: string | number) => String(text ?? "").replace(/\s+/g, " ").trim();
 const fold = (text?: string) => clean(text).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
 const short = (text: string, max = 80) => text.length > max ? text.slice(0, max) + "…" : text;
 
@@ -74,6 +74,8 @@ const OUTBOUND = /^(?:zalo|telegram|messenger|viber|skype|teams|ms-teams|slack|d
 const SCRIPT_FILE = /\.(?:ps1|psm1|psd1|bat|cmd|com|vbs|vbe|js|mjs|cjs|jse|wsf|wsh|hta|msi|msp|msix|appx|msc|reg|scr|pif|cpl|jar|py|pyw|sh|inf|scf|lnk|url|appref-ms|application)$/i;
 const WEB_FILE = /\.(?:html?|mht|mhtml|xhtml|svg)$/i;
 const SCRIPT_HOST = /^(?:cmd|powershell|powershell_ise|pwsh|wt|bash|wsl|wslg|git-bash|git-cmd|wscript|cscript|mshta|rundll32|regsvr32|msiexec|python\d*|pythonw|pyw?|node|deno|bun|javaw?|ruby|perl|php|regedt32|control)$/i;
+/** Chạy mã nhưng vẫn hay có cửa sổ riêng: phần mềm viết bằng Python, Java, tệp .bat mở phần mềm. */
+const SHOWS_WINDOW = /^(?:python\d*|pythonw|pyw?|javaw?)$/i, SHOWS_WINDOW_FILE = /\.(?:py|pyw|jar|bat|cmd)$/i;
 const SCRIPT_STORE = /windowsterminal|powershell|python|ubuntu|debian|kali|suse|subsystemforlinux/i;
 
 /** 1148 là ô tên tệp của hộp Open, 1001 của hộp Save As, trên mọi thứ tiếng của Windows. */
@@ -290,13 +292,13 @@ export class DesktopAppService {
     if (input.op === "set") {
       this.assertField(node!);
       if (isFileField(node!) && inDialog(look, node!)) await this.assertFile(win, input.value ?? "", node!.id !== "1001");
-      else this.assertNotDraft(win, node!, input);
+      else await this.assertNotDraft(win, node!, input);
     } else if (input.op === "click") {
       if (node) this.assertPress(look, node); else { this.assertPoint(look, input); await this.assertDrawn(look, input); }
       if (node && !input.own) this.assertNotUserClose(win, look, node);
       const box = fileBox(look);
       if (box && node && node.w === box.w) {
-        if (/button$/.test(node.t) && node.id === "1") await this.assertFile(win, box.v ?? "", box.id !== "1001");
+        if (/button$/.test(node.t) && node.id === "1") await this.assertFile(win, String(box.v ?? ""), box.id !== "1001");
         else if (input.how === "double") await this.assertFile(win, node.n ?? "", box.id !== "1001");
       }
     } else if (input.op === "menu") {
@@ -306,7 +308,7 @@ export class DesktopAppService {
       if (look.nodes.some((n) => n.pwd && isThere(n)) && (input.op === "type" || (input.value ?? "").split(" ").some((key) => key.length === 1))) throw new Error("CREDENTIAL_BLOCKED: cửa sổ đang có ô mật khẩu nên không gõ tự do được. Điền ô khác bằng w.fill, còn mật khẩu người dùng tự nhập.");
       const box = fileBox(look), enters = input.op === "type" ? /[\r\n]/.test(input.value ?? "") : /(?:^|[+\s])(?:ENTER|RETURN|SPACE)(?:\s|$)/i.test(input.value ?? "");
       if (box && input.op === "type") throw new Error("hộp chọn tệp đang mở: dùng w.choose('D:/…/tên tệp').");
-      if (box && enters) await this.assertFile(win, box.v ?? "", box.id !== "1001");
+      if (box && enters) await this.assertFile(win, String(box.v ?? ""), box.id !== "1001");
       if (enters) this.assertNoPaymentButton(look, this.composing.has(win.w));
     }
     return node;
@@ -385,9 +387,12 @@ export class DesktopAppService {
   }
 
   /** Chỗ soạn tin hay văn bản đang có chữ không phải do AI viết thì đó là của người dùng. */
-  private assertNotDraft(win: AppWindow, node: AppNode, input: ActInput) {
-    const now = clean(node.v), mine = this.isMine(win);
-    if (input.replace || !now || !isTall(node) || (mine && !node.rich && node.t !== "document")) return;
+  private async assertNotDraft(win: AppWindow, node: AppNode, input: ActInput) {
+    if (input.replace || !isTall(node) || (this.isMine(win) && !node.rich && node.t !== "document")) return;
+    let now = clean(node.v);
+    // Trông như trống: chữ trong ô có lẽ chỉ là lời nhắc trang vẽ ra, hoặc ô nằm ngoài khung nhìn nên chưa đọc kỹ. Hỏi bộ điều khiển cho chắc trước khi ghi đè.
+    if (!now && node.rich && (node.ph || node.off)) now = clean((await this.ask<{ held?: string }>({ op: "held", w: win.w, id: input.id, i: input.i, restore: true })).held);
+    if (!now) return;
     if (now === clean(input.value) || now === clean(node.n) || now === clean(node.help)) return;
     if (this.written.get(win.w)?.some((own) => own === now || (now.length > 900 && own.startsWith(now.slice(0, 900))))) return;
     throw new Error(`DRAFT: "${short(clean(node.l || node.n) || "ô này")}" đang có chữ không phải do AI viết: "${short(now, 200)}". Chưa ghi đè. Đúng là cần thay thì w.fill({...}, {replace:true}).`);
@@ -438,8 +443,11 @@ export class DesktopAppService {
 
   private assertOpenable(asked: string, plan: OpenPlan) {
     const name = win32.basename(plan.file).replace(/\.exe$/i, ""), store = /^shell:/i.test(plan.file);
-    const refuse = (why: string) => { throw new Error(`APP_BLOCKED: "${short(asked)}" ${why}. Chưa mở.`); };
-    if (SCRIPT_FILE.test(plan.file) || SCRIPT_HOST.test(name) || plan.cui || (store && SCRIPT_STORE.test(name))) refuse("chạy lệnh hoặc mã, không phải ứng dụng có cửa sổ: dùng terminal_execute");
+    const refuse = (why: string, next = "") => { throw new Error(`APP_BLOCKED: "${short(asked)}" ${why}. Chưa mở.${next}`); };
+    if (SCRIPT_FILE.test(plan.file) || SCRIPT_HOST.test(name) || plan.cui || (store && SCRIPT_STORE.test(name))) {
+      const mayShow = SHOWS_WINDOW_FILE.test(plan.file) || SHOWS_WINDOW.test(name) || (plan.cui && !SCRIPT_HOST.test(name) && !appOffLimits(name));
+      refuse("chạy lệnh hoặc mã, không phải ứng dụng có cửa sổ: dùng terminal_execute", mayShow ? ` Nó có cửa sổ thì: await tools.terminal_execute({command:${JSON.stringify(startCommand(plan))}}); const w = await useApp('chữ trên tiêu đề', {ms:15000});` : "");
+    }
     if (WEB_FILE.test(plan.file)) refuse("là trang web: dùng openTab");
     // Ứng dụng từ Microsoft Store có tên kiểu "OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0!ChatGPT".
     for (const part of [name, clean(asked), ...(store ? name.split(/[.!_-]/) : [])]) { const why = appOffLimits(part); if (why) refuse(why); }
@@ -453,6 +461,8 @@ export class DesktopAppService {
 
 /** Tên tài liệu là dữ liệu ("Bảng thanh toán tháng 12.xlsx"). Tên chương trình và tham số thì xét như một câu lệnh. */
 const assertNotPaying = (file: string, args: string) => assertPaymentAction(`open "${file.replaceAll('"', "")}" ${args}`, "command");
+/** Lệnh PowerShell mở một chương trình rồi trả về ngay. `cmd /c start` thì đứng chờ tới khi chương trình ấy đóng. */
+const startCommand = ({ file, args, dir }: OpenPlan) => ["Start-Process", ...Object.entries({ FilePath: file, ArgumentList: args, WorkingDirectory: dir }).filter(([, value]) => value).map(([name, value]) => `-${name} '${value.replaceAll("'", "''")}'`)].join(" ");
 /** Giờ sửa và cỡ của chương trình cùng những tệp nằm trong tham số. */
 const filesOf = async ({ file, args, dir }: OpenPlan) => (await Promise.all([file, ...[...args.matchAll(/"([^"]+)"|(\S+)/g)].map(([, quoted, bare]) => quoted ?? bare)]
   .map((path) => stat(resolve(dir || ".", path)).then((info) => `${info.mtimeMs}:${info.size}`, () => "-")))).join("|");

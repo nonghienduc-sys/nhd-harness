@@ -7,6 +7,7 @@ import { APP_BOOTSTRAP } from "../dist/code-run-app.js";
 import { FORM_BOOTSTRAP } from "../dist/code-run-form.js";
 import { DesktopAppService } from "../dist/desktop-apps.js";
 import { TOP, webList } from "./helpers/web-list.mjs";
+import { throughGates } from "./helpers/desktop-gates.mjs";
 
 const plain = (x) => JSON.parse(JSON.stringify(x)), hidden = { off: true, far: undefined };
 const field = (n, y, more) => ({ t: "edit", n, y, more: { f: true, l: n, v: "", can: "v", ...more } }), button = (n, y, more) => ({ t: "button", n, y, more: { b: true, ...more } });
@@ -52,7 +53,7 @@ const mixed = ({ native, all }) => {
     if (args.op === "windows") return { windows: [{ w: 1, app: "Kho", title: "Kho", pid: 5 }] }; if (args.op === "words") return { words: [] };
     if (args.find) { asked.push(args.find); return look(native ? [{ i: 9, p: 3, t: "item", w: 1, r: [610, 900, 280, 30], n: "Khách 80", b: true }] : []); } return look();
   };
-  const context = vm.createContext({ console: { log() {} }, setTimeout }); return { asked, ...vm.runInContext(APP_BOOTSTRAP, context)(callTool, vm.runInContext(FORM_BOOTSTRAP, context)) };
+  const context = vm.createContext({ console: { log() {} }, setTimeout }); return { asked, ...vm.runInContext(APP_BOOTSTRAP, context)(throughGates(callTool), vm.runInContext(FORM_BOOTSTRAP, context)) };
 };
 const seek = async (kind) => { const app = mixed(kind), w = await app.useApp("Kho"), { controls } = await w.inspect({ query: "Khách 80" }); return { asked: app.asked, names: plain(controls).map((c) => c.name) }; };
 

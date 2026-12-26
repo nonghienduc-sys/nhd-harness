@@ -1,4 +1,4 @@
-# Dùng ứng dụng Windows trong code_run (0.42.5)
+# Dùng ứng dụng Windows trong code_run (0.42.6)
 
 Computer use kiểu cổ điển chụp màn hình, gửi ảnh cho AI, AI nghĩ, bấm một cái, rồi chụp lại. Phần lớn thời gian là AI nghĩ, và mỗi cú bấm tốn một lượt đọc lại cả cuộc trò chuyện. Ở đây cửa sổ được đọc thành chữ (nhãn, giá trị ô, nút, bảng, menu), nên AI viết cả việc trong một script; mỗi lệnh tự kiểm rồi trả về những gì vừa đổi. Chỗ ứng dụng tự vẽ thì chữ được đọc từ hình ngay trên máy, không gửi ảnh cho AI.
 
@@ -14,7 +14,7 @@ await w.table();                                          // { columns, rows, to
 
 `help('openApp')` liệt kê các lệnh còn lại (`keys`, `type`, `read`, `waitText`, `waitGone`, `scroll`, `shot`, `close`).
 
-`w.fill`, `w.click` và `w.keys` tự chờ cửa sổ yên rồi mới trả về, nên không cần `wait()` hay `w.form()` sau mỗi lệnh: cả việc nằm trong một script, cuối script trả về bằng chứng (`w.table()`, `changes`). Nhiều cửa sổ cùng khớp thì `useApp` lấy cái mà chính việc này mở sau cùng; trùng tên hẳn thì chọn bằng mã: `apps()` rồi `useApp(id)`.
+`w.fill`, `w.click` và `w.keys` tự chờ cửa sổ yên rồi mới trả về, nên không cần `wait()` hay `w.form()` sau mỗi lệnh: cả việc nằm trong một script, cuối script trả về bằng chứng (`w.table()`, `changes`). Nhiều cửa sổ cùng khớp thì `useApp` lấy cái mà chính việc này mở sau cùng; trùng tên hẳn thì chọn bằng mã: `apps()` rồi `useApp(id)`. Phần mềm vừa được mở bằng một lệnh thì cửa sổ chưa có ngay: `useApp('tiêu đề', {ms: 15000})` chờ nó.
 
 Việc hay lặp lại thì lưu script vừa chạy đạt thành một lệnh, khỏi gõ lại mã:
 
@@ -123,6 +123,7 @@ await w.table("Số phiếu");                                // nhiều bảng 
 - Danh sách dùng lại khối cũ cho dòng mới: đưa một dòng vào khung nhìn xong thì đọc lại chữ của nó trước khi bấm, đã khác thì báo `STALE`.
 - Thứ nằm ngoài khung nhìn chia làm hai: cuộn trang là thấy (`far`) thì đọc và bấm như thường; trang đang giấu (ngăn nằm ngoài lề, phần gập lại) thì `w.form()` ghi `(hidden)`, và bấm chuột vào đó bị từ chối vì chỗ ấy đang là của thứ khác.
 - Hộp thoại của trang (`aria-modal`) mở ra thì chỉ phần trong hộp được xét. Hộp của `confirm`, `alert` nằm ngoài trang và khi nó mở thì cả trang biến mất khỏi cây.
+- Lời nhắc vẽ bằng CSS (`:empty::before`) nằm lẫn trong chữ của ô soạn. Chromium ghi nó là `readonly` trong khi ô thì gõ được, nhưng một thẻ `contenteditable="false"` như "@Người nhận" cũng ghi đúng như vậy. Muốn biết chắc thì chọn hết ô (`TextRange.Select`) rồi đọc vùng chọn sau khoảng 30 ms: lời nhắc không chọn được, thẻ nhắc tên thì có. Phép thử này chỉ chạy ngay trước khi ghi đè một ô như thế.
 - Cửa sổ loại này đang thu nhỏ thì cây giao diện rỗng: nó được mở ra trong suốt rồi thu nhỏ lại như cũ.
 
 ## Mở ứng dụng
@@ -137,7 +138,7 @@ Màn chờ lúc khởi động (cửa sổ không viền, ứng dụng còn đan
 
 - Trình duyệt, ứng dụng AI, cửa sổ dòng lệnh, trình quản lý mật khẩu và chính Harness: không điều khiển được bằng đường này.
 - Nút, menu, điểm trên ảnh hay phím ENTER dẫn tới thanh toán, chuyển tiền: từ chối. Ô mật khẩu, mã OTP, số thẻ: chỉ người dùng nhập.
-- Chữ người dùng đang soạn dở hoặc tài liệu đang mở: không ghi đè nếu không có `replace:true`.
+- Chữ người dùng đang soạn dở hoặc tài liệu đang mở: không ghi đè nếu không có `replace:true`. Ô soạn chỉ có một thẻ nhắc tên, chỉ có hình, hay nằm dưới khung nhìn cũng tính là đang soạn dở; chỉ có lời nhắc của trang thì không.
 - Cửa sổ có từ trước: không đóng, trừ khi người dùng bảo (`asked:true`).
 - Hộp chọn tệp: không nhận tệp bí mật; tệp gửi đi trong ứng dụng nhắn tin phải nằm ở Downloads hoặc Videos.
 - Outlook chỉ đọc. Hai việc không cùng bấm một cửa sổ (`BUSY`).

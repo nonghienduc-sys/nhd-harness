@@ -90,6 +90,11 @@ test("waiting works on drawn text too, a click that only repaints is reported", 
   assert.deepEqual(same.plain(await v.click("Anh Nam")).changes, []);
 });
 
+test("words that appear between the usual reading and the closer one are still told as new", async () => {
+  let step = 0; const app = drawnApp({ seen: (closer) => { if (step && closer) step = 2; return [[["Tåi lai", 20, 430]], [["Dang tåi", 20, 480]], [["Dang tåi", 20, 480], ["Tåi xong 5 dan", 300, 480]]][step]; }, press: () => { step = 1; } }), w = await app.openApp("Ve");
+  assert.deepEqual(app.plain(await w.click("Tải lại", { waitText: "Tải xong 5 đơn" })).changes, ["Dang tåi", "Tåi xong 5 dan"]);
+});
+
 test("a label the usual reading misses is looked up in a closer one", async () => {
   let last; const app = drawnApp({ seen: (closer) => closer ? [["C6", 200, 100], ["Khöng", 300, 100]] : [["Khöng", 300, 100]], press: (hit) => { last = hit; } }), w = await app.openApp("Ve");
   await w.click("Không"); assert.equal(app.calls.some((c) => c.closer), false, "thấy rồi thì khỏi đọc kỹ");

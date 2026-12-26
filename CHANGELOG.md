@@ -1,3 +1,19 @@
+## 0.42.6 (26/12/2026)
+
+Ngay sau khi 0.42.5 chạy, cho Antigravity làm việc thật trên một phần mềm quản lý thử (nhập phiếu thu, tra kho, điền tờ khai). Nó vấp những chỗ mà bộ thử trước đó không thấy, vì bộ thử gọi thẳng bộ điều khiển chứ không đi qua lớp cổng chặn an toàn như khi AI dùng.
+
+- Ô kiểu số, thanh trượt điền được. Windows đưa giá trị của những ô ấy dưới dạng con số, và lớp cổng chặn hỏng ngay khi đọc nó ("replace is not a function"), nên từ 0.42.0 w.fill luôn dừng ở thanh trượt của mọi ứng dụng và ở ô số đang trống của trang web.
+- Ô số đang trống trên trang web được đọc là trống. Trước đây w.form() ghi là 0, nên AI tưởng ô ấy đã có số.
+- openApp vẫn không chạy mã (Python, Java, tệp .bat), nhưng khi từ chối thì đưa luôn câu lệnh mở đúng và cách lấy cửa sổ của nó. Trước đây AI tự nghĩ ra cách mở, có lần dùng `cmd /c start` nên lệnh đứng chờ hết 120 giây rồi phần mềm bị tắt theo. Script nào còn vấp chỗ ấy thì được nhắc một lần trong mỗi cuộc trò chuyện.
+- useApp('chữ trên tiêu đề', {ms: 15000}) chờ một cửa sổ đang khởi động hiện ra. Không ghi ms thì vẫn trả lời ngay như trước.
+- Cuộn ngang qua một phần đang gập thì không còn kể chữ của phần ấy là vừa mất (removed) hay vừa hiện ra (changes).
+- Thanh trượt vẽ trong trang web kéo được bằng w.fill. Nó tự nhận là có giá trị chữ nên trước đây Harness gõ chữ vào, và không có gì đổi.
+- Lời nhắc trang vẽ trong một ô soạn đang trống ("Ghi chú cho kho…") không còn bị coi là bản nháp của người dùng: AI điền được ngay, và w.form() ghi nó là hint. Ô thật sự có gì thì vẫn không bị ghi đè. Một thẻ nhắc tên ("@Người nhận") trông y như lời nhắc, nên trước khi ghi, bộ điều khiển thử chọn hết ô rồi xem vùng chọn: chữ vẽ bằng CSS không bao giờ vào đó.
+- Ô soạn nằm dưới khung nhìn của trang được đọc cả chữ, và ô chỉ có hình không còn bị kể là trống. Trước đây hai trường hợp ấy lọt qua lớp giữ bản nháp.
+- Chữ nằm trong một ô soạn là nội dung của nó, không còn bị lấy làm tên cho ô nằm ngay dưới.
+- Ứng dụng tự vẽ: w.click('Tải lại', {waitText: 'Xong'}) có lúc chỉ kể "Đang tải" trong changes dù đã chờ được chữ "Xong", khi chữ ấy hiện ra đúng giữa hai lần đọc hình. Nay nhìn lại rồi mới kể.
+- Bộ thử nay đi đúng đường của một lệnh thật: tham số khai báo của tool, lớp cổng chặn, rồi mới tới bộ điều khiển.
+
 ## 0.42.5 (26/12/2026)
 
 Phần mềm quản lý tự viết mà giao diện là một trang web đặt trong cửa sổ Windows (pywebview, WebView2) giờ dùng được như ứng dụng thường: lần nhìn đầu đã đủ nút, bấm trúng chỗ, bảng nghìn dòng đọc hết trong vài giây. Đo trên ứng dụng thử cùng kiểu: đọc bảng 1.000 dòng từ 53,6 giây xuống 5,5 giây, bấm một dòng ở bất kỳ đâu trong bảng khoảng 1,6 giây, điền tờ khai 12 ô dài hơn cửa sổ 2,5 giây.

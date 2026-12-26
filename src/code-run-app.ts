@@ -23,8 +23,8 @@ export const APP_DOCS: Record<string, string> = {
   close: "w.close({discard?}) closes a window that openApp opened; discard:true answers Don't save. {asked:true} only when the user asked to close their own window",
 };
 
-/** Chạy trong vm context của code_run. makeForms là FORM_BOOTSTRAP, nhận một callTool và wait riêng cho từng cửa sổ. */
-export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
+/** Chạy trong vm context của code_run. makeForms là FORM_BOOTSTRAP, nhận một callTool và wait riêng cho từng cửa sổ. sleep(ms): chỉ dùng để chờ một cửa sổ hiện ra. */
+export const APP_BOOTSTRAP = String.raw`((callTool, makeForms, sleep) => {
   const clean = (s) => String(s ?? "").replace(/[\u200b-\u200f\u2060\ufeff]/g, "").replace(/\s+/g, " ").trim();
   const fold = (s) => clean(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
   const bare = (s) => clean(s).toLowerCase().normalize("NFC").replace(/[\s:*….]+$/, "");
@@ -95,8 +95,9 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
       if ("on" in n) return as({ tag: "input", type: n.t === "radio" ? "radio" : "checkbox", role: n.t === "radio" ? "radio" : "checkbox", value: n.on ? "checked" : "unchecked" });
       const locked = c.disabled || !/[vr]/.test(n.can || "") && !n.rich && !("date" in n) && n.t !== "combobox";
       if (n.rich || n.t === "document") {
-        // Chỗ soạn trên trang web hay vẽ lời nhắc bằng CSS ("Ghi chú cho kho…"), lẫn vào nội dung: gọi ô bằng chữ đang hiện trong nó cũng được. Câu đứng trên mà đã có số liệu ("Tổng: 34.300.000 đ") thì không phải nhãn.
-        const hint = n.web && n.rich && !/\n/.test(n.v || "") && clean(n.v).length <= 60 ? clean(n.v) : "", alts = [...(n.alts || []), ...(hint ? [hint] : [])]; if (hint && n.l && !n.alts && /:\s*\S/.test(n.l)) c.name = hint;
+        // Lời nhắc trang vẽ trong ô trống ("Ghi chú cho kho…"), hay một dòng đang có trong ô: gọi ô bằng chữ ấy cũng được. Câu đứng trên mà đã có số liệu ("Tổng: 34.300.000 đ") thì không phải nhãn.
+        const drawn = clean(n.ph), hint = drawn || (n.web && n.rich && !/\n/.test(n.v || "") && clean(n.v).length <= 60 ? clean(n.v) : ""), alts = [...(n.alts || []), ...(hint ? [hint] : [])];
+        if (hint && n.l && !n.alts && /:\s*\S/.test(n.l) || drawn && !c.name) c.name = hint; if (drawn && bare(c.name) !== bare(drawn)) c.note = 'hint "' + short(drawn, 40) + '"';
         return as({ contentEditable: true, role: "textbox", name: c.name || "Nội dung", text: String(n.v ?? ""), disabled: locked, ...(alts.length ? { alts } : {}) });
       }
       if (n.t === "combobox") return as({ role: "combobox", type: "custom-select", value: String(n.v ?? ""), options: n.opts });
@@ -590,6 +591,14 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
     const tally = (lines) => { const m = new Map(); for (const l of lines) m.set(l, (m.get(l) || 0) + 1); return m; };
     /** Những dòng của a không có trong b, dòng lặp lại thì tính theo số lần. */
     const extra = (a, b) => { const m = tally(b); return a.filter((l) => { const n = m.get(l) || 0; if (n) m.set(l, n - 1); return !n; }); };
+    /**
+     * Phần trang đang gập mà nằm ngoài khung nhìn thì trông như cuộn tới là thấy, tới nơi mới biết trang đang giấu nó. Trang vừa cuộn thì chữ ấy không phải vừa mất hay vừa hiện ra.
+     * Trả về những chữ như vậy: ở far còn nằm xa, ở near thì bị giấu, cùng cỡ mà khác chỗ.
+     */
+    const folded = (far, near) => {
+      const hidden = new Map(near.nodes.filter((n) => n.web && n.off && !n.far && n.n && placed(n)).map((n) => [clean(n.n), n]));
+      return new Set(far.nodes.filter((n) => { const x = n.far && hidden.get(clean(n.n)); return x && x.r[1] !== n.r[1] && x.r[2] === n.r[2] && x.r[3] === n.r[3]; }).map((n) => clean(n.n)));
+    };
     /** Lệnh vừa rồi làm đổi gì: dòng mới hiện ra, dòng vừa mất, hộp thoại vừa mở, cửa sổ khác vừa mở. near: chỉ xét phần đang nằm trong khung nhìn, sau khi cuộn. */
     const outcome = async (more, { again = false, near = false } = {}) => {
       const out = { ...more }, begin = was, past = floor || []; was = floor = null;
@@ -603,9 +612,10 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
       // Hộp thoại của trang web vẫn mở, như khi còn thiếu ô: chỉ kể những chữ vừa hiện thêm trong đó.
       if (out.dialog && d.said && asked && asked.said && asked.title === d.title) { const more = extra(d.said, asked.said); if (more.length) out.dialog = { ...d, text: short(more.join(" "), 600) }; else delete out.dialog; }
       // Hộp thoại vừa đóng, hay quay lại một thẻ đã xem: so với lần trước thấy đúng màn hình ấy, kẻo cả cửa sổ bị kể là mới.
-      let old = begin ? said(begin) : [], least = extra(now, old).length;
-      for (const v of past) { const n = extra(now, said(v)).length; if (n + Math.max(3, now.length * 0.3) <= least) { least = n; old = said(v); } }
-      const inside = new Set(out.dialog && d.lines && !(asked && asked.title === d.title) ? d.lines() : []), seen = new Set(linesOf(cur, false, true)), born = [...new Set(extra(now, old))], fresh = [...born.filter((l) => seen.has(l)), ...born.filter((l) => !seen.has(l))].filter((l) => !out.dialog || l !== d.title && !out.dialog.text.includes(l) && !d.buttons.includes(l) && !inside.has(l)), lost = out.dialog ? [] : [...new Set(extra(old, now))].filter((l) => !fresh.length || words(l));
+      let base = begin, old = begin ? said(begin) : [], least = extra(now, old).length;
+      for (const v of past) { const n = extra(now, said(v)).length; if (n + Math.max(3, now.length * 0.3) <= least) { least = n; base = v; old = said(v); } }
+      const same = base ? { born: folded(cur, base), lost: folded(base, cur) } : { born: new Set(), lost: new Set() };
+      const inside = new Set(out.dialog && d.lines && !(asked && asked.title === d.title) ? d.lines() : []), seen = new Set(linesOf(cur, false, true)), born = [...new Set(extra(now, old))].filter((l) => !same.born.has(l)), fresh = [...born.filter((l) => seen.has(l)), ...born.filter((l) => !seen.has(l))].filter((l) => !out.dialog || l !== d.title && !out.dialog.text.includes(l) && !d.buttons.includes(l) && !inside.has(l)), lost = out.dialog ? [] : [...new Set(extra(old, now))].filter((l) => !same.lost.has(l) && (!fresh.length || words(l)));
       // Chỗ tự vẽ thì cú bấm chỉ đổi hình: so chữ trong hình trước và sau. Chữ như cũ mà hình khác, như một dòng vừa được tô, thì cũng nói.
       if (!out.dialog && !fresh.length && !lost.length && begin && begin.sights && drawn(cur)) {
         const d = differ(begin.sights, await sights(cur)); fresh.push(...d.fresh); lost.push(...d.lost); if (!fresh.length && !lost.length && begin.sum !== cur.sum) fresh.push("(the picture changed, its text did not)");
@@ -806,8 +816,9 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
       for (let eyes = !!cur && drawn(cur); ;) {
         const v = take(await look({ until: want, gone: away, ms: Math.max(0, Math.min(eyes ? 600 : 8000, end - Date.now())) })), asks = away ? v.hit : !v.hit;
         // Chữ chỉ có trong hình thì cây giao diện không biết: hỏi thêm bộ nhận chữ.
-        eyes = drawn(v); const drew = asks && eyes && await search(v, (list) => [text].flat().some((x) => saw(list, x)));
-        if (away ? v.hit && !drew : v.hit || drew) return v; if (drew) await pause(400);
+        eyes = drawn(v); const held = (list) => [text].flat().some((x) => saw(list, x)), drew = asks && eyes && await search(v, held);
+        // Chỉ lần đọc kỹ mới thấy: có khi chữ vừa hiện ra giữa hai lần đọc. Nhìn lại, kẻo phần "vừa đổi" thiếu đúng chữ đang chờ.
+        if (away ? v.hit && !drew : v.hit || drew) return drew && !held(await sights(v)) ? take(await look()) : v; if (drew) await pause(400);
         if (Date.now() >= end) throw new Error("Chờ " + ms + " ms " + (away ? "vẫn còn: " : "không thấy: ") + [text].flat().join(" | ") + ". Cửa sổ đang có: " + short(linesOf(v, true).join(" | "), 300));
       }
     };
@@ -1134,16 +1145,18 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
     if (r.existing) console.log('"' + short(r.title, 60) + '" đã mở từ trước: đây là cửa sổ của người dùng, w.close() sẽ không đóng nó.');
     return ready(make(r), options);
   };
-  /** Cửa sổ đang mở, theo vài chữ trong tiêu đề hoặc tên ứng dụng, hoặc theo mã trong apps(). */
+  /** Cửa sổ đang mở, theo vài chữ trong tiêu đề hoặc tên ứng dụng, hoặc theo mã trong apps(). ms: chưa thấy thì chờ nó hiện ra, như khi vừa mở bằng một lệnh. */
   const useApp = async (query, options = {}) => {
-    const all = await windows(), want = fold(query).split(" ").filter(Boolean), text = (x) => fold(x.title + " " + x.app);
-    const hit = all.some((x) => String(x.w) === String(query)) ? all.filter((x) => String(x.w) === String(query)) : all.filter((x) => want.length && want.every((p) => text(x).includes(p))), exact = hit.filter((x) => fold(x.title) === fold(query) || fold(x.app) === fold(query)), list = exact.length ? exact : hit;
+    const want = fold(query).split(" ").filter(Boolean), text = (x) => fold(x.title + " " + x.app), ms = Math.min(Number(options.ms) || 0, 120000), end = Date.now() + ms;
+    const find = (all) => all.some((x) => String(x.w) === String(query)) ? all.filter((x) => String(x.w) === String(query)) : all.filter((x) => want.length && want.every((p) => text(x).includes(p)));
+    let all = await windows(), hit = find(all); while (!hit.length && Date.now() < end) { await sleep(250); all = await windows(); hit = find(all); }
+    const exact = hit.filter((x) => fold(x.title) === fold(query) || fold(x.app) === fold(query)), list = exact.length ? exact : hit;
     // Hộp thoại đi cùng cửa sổ chính của nó.
     let main = list.filter((x) => !x.owner || !list.some((y) => y.w === x.owner)); const twin = twins(all), show = (l) => l.slice(0, 20).map((x) => '"' + short(x.title, 60) + '" (' + x.app + (twin(x) ? ", id " + x.w : "") + ")").join(", ");
     // Nhiều cửa sổ khớp mà có cái việc này tự mở: là cái mở sau cùng.
     const own = main.length > 1 ? main.filter((x) => x.mine).sort((a, b) => b.mine - a.mine) : [];
     if (own.length) { console.log("useApp: " + main.length + ' cửa sổ khớp "' + query + '", lấy cửa sổ việc này mở sau cùng: ' + show([own[0]]) + ". Cái khác: " + show(main.filter((x) => x !== own[0]))); main = [own[0]]; }
-    if (main.length !== 1) throw new Error(main.length ? "có " + main.length + ' cửa sổ khớp "' + query + '": ' + show(main) + ". Ghi rõ hơn" + (main.some(twin) ? ", hoặc useApp(id)" : "") + "." : 'không có cửa sổ nào khớp "' + query + '". Đang mở: ' + (show(all) || "(không có)") + ". Mở bằng openApp().");
+    if (main.length !== 1) throw new Error(main.length ? "có " + main.length + ' cửa sổ khớp "' + query + '": ' + show(main) + ". Ghi rõ hơn" + (main.some(twin) ? ", hoặc useApp(id)" : "") + "." : 'không có cửa sổ nào khớp "' + query + '"' + (ms ? " sau " + Math.round(ms / 1000) + " giây chờ" : "") + '. Đang mở: ' + (show(all) || "(không có)") + ". Mở bằng openApp().");
     if (main[0].blocked) throw new Error("APP_BLOCKED: " + main[0].app + " " + main[0].blocked + ".");
     return ready(make({ ...main[0], existing: true }), options);
   };

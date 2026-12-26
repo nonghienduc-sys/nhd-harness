@@ -5,6 +5,7 @@ import vm from "node:vm";
 import test from "node:test";
 import { APP_BOOTSTRAP } from "../dist/code-run-app.js";
 import { FORM_BOOTSTRAP } from "../dist/code-run-form.js";
+import { throughGates } from "./helpers/desktop-gates.mjs";
 
 const plain = (x) => JSON.parse(JSON.stringify(x)), money = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
 const desk = () => {
@@ -48,7 +49,7 @@ const desk = () => {
     const { look, does } = past.get(args.id), act = does.get(args.i); if (!act) state.did.push("bấm nhầm " + JSON.stringify(look.nodes[args.i])); else act(args.op === "set" ? args.value : undefined); assert.match(args.op, /^(click|set)$/);
     return { how: args.op === "set" ? "value" : "mouse", now: args.value, ...(args.after ? { look: draw() } : {}) };
   };
-  const context = vm.createContext({ console: { log() {} }, setTimeout }); return { state, ...vm.runInContext(APP_BOOTSTRAP, context)(callTool, vm.runInContext(FORM_BOOTSTRAP, context)) };
+  const context = vm.createContext({ console: { log() {} }, setTimeout }); return { state, ...vm.runInContext(APP_BOOTSTRAP, context)(throughGates(callTool), vm.runInContext(FORM_BOOTSTRAP, context)) };
 };
 const start = async () => { const app = desk(); return { ...app, w: await app.useApp("Sổ kho") }; };
 
