@@ -204,7 +204,8 @@ namespace NhdPc
     [ComImport, Guid("32EBA289-3583-42C9-9C59-3B6D9A1E9B6A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IText
     {
-        void s0(); void s1();
+        void s0();
+        IRangeText RangeFromChild(IElem child);
         IRangeTexts GetSelection();
         void s3();
         IRangeText get_DocumentRange();
@@ -218,7 +219,9 @@ namespace NhdPc
     [ComImport, Guid("A543CC6A-F4AE-494B-8239-C814481187A8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IRangeText
     {
-        void s0(); void s1(); void s2(); void s3(); void s4(); void s5(); void s6(); void s7();
+        void s0(); void s1(); void s2(); void s3(); void s4(); void s5();
+        [return: MarshalAs(UnmanagedType.Struct)] object GetAttributeValue(int attr);
+        void s7();
         IElem GetEnclosingElement();
         [return: MarshalAs(UnmanagedType.BStr)] string GetText(int maxLength);
         void s10(); void s11(); void s12();
@@ -324,6 +327,9 @@ namespace NhdPc
         public static string Title(IntPtr h) { var s = new StringBuilder(512); GetWindowTextW(h, s, 512); return s.ToString(); }
         public static string Class(IntPtr h) { var s = new StringBuilder(256); GetClassNameW(h, s, 256); return s.ToString(); }
         public static bool Cloaked(IntPtr h) { int v; return DwmGetWindowAttribute(h, 14, out v, 4) == 0 && v != 0; }
+        [DllImport("user32.dll")] static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access); [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr h);
+        /** Máy đang khóa, hay Windows đang hỏi quyền quản trị: trình duyệt thôi vẽ trang, hình chụp được lúc ấy là hình cũ. */
+        public static bool Locked() { IntPtr d = OpenInputDesktop(0, false, 1); if (d == IntPtr.Zero) return true; CloseDesktop(d); return false; }
         public static int IdleMs() { var i = new LASTINPUT(); i.size = 8; return GetLastInputInfo(ref i) ? unchecked((int)((uint)Environment.TickCount - i.time)) : int.MaxValue; }
         public static long Send(IntPtr h, uint m, int w, int l) { IntPtr r; SendMessageTimeoutW(h, m, (IntPtr)w, (IntPtr)l, 2, 2000, out r); return r.ToInt64(); }
         public static bool Post(IntPtr h, uint m, int w, int l) { return PostMessageW(h, m, (IntPtr)w, (IntPtr)l); }
@@ -792,7 +798,7 @@ namespace NhdPc
         static readonly int[] Props = { NAME, TYPE, AID, CLS, RECTP, ENABLED, OFF, PWD, FOCUS, HWND, FW, HELP, P_INVOKE, P_TOGGLE, TOGGLE, P_SELECT, SELECTED, P_EXPAND, EXPAND, P_VALUE, VALUE, RO, P_RANGE, RANGE, P_TEXT, P_SCROLL }, WebProps = { FOCUSABLE, ARIA, ROLE, MODAL, UPDOWN, SIDEWAYS };
         static readonly IUia ui = Create();
         // Ứng dụng WPF trả lời từng thuộc tính của từng điều khiển, mỗi câu gần 0,1 ms: những câu chỉ dành cho trang web thì chỉ hỏi cửa sổ có trang web.
-        static readonly ICache tree = Cache(7, false), treeWeb = Cache(7, true), seenOnly = Cache(7, false), seenWeb = Cache(7, true), one = Cache(1, true), level = Cache(3, true), bare = Bare();
+        static readonly ICache tree = Cache(7, false), treeWeb = Cache(7, true), seenOnly = Cache(7, false), seenWeb = Cache(7, true), one = Cache(1, true), level = Cache(3, true), bare = Bare(), thin = Thin(1), kin = Thin(7);
         static ICache Whole(IntPtr top, bool seen) { bool web = Win.Web(top); return seen ? web ? seenWeb : seenOnly : web ? treeWeb : tree; }
         static readonly LinkedList<Snap> snaps = new LinkedList<Snap>(); static int nextId = (int)(DateTime.UtcNow.Ticks / 10000000 % 1000000) * 1000; // bộ điều khiển chạy lại thì mã cũ không trùng mã mới
         /** Loại cửa sổ vừa không trả lời kịp một lượt đọc cả cây, và lúc nào: trong một phút tới đọc nó từng tầng. Máy bận nhất thời cũng gây ra, nên không nhớ mãi. */
@@ -821,6 +827,8 @@ namespace NhdPc
         }
         /** Chỉ lấy tên, và tìm cả những thứ mà Windows không coi là điều khiển. */
         static ICache Bare() { var c = ui.CreateCacheRequest(); c.AddProperty(NAME); c.set_TreeScope(1); c.set_TreeFilter(ui.get_RawViewCondition()); c.set_AutomationElementMode(0); return c; }
+        /** Chỉ lấy loại, tên lớp và chỗ đứng, kể cả của những khối trơn: của chính nó (1), hay của mọi thứ nằm trong nó (7). */
+        static ICache Thin(int scope) { var c = ui.CreateCacheRequest(); c.AddProperty(TYPE); c.AddProperty(CLS); c.AddProperty(RECTP); c.set_TreeScope(scope); c.set_TreeFilter(ui.get_RawViewCondition()); c.set_AutomationElementMode(1); return c; }
         /** Điều khiển của trang web nằm trong một cửa sổ mà Win.Web không nhận ra thì hỏi thẳng nó. */
         static object Web(IElem e, int property) { try { return e.GetCachedPropertyValue(property); } catch (ArgumentException) { return e.GetCurrentPropertyValue(property); } }
         /** Hành động mặc định. UI Automation phải tự suy ra nó, một mình nó tốn một phần tư thời gian đọc cả cây của ứng dụng WPF: chỉ hỏi khi sắp bấm. */
@@ -905,6 +913,164 @@ namespace NhdPc
             for (var e = range.GetEnclosingElement(); e != null && steps < 12; e = up.GetParentElementBuildCache(e, one), steps++) if (Id(e) == box) return Clean(range.GetText(200).Replace('\ufffc', '▪')); return null;
         }
         static string Id(IElem e) { return string.Join(",", e.GetRuntimeId()); }
+        /** Dáng vẻ của một mục trên trang web: màu nền dưới chữ, tên lớp của nó và của mấy khối chứa nó (từ trong ra), rồi những thứ không phải chữ đứng cùng dòng với nó. */
+        sealed class Dress { public string ground = ""; public readonly List<string> cls = new List<string>(), beside = new List<string>(); }
+        /** Khối trơn không có trong control view nên phải đi ngược raw view. Tốn chừng 1 ms mỗi mục. */
+        static Dress Dressed(Node n, Snap s, int ups)
+        {
+            var d = new Dress(); Node word = n.type == 50020 ? n : null; for (int k = n.i + 1; word == null && k < s.nodes.Count && s.nodes[k].parent >= n.i; k++) if (s.nodes[k].type == 50020 && s.nodes[k].name != "") word = s.nodes[k];
+            try
+            {
+                var t = word != null ? Pattern<IText>(word, 10014) : null; var range = t != null ? t.get_DocumentRange() : null; // ô của bảng và nút là lá, chữ của chúng thuộc về trang
+                if (range == null) { int p = n.parent; while (p >= 0 && s.nodes[p].type != 50030) p = s.nodes[p].parent; t = p < 0 ? null : Pattern<IText>(s.nodes[p], 10014); if (t != null) range = t.RangeFromChild(n.e); }
+                object ink = range == null ? null : range.GetAttributeValue(40001); if (ink is int) d.ground = "#" + (((int)ink & 255) << 16 | (int)ink & 0xff00 | (int)ink >> 16 & 255).ToString("x6");
+            }
+            catch (COMException) { } catch (ArgumentException) { }
+            d.cls.Add(n.cls); var up = ui.CreateTreeWalker(ui.get_RawViewCondition()); var e = (word ?? n).e; // đi từ chữ: thứ đứng cạnh chữ (ô vuông, dấu tích) nằm trong khối của mục
+            for (int k = 0; k < ups; k++)
+            {
+                e = up.GetParentElementBuildCache(e, thin); if (e == null || e.get_CachedControlType() == 50030) break; d.cls.Add(S(e.GetCachedPropertyValue(CLS)));
+                if (k == 0 && word != null) { var r = e.get_CachedBoundingRectangle(); if (r.bottom - r.top <= Math.Max(60, 3 * word.H)) Beside(e.BuildUpdatedCache(kin), d.beside); }
+            }
+            return d;
+        }
+        static void Beside(IElem e, List<string> list)
+        {
+            var kids = e.GetCachedChildren(); for (int k = 0; kids != null && k < kids.get_Length() && list.Count < 24; k++) { var kid = kids.GetElement(k); if (kid.get_CachedControlType() == 50020) continue; list.Add(S(kid.GetCachedPropertyValue(CLS))); Beside(kid, list); }
+        }
+        /**
+         * Trang tự viết thường chỉ tô màu, hay gắn thêm một tên lớp, cho mục vừa được chọn. Cây giao diện không kể điều đó: bấm xong AI thấy như không có gì đổi, bấm lại hoặc chụp ảnh xem
+         * (đo 26/12/2026: 13 lượt AI cho một lần chọn xã). Nhớ dáng vẻ của thứ sắp bấm để so với chính nó sau cú bấm.
+         */
+        sealed class Touch { public Node n; public Dress was; public uint[] tiles; public RECT at, here, held; public bool early; public long when; }
+        static readonly Dictionary<IntPtr, Touch> touched = new Dictionary<IntPtr, Touch>();
+        public static void Remember(IntPtr main, Node n, Snap from)
+        {
+            Touch t = null; if (n != null && from != null && n.fw == "Chrome" && !n.Field && !n.Box) try { t = new Touch { n = n, was = Dressed(n, from, 4) }; } catch (COMException) { }
+            if (t != null) foreach (var x in from.nodes) if (x.focus && x.i != n.i && (x.Field || x.Press && x.H <= 80)) t.held = x.r;
+            lock (touched) { if (touched.Count > 20) touched.Clear(); if (t == null) touched.Remove(main); else touched[main] = t; }
+        }
+        /** Nhớ hình của cửa sổ, gọi ngay trước khi gửi cú bấm, sau mọi lần cuộn và chờ. early: việc trước chưa xong hẳn, trang có khi còn đang trượt, nên khi so chỉ tin được là không có gì đổi. */
+        public static void Pose(IntPtr main)
+        {
+            Touch t; lock (touched) if (!touched.TryGetValue(main, out t) || t.tiles != null) return; int left = Act.Left(main); t.early = left > 150; if (left > 0 && !t.early) Thread.Sleep(left);
+            try { t.here = Fresh(t.n).r; } catch (Exception) { t.here = t.n.r; } RECT at; t.tiles = Sight.Tiles(main, out at); t.at = at; t.when = Stopwatch.GetTimestamp();
+        }
+        /** Bao nhiêu mili giây đã qua từ lúc cú bấm vừa rồi được gửi đi, không kể thời gian cuộn và chờ trước đó. -1: không có cú bấm nào như vậy. */
+        public static int Ago(IntPtr main) { Touch t; lock (touched) if (!touched.TryGetValue(main, out t) || t.when == 0) return -1; return (int)((Stopwatch.GetTimestamp() - t.when) * 1000 / Stopwatch.Frequency); }
+        /** Mọi chữ, giá trị và trạng thái đang thấy. Hai lần đọc ra cùng một chuỗi thì AI không thấy gì khác. */
+        static string Says(Snap s) { var b = new StringBuilder(); foreach (var n in s.nodes) if (n.Seen) b.Append(n.type).Append(n.name).Append('\u0001').Append(n.value).Append('\u0001').Append(n.toggle).Append(n.selected).Append(n.expand).Append('\n'); return b.ToString(); }
+        /**
+         * Hình đổi trước, cây giao diện theo sau tới 0,2 giây: chỗ vừa được vẽ khác đi, hay còn đang trượt vào, có khi là câu "đã lưu" mà cây chưa kịp kể (Antigravity mất ba lượt đi tìm một câu như
+         * vậy, đo 26/12/2026). Đọc lại chữ một lần rồi hãy nói là chỉ có hình đổi.
+         */
+        public static Dictionary<string, object> Restyled(IntPtr main, ref Snap s, Func<Snap> again)
+        {
+            var look = Restyled(main, s); if (look != null && (look.ContainsKey("drawn") || look.ContainsKey("most") || look.ContainsKey("moving"))) { string said = Says(s); Thread.Sleep(220); s = again(); if (Says(s) != said) return null; }
+            if (look != null) look["ms"] = Ago(main); return look;
+        }
+        static string[] Differ(List<string> a, List<string> b) { for (int k = 0; k < a.Count && k < b.Count; k++) if (a[k] != b[k]) return new[] { a[k], b[k] }; return null; }
+        /** Thứ vừa bấm nay trông khác lúc trước ở điểm nào; tên lớp, màu nền không nói lên điều gì thì so hình. null: không biết chắc. */
+        public static Dictionary<string, object> Restyled(IntPtr main, Snap s)
+        {
+            Touch t; lock (touched) if (!touched.TryGetValue(main, out t)) return null;
+            Node now = null; int same = 0; foreach (var x in s.nodes) if (x.fw == "Chrome" && x.type == t.n.type && x.name == t.n.name && x.Seen) { same++; if (Math.Abs(x.r.left - t.here.left) < 3 && Math.Abs(x.r.top - t.here.top) < 3) { now = x; same = 1; break; } if (now == null) now = x; }
+            if (same > 1) now = null; var r = new Dictionary<string, object>(); Dress d = null; if (now != null) try { d = Dressed(now, s, 4); } catch (COMException) { }
+            if (d != null)
+            {
+                if (d.ground != "" && t.was.ground != "" && d.ground != t.was.ground) r["ground"] = new[] { t.was.ground, d.ground };
+                int more = d.beside.Count - t.was.beside.Count; var cls = Differ(t.was.cls, d.cls) ?? (more == 0 ? Differ(t.was.beside, d.beside) : null); if (cls != null) r["cls"] = cls; if (more != 0) r["beside"] = more;
+            }
+            return r.Count == 0 ? Redrawn(main, t, now, s) : r;
+        }
+        static bool In(RECT r, int x, int y, int room) { return x >= r.left - room && x < r.right + room && y >= r.top - room && y < r.bottom + room; }
+        /** Một điểm vẽ khác đi cách chữ này bao xa: cùng dòng thì tính bề ngang; ngay dưới hay ngay trên chưa tới một dòng chữ (gạch chân của thẻ) thì coi là gần; còn lại là 99. */
+        static int Apart(RECT r, int x, int y)
+        {
+            int line = Math.Min(40, Math.Max(18, r.bottom - r.top)), dx = Math.Max(0, Math.Max(r.left - x, x - r.right)), dy = Math.Max(0, Math.Max(r.top - y, y - r.bottom)); return dy <= 6 ? dx : dx == 0 && dy <= line ? 20 + 18 * dy / line : 99;
+        }
+        /**
+         * So hình của trang trước và sau cú bấm, từng ô 8 điểm ảnh. same: không khác gì, nên AI khỏi chụp ảnh xem lại. moving: chỉ có hình đang chuyển động. drawn: tên những thứ nay vẽ khác đi, self: trong đó có thứ vừa bấm.
+         * Con trỏ nhấp nháy, thanh cuộn, hình tự chuyển động không phải do cú bấm. Ô hay nút vừa mất con trỏ, ô vừa có con trỏ thì viền tự đổi màu: không biết trang có muốn nói gì không, nên
+         * thôi. Chữ chỉ được vẽ mịn khác đi (trang vừa có hình chuyển động) thì mắt không thấy khác: cũng không nói gì.
+         */
+        static Dictionary<string, object> Redrawn(IntPtr main, Touch t, Node item, Snap s)
+        {
+            var pages = s.nodes.FindAll(delegate(Node n) { return n.type == 50030 && n.fw == "Chrome" && n.Seen && !n.Field; }); if (t.tiles == null || pages.Count == 0) return null; // một cửa sổ có thể chứa vài trang
+            RECT at, later; var now = Sight.Tiles(main, out at); int wide = at.right - at.left, cols = (wide + Sight.Fine - 1) / Sight.Fine; if (now == null || now.Length != t.tiles.Length || wide != t.at.right - t.at.left) return null;
+            int k = 0; bool vague = false; while (k < now.Length && now[k] == t.tiles[k]) k++; if (k == now.Length) return new Dictionary<string, object> { { "same", true } };
+            if (t.early) return null; Thread.Sleep(90); var then = Sight.Tiles(main, out later); if (then == null || then.Length != now.Length) return null;
+            Func<int, bool> moved = delegate(int i) { return then[2 * i] != now[2 * i]; }, other = delegate(int i) { return now[2 * i] != t.tiles[2 * i]; }, plain = delegate(int i) { return Sight.Far(t.tiles[2 * i + 1], now[2 * i + 1]); };
+            var fields = new List<RECT>(); if (t.held.right > t.held.left) fields.Add(t.held); foreach (var n in s.nodes) if (n.focus && n.Field) fields.Add(n.r);
+            var bars = s.nodes.FindAll(delegate(Node n) { return n.Seen && n.fw == "Chrome" && (n.canScroll || n.canSide || pages.Contains(n)); }); var open = new bool[now.Length / 2]; int blink = 0, left = 0;
+            Func<int, int> X = delegate(int i) { return at.left + i % cols * Sight.Fine + Sight.Fine / 2; }, Y = delegate(int i) { return at.top + i / cols * Sight.Fine + Sight.Fine / 2; };
+            for (k = 0; k < open.Length; k++)
+            {
+                if (!other(k) && !moved(k)) continue; int x = X(k), y = Y(k); if (!pages.Exists(delegate(Node n) { return In(n.r, x, y, 0); })) continue; if (fields.Exists(delegate(RECT f) { return In(f, x, y, 10); })) { blink++; continue; }
+                if (bars.Exists(delegate(Node n) { return In(n.r, x, y, 0) && (x >= n.r.right - 18 || y >= n.r.bottom - 18); })) vague = true; else open[k] = true;
+            }
+            var parts = Sight.Groups(open, cols); bool live = parts.RemoveAll(delegate(List<int> part) { return part.Exists(delegate(int i) { return moved(i); }); }) > 0; if (parts.RemoveAll(delegate(List<int> part) { return !part.Exists(delegate(int i) { return plain(i); }); }) > 0) vague = true; foreach (var part in parts) left += part.Count;
+            if (left == 0) return live ? new Dictionary<string, object> { { "moving", true } } : vague || blink > 8 * fields.Count ? null : new Dictionary<string, object> { { "same", true } };
+            long area = 0; foreach (var n in pages) area = Math.Max(area, (long)n.W * n.H); var v = new Dictionary<string, object>(); if ((long)left * Sight.Fine * Sight.Fine * 10 > area * 3) { v["most"] = true; return v; }
+            // Khung chứa ("… - Web content", cả một bảng) chỉ được nêu tên khi không có chữ nào đứng gần chỗ vẽ khác đi.
+            var around = new HashSet<int>(); foreach (var n in pages) for (int p = n.i; p >= 0; p = s.nodes[p].parent) around.Add(p); var words = s.nodes.FindAll(delegate(Node n) { return n.Seen && n.fw == "Chrome" && n.name != "" && !n.Box && !around.Contains(n.i); });
+            foreach (var n in words) for (int p = n.parent; p >= 0 && around.Add(p); ) p = s.nodes[p].parent; var boxes = words.FindAll(delegate(Node n) { return around.Contains(n.i); }); words.RemoveAll(delegate(Node n) { return around.Contains(n.i); });
+            boxes.Sort(delegate(Node a, Node b) { return ((long)a.W * a.H).CompareTo((long)b.W * b.H); }); var count = new Dictionary<int, int>(); int[] spot = null;
+            foreach (var part in parts)
+            {
+                int l = int.MaxValue, u = int.MaxValue, r = 0, d = 0; foreach (int i in part) { l = Math.Min(l, X(i)); u = Math.Min(u, Y(i)); r = Math.Max(r, X(i)); d = Math.Max(d, Y(i)); }
+                // Cả nền của một dòng đổi màu thì chỗ đổi trùm lên chữ của chính nó, viền thì bao quanh chữ ấy. Chữ đứng sát bên cạnh chỉ bị chạm mép thì không phải là thứ vừa đổi.
+                Func<Node, double> under = delegate(Node n) { return Math.Max(0.0, Math.Min(n.r.right, r + 4) - Math.Max(n.r.left, l - 4)) * Math.Max(0, Math.Min(n.r.bottom, d + 4) - Math.Max(n.r.top, u - 4)) / ((double)n.W * n.H); };
+                var hit = words.FindAll(delegate(Node n) { return part.Exists(delegate(int i) { return In(n.r, X(i), Y(i), 2); }); }); var here = hit.FindAll(delegate(Node n) { return under(n) > 0.5; });
+                if (here.Count == 0) { here = words.FindAll(delegate(Node n) { return under(n) > 0.9; }); if (here.Count == 0 || here.Count > 3) here = hit; } bool known = false;
+                foreach (int i in part)
+                {
+                    Node best = null; int near = here.Count > 0 ? int.MaxValue : 41; foreach (var n in here.Count > 0 ? here : words) { int gap = here.Count > 0 ? Math.Max(0, Math.Max(n.r.left - X(i), X(i) - n.r.right)) + Math.Max(0, Math.Max(n.r.top - Y(i), Y(i) - n.r.bottom)) : Apart(n.r, X(i), Y(i)); if (gap < near) { near = gap; best = n; } }
+                    if (best == null) best = boxes.Find(delegate(Node n) { return In(n.r, X(i), Y(i), 0); }); if (best == null) continue; int c; count.TryGetValue(best.i, out c); count[best.i] = c + 1; known = true;
+                }
+                if (!known && spot == null) spot = new[] { (l + r) / 2 - at.left, (u + d) / 2 - at.top };
+            }
+            Predicate<int> own = delegate(int i) { if (item == null) return false; if (i == item.i) return true; int low = Math.Max(i, item.i), high = Math.Min(i, item.i); while (low > high) low = s.nodes[low].parent; return low == high && (high == item.i || s.nodes[i].name.Contains(item.name)); };
+            var order = new List<int>(count.Keys); order.Sort(delegate(int a, int b) { return count[b] - count[a]; }); var names = new List<object>(); foreach (int i in order) if (own(i)) v["self"] = true; else if (names.Count < 4 && !names.Contains(s.nodes[i].name)) names.Add(s.nodes[i].name);
+            v["drawn"] = names; if (spot != null) v["spot"] = spot; if (item != null && item.focus) v["focus"] = true; return v;
+        }
+        /** Tên lớp mà người viết trang hay gắn cho mục đang chọn, cả viết liền kiểu isActive. */
+        static readonly Regex chosen = new Regex(@"(?i:(?:^|[\s_-])(?:on|active|checked|selected|current|pressed|chon|(?:dang|da)-?(?:chon|xem|mo)|hien-?tai)(?=$|[\s_-]))|[a-z](?:Active|Selected|Current|Checked)(?![a-z])", RegexOptions.CultureInvariant);
+        /**
+         * Những mục trang tô khác các mục đứng cạnh: thẻ, mục menu, lựa chọn, dòng của bảng do trang tự làm. Cây giao diện không kể màu, nên AI đọc thành chữ thì không biết mục nào đang được chọn.
+         * Một nhóm là các dòng của một bảng, hay những mục cùng khung, cùng loại, cùng chiều cao, thẳng hàng hoặc thẳng cột, mỗi mục một tên. Chỉ hỏi khi kể cả cửa sổ cho AI.
+         */
+        public static List<int> Lit(Snap s)
+        {
+            var groups = new Dictionary<string, List<Node[]>>(); int[] box = new int[s.nodes.Count], row = new int[s.nodes.Count]; var field = new bool[s.nodes.Count]; var used = new HashSet<int>(); int many = 0; var lit = new List<int>();
+            Action<string, Node, Node> put = delegate(string at, Node u, Node n) { List<Node[]> g; if (!groups.TryGetValue(at, out g)) groups[at] = g = new List<Node[]>(); g.Add(new[] { u, n }); };
+            foreach (var n in s.nodes)
+            {
+                int p = n.parent; box[n.i] = n.Box ? n.i : p >= 0 ? box[p] : -1; row[n.i] = n.Box || p < 0 ? -1 : row[p] >= 0 ? row[p] : n.Item && box[n.i] >= 0 ? n.i : -1; field[n.i] = n.Field || n.rich || p >= 0 && field[p];
+                if (field[n.i] || n.fw != "Chrome" || !n.Seen || n.name == "" || n.canToggle || n.selected) continue; Node u = n;
+                // Ô có chữ đầu tiên của mỗi dòng nói thay cho cả dòng. Hàng tiêu đề thì không phải là dòng.
+                if (box[n.i] >= 0) { if (row[n.i] < 0 || row[n.i] == n.i || !used.Add(row[n.i])) continue; u = s.nodes[row[n.i]]; if (!n.head && !u.head && !u.selected && !s.nodes[p].head) put("box " + box[n.i], u, n); continue; }
+                if (n.type != 50020 && n.type != 50000 && n.type != 50005 || n.name.Length > 80 || n.H > 80) continue; put(p + " " + n.type + " " + n.H, n, n);
+                // Mỗi mục là một khối riêng nhận cú bấm, chữ nằm trong khối: nhóm gồm các khối ấy.
+                while (n.type == 50020 && u.parent >= 0 && s.nodes[u.parent].canInvoke && s.nodes[u.parent].H <= 160 && IsPlain(s.nodes[u.parent])) u = s.nodes[u.parent];
+                if (u != n && used.Add(u.i)) put(u.parent + " khối " + u.H, u, n);
+            }
+            foreach (var pair in groups)
+            {
+                bool rows = pair.Key.StartsWith("box"); var g = pair.Value; var all = rows ? g : g.FindAll(delegate(Node[] a) { return g.Exists(delegate(Node[] b) { return a[0] != b[0] && (Math.Abs(a[0].r.left - b[0].r.left) < 2 || Math.Abs(a[0].r.top - b[0].r.top) < 2); }); });
+                var names = new HashSet<string>(); foreach (var a in all) names.Add(a[1].name); if (all.Count < 3 || all.Count > 60 || !rows && names.Count < all.Count || (many += all.Count) > 150) continue;
+                var looks = new List<Dress>(); try { foreach (var a in all) looks.Add(Dressed(a[1], s, 3)); } catch (COMException) { continue; }
+                Predicate<string> says = delegate(string c) { return chosen.IsMatch(c); }; var on = looks.FindAll(delegate(Dress d) { return d.cls.Exists(says) || d.beside.Exists(says); });
+                if (on.Count == all.Count) on.Clear(); else if (on.Count == 0)
+                {
+                    // Không có tên lớp nào nói lên điều đó: những mục có màu nền hiếm gặp trong nhóm. Bảng kẻ sọc có hai màu đều nhau thì không tính.
+                    var count = new Dictionary<string, int>(); foreach (var d in looks) { int c; count.TryGetValue(d.ground, out c); count[d.ground] = c + 1; }
+                    if (!count.ContainsKey("")) on = looks.FindAll(delegate(Dress d) { return count[d.ground] * 3 <= all.Count; }); if (on.Count * 3 > all.Count) on.Clear();
+                }
+                for (int k = 0; k < all.Count; k++) if (on.Contains(looks[k])) { int at = rows ? all[k][0].i : all[k][1].i; if (!lit.Contains(at)) lit.Add(at); }
+            }
+            return lit;
+        }
         static Node Make(IElem e)
         {
             var n = new Node(); n.e = e; n.type = e.get_CachedControlType(); n.name = Clean(e.get_CachedName()); n.r = e.get_CachedBoundingRectangle(); n.hwnd = e.get_CachedNativeWindowHandle();
@@ -1323,7 +1489,7 @@ namespace NhdPc
         /** Lệnh bấm của WinForms chỉ trả về khi hộp thoại nó mở đã đóng: chạy ở luồng riêng, thấy hộp thoại là đủ. */
         static void Run(IntPtr main, ThreadStart work)
         {
-            Exception err = null; var done = new ManualResetEvent(false); var before = new HashSet<IntPtr>(); foreach (var t in Top.Group(main)) before.Add(t.h); bool enabled = Win.IsWindowEnabled(main);
+            Ui.Pose(main); Exception err = null; var done = new ManualResetEvent(false); var before = new HashSet<IntPtr>(); foreach (var t in Top.Group(main)) before.Add(t.h); bool enabled = Win.IsWindowEnabled(main);
             var th = new Thread(delegate() { Worker.Dpi(); try { work(); } catch (Exception x) { err = x; } done.Set(); }); th.IsBackground = true; th.Start();
             for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < 5000; ) { if (done.WaitOne(sw.ElapsedMilliseconds < 200 ? 10 : 40)) { if (err != null) Took(err, main, before, enabled); return; } if (sw.ElapsedMilliseconds > 60 && Opened(main, before, enabled)) return; }
             throw new Exception("SLOW: đã gửi lệnh nhưng ứng dụng 5 giây chưa trả lời, có thể vẫn đang chạy. Đọc lại cửa sổ trước khi bấm nữa.");
@@ -1428,14 +1594,15 @@ namespace NhdPc
         static readonly Dictionary<IntPtr, long> acted = new Dictionary<IntPtr, long>();
         /** Vừa làm một việc có thể khiến trang web trong cửa sổ này đổi. */
         public static void Did(IntPtr main) { lock (acted) { if (acted.Count > 200) acted.Clear(); acted[main] = Stopwatch.GetTimestamp(); } }
+        /** Còn bao nhiêu mili giây nữa mới đủ 600 kể từ lệnh trước trong cửa sổ này. */
+        public static int Left(IntPtr main) { long at; lock (acted) if (!acted.TryGetValue(main, out at)) return 0; return Math.Max(0, 600 - (int)Math.Min(600, (Stopwatch.GetTimestamp() - at) * 1000 / Stopwatch.Frequency)); }
         /**
          * Menu trượt xuống, hộp thoại trượt vào, một phần mở ra từ từ: Chromium đợi trượt xong mới kể chỗ đứng mới, chậm nhất chừng 600 ms sau lệnh trước (đo trên hiệu ứng 320 ms).
          * Trước lúc ấy thì chỗ đọc được là chỗ cũ, bấm chuột vào đó là trúng thứ nằm cạnh.
          */
         static Node Calm(Node n, IntPtr main)
         {
-            long at; if (n.fw != "Chrome") return n; lock (acted) if (!acted.TryGetValue(main, out at)) return n;
-            double left = 600 - (Stopwatch.GetTimestamp() - at) * 1000.0 / Stopwatch.Frequency; if (left <= 0) return n; Thread.Sleep((int)left + 1); return Ui.Fresh(n);
+            int left = n.fw == "Chrome" ? Left(main) : 0; if (left == 0) return n; Thread.Sleep(left); return Ui.Fresh(n);
         }
         static void Mouse(Node n, IntPtr main, bool right, bool twice, Snap from)
         {
@@ -1450,7 +1617,7 @@ namespace NhdPc
             if (n.fw == "Chrome") { x = Math.Max(see.left + 1, Math.Min(see.right - 2, x)); y = Math.Max(see.top + 1, Math.Min(see.bottom - 2, y)); }
             // Menu còn mở có thể đang che chỗ này: gửi thẳng tới cửa sổ chứa điều khiển, đừng bấm trúng thứ nằm đè lên. Riêng mục menu thì chính nó nằm đè lên.
             IntPtr top = n.type != 50011 && n.top != IntPtr.Zero && Win.IsWindow(n.top) && Win.IsWindowVisible(n.top) ? n.top : Top.At(main, x, y).h;
-            Mouse(top, x, y, right, twice);
+            Ui.Pose(main); Mouse(top, x, y, right, twice);
         }
         static readonly Dictionary<IntPtr, Node> shown = new Dictionary<IntPtr, Node>();
         /** Menu mình mở ra để tìm mục con: ứng dụng không tự đóng thì đóng lại, kẻo nó nằm che cửa sổ. */
@@ -2028,7 +2195,7 @@ namespace NhdPc
      */
     static class Sight
     {
-        const int Tile = 16, Edge = 10; static readonly double[][] Zoom = { new[] { 2.0, 3.0 }, new[] { 3.0, 2.25 } };
+        public const int Fine = 8; const int Tile = 16, Edge = 10; static readonly double[][] Zoom = { new[] { 2.0, 3.0 }, new[] { 3.0, 2.25 } };
         public sealed class Run { public Rectangle box; public readonly List<object[]> words = new List<object[]>(); }
         sealed class Seen { public string key; public uint[] tiles; public readonly List<Run>[] ways = { new List<Run>(), new List<Run>() }; }
         static readonly Dictionary<string, Seen> memory = new Dictionary<string, Seen>();
@@ -2040,21 +2207,58 @@ namespace NhdPc
             foreach (var p in parts) for (int y = p.Top; y < p.Bottom; y++) { int line = y * w, row = y / Tile * cols; for (int x = p.Left; x < p.Right; x++) { int t = row + x / Tile; sums[t] = unchecked((sums[t] ^ (uint)(px[line + x] & 0xFFFFFF)) * 16777619); } }
             return sums;
         }
-        /** Gom những ô đã đổi thành vài khung: hai ô cách nhau không quá một ô thì chung một khung. */
-        public static List<Rectangle> Changed(uint[] a, uint[] b, int cols)
+        static int[] Pixels(Bitmap full) { var px = new int[full.Width * full.Height]; var bits = full.LockBits(new Rectangle(0, 0, full.Width, full.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb); try { Marshal.Copy(bits.Scan0, px, 0, px.Length); } finally { full.UnlockBits(bits); } return px; }
+        /** Mỗi ô nhỏ (Fine) hai con số: số đầu khác thì hình có khác, số sau là màu trung bình, kèm dấu ở byte trên cùng cho ô chỉ có một màu. */
+        static uint[] Marks(int[] px, int w, int h)
         {
-            var list = new List<Rectangle>(); var open = new bool[a.Length]; for (int i = 0; i < a.Length; i++) open[i] = a[i] != b[i]; var queue = new Queue<int>(); int rows = a.Length / cols;
+            int cols = (w + Fine - 1) / Fine, rows = (h + Fine - 1) / Fine; var marks = new uint[2 * cols * rows];
+            for (int row = 0; row < rows; row++) for (int col = 0; col < cols; col++)
+            {
+                int l = col * Fine, r = Math.Min(w, l + Fine), d = Math.Min(h, (row + 1) * Fine), first = px[row * Fine * w + l] & 0xFFFFFF; uint sum = 2166136261; int red = 0, green = 0, blue = 0, n = 0; bool one = true;
+                for (int y = row * Fine; y < d; y++) for (int i = y * w + l, end = y * w + r; i < end; i++) { int c = px[i] & 0xFFFFFF; sum = unchecked((sum ^ (uint)c) * 16777619); one &= c == first; red += c >> 16; green += c >> 8 & 255; blue += c & 255; n++; }
+                int at = 2 * (row * cols + col); marks[at] = sum; marks[at + 1] = (one ? 1u << 24 : 0) | (uint)(red / n << 16 | green / n << 8 | blue / n);
+            }
+            return marks;
+        }
+        /** Hai ô khác nhau tới mức mắt thấy được. Chữ được vẽ mịn theo cách khác thì màu trung bình gần như giữ nguyên (đo được tới 9), còn ô một màu thì đổi chút ít cũng là nền vừa đổi. */
+        public static bool Far(uint a, uint b)
+        {
+            int most = 0; for (int k = 0; k < 24; k += 8) most = Math.Max(most, Math.Abs((int)(a >> k & 255) - (int)(b >> k & 255))); return most > ((a & b) >> 24 != 0 ? 2 : 16);
+        }
+        /** Hình của cả cửa sổ, để so trước và sau một cú bấm. Chụp ở luồng riêng: ứng dụng đang bận thì bỏ, cú bấm không phải chờ. */
+        public static uint[] Tiles(IntPtr main, out RECT all)
+        {
+            all = new RECT(); if (Win.Locked()) return null; uint[] got = null; var at = new RECT(); var eye = new Thread(delegate()
+            {
+                Worker.Dpi(); try { RECT r; using (var full = Shot.Whole(main, out r)) { var marks = Marks(Pixels(full), full.Width, full.Height); at = r; got = marks; } } catch (Exception) { }
+            }) { IsBackground = true };
+            eye.Start(); bool done = eye.Join(400); all = done ? at : new RECT(); return done ? got : null;
+        }
+        /** Gom những ô đã đổi thành từng cụm: hai ô cách nhau không quá một ô thì chung một cụm. */
+        public static List<List<int>> Groups(bool[] open, int cols)
+        {
+            var list = new List<List<int>>(); int rows = open.Length / cols;
             for (int i = 0; i < open.Length; i++)
             {
-                if (!open[i]) continue; open[i] = false; queue.Enqueue(i); int left = cols, top = rows, right = 0, low = 0;
-                while (queue.Count > 0)
+                if (!open[i]) continue; open[i] = false; var part = new List<int> { i };
+                for (int k = 0; k < part.Count; k++)
                 {
-                    int n = queue.Dequeue(), x = n % cols, y = n / cols; left = Math.Min(left, x); top = Math.Min(top, y); right = Math.Max(right, x + 1); low = Math.Max(low, y + 1);
-                    for (int ny = Math.Max(0, y - 2); ny <= Math.Min(rows - 1, y + 2); ny++) for (int nx = Math.Max(0, x - 2); nx <= Math.Min(cols - 1, x + 2); nx++) if (open[ny * cols + nx]) { open[ny * cols + nx] = false; queue.Enqueue(ny * cols + nx); }
+                    int x = part[k] % cols, y = part[k] / cols;
+                    for (int ny = Math.Max(0, y - 2); ny <= Math.Min(rows - 1, y + 2); ny++) for (int nx = Math.Max(0, x - 2); nx <= Math.Min(cols - 1, x + 2); nx++) if (open[ny * cols + nx]) { open[ny * cols + nx] = false; part.Add(ny * cols + nx); }
                 }
-                list.Add(new Rectangle(left * Tile, top * Tile, (right - left) * Tile, (low - top) * Tile));
+                list.Add(part);
             }
             return list;
+        }
+        /** Khung bao quanh từng cụm ô đã đổi. */
+        public static List<Rectangle> Changed(uint[] a, uint[] b, int cols)
+        {
+            var open = new bool[a.Length]; for (int i = 0; i < a.Length; i++) open[i] = a[i] != b[i];
+            return Groups(open, cols).ConvertAll(delegate(List<int> part)
+            {
+                int left = int.MaxValue, top = int.MaxValue, right = 0, low = 0; foreach (int n in part) { int x = n % cols, y = n / cols; left = Math.Min(left, x); top = Math.Min(top, y); right = Math.Max(right, x + 1); low = Math.Max(low, y + 1); }
+                return new Rectangle(left * Tile, top * Tile, (right - left) * Tile, (low - top) * Tile);
+            });
         }
         /** Nới mỗi khung cho trọn những cụm chữ cũ mà nó chạm, rồi gộp các khung đè lên nhau: cắt ngang một dòng thì đọc sai cả dòng. */
         public static List<Rectangle> Grow(List<Rectangle> list, List<Run>[] ways, Rectangle frame)
@@ -2122,8 +2326,7 @@ namespace NhdPc
                     int w = full.Width, h = full.Height; var frame = new Rectangle(0, 0, w, h); var parts = new List<Rectangle>(); var key = new StringBuilder().Append(w).Append('x').Append(h);
                     foreach (var box in boxes) { var p = Rectangle.Intersect(new Rectangle(box.X - all.left, box.Y - all.top, box.Width, box.Height), frame); if (p.Width >= 8 && p.Height >= 8) { parts.Add(p); key.Append(p); } }
                     if (parts.Count == 0) { if (boxes.Count > 0) return new Dictionary<string, object> { { "words", new object[0] }, { "more", new object[0] }, { "sum", 0 } }; parts.Add(frame); }
-                    var px = new int[w * h]; var bits = full.LockBits(frame, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb); try { Marshal.Copy(bits.Scan0, px, 0, px.Length); } finally { full.UnlockBits(bits); }
-                    var tiles = Sums(px, w, h, parts); Seen last; List<Rectangle> redo; string id = main + (closer ? "+" : ""); if (!memory.TryGetValue(id, out last) || last.key != key.ToString()) last = null;
+                    var px = Pixels(full); var tiles = Sums(px, w, h, parts); Seen last; List<Rectangle> redo; string id = main + (closer ? "+" : ""); if (!memory.TryGetValue(id, out last) || last.key != key.ToString()) last = null;
                     var whole = parts[0]; long room = 0, part = 0; foreach (var p in parts) { whole = Rectangle.Union(whole, p); room += (long)p.Width * p.Height; }
                     redo = last == null ? null : Grow(Changed(last.tiles, tiles, (w + Tile - 1) / Tile), last.ways, whole); if (redo != null) foreach (var r in redo) part += (long)r.Width * r.Height;
                     if (redo == null || redo.Count > 8 || part > room * 0.6) { last = new Seen { key = key.ToString() }; redo = new List<Rectangle> { whole }; }
@@ -2922,7 +3125,7 @@ namespace NhdPc
                 Pulse.Watch(main, pid); if (Yes(q, "restore")) Start.Restore(main); Rest(pid, Int(q, "rest", 0), Int(q, "calm", 0), Win.Web(main)); if (Str(q, "find") != "") return View(Ui.Search(main, Str(q, "find"))); object u; var want = q.TryGetValue("until", out u) && u != null ? new List<object>((IEnumerable<object>)u) : null; int ms = Int(q, "ms", 0); bool gone = Yes(q, "gone");
                 for (var sw = Stopwatch.StartNew(); ; )
                 {
-                    var s = Ui.Look(main, Yes(q, "full"), Int(q, "max", 0)); if (!Win.IsWindow(main)) throw new Exception("GONE: cửa sổ này đã đóng."); if (want == null) return View(s); bool hit = Match(s, want) != gone;
+                    var s = Ui.Look(main, Yes(q, "full"), Int(q, "max", 0)); if (!Win.IsWindow(main)) throw new Exception("GONE: cửa sổ này đã đóng."); if (want == null) { var look = Yes(q, "closer") ? Ui.Restyled(main, ref s, delegate { return Ui.Look(main, Yes(q, "full"), Int(q, "max", 0)); }) : null; var v = View(s); if (look != null) v["look"] = look; return v; } bool hit = Match(s, want) != gone;
                     if (hit || sw.ElapsedMilliseconds >= ms) { var v = View(s); v["hit"] = hit; return v; }
                     // Chờ tới khi ứng dụng có gì đổi, nhưng cứ nửa giây thì đọc lại một lần vì có ứng dụng không báo sự kiện.
                     var rest = Stopwatch.StartNew(); do Thread.Sleep(15); while (rest.ElapsedMilliseconds < 500 && Pulse.Quiet(pid) > rest.ElapsedMilliseconds + 5 && sw.ElapsedMilliseconds < ms); Thread.Sleep(20);
@@ -2935,6 +3138,7 @@ namespace NhdPc
                 return Sight.Words(main, boxes, Yes(q, "closer"));
             }
             if (op == "sheet") return Office.Sheet(main, Str(q, "find"), Int(q, "max", 200));
+            if (op == "text" && Yes(q, "closer")) { Snap seen; Ui.Find(Int(q, "id", 0), Int(q, "i", -1), out seen); return new Dictionary<string, object> { { "lit", Ui.Lit(seen) } }; }
             if (op == "text") { Snap from; var n = Ui.Fresh(Ui.Find(Int(q, "id", 0), Int(q, "i", -1), out from)); if (n.pwd) throw new Exception("CREDENTIAL_BLOCKED: không đọc ô mật khẩu."); return new Dictionary<string, object> { { "text", Ui.AllText(n, Int(q, "max", 200000)) } }; }
             object one; lock (locks) { IntPtr root = Win.GetAncestor(main, 3); if (!locks.TryGetValue(root, out one)) { if (locks.Count > 200) locks.Clear(); locks[root] = one = new object(); } }
             if (!Monitor.TryEnter(one, 30000)) throw new Exception("BUSY: việc khác đang điều khiển cửa sổ này.");
@@ -2973,6 +3177,7 @@ namespace NhdPc
             if ((n == null || n.type != 50011) && !Yes(q, "inside")) Act.Shut(main);
             string value = Str(q, "value"); var had = new HashSet<IntPtr>(); foreach (var t in Top.All()) if (t.pid == pid && t.IsApp) had.Add(t.h); // Word dựng sẵn một khung chưa có tên: chưa tính là đã có
             var past = Mark(main, pid, had); var toil = op != "set" && (n != null ? n.fw == "Chrome" : Win.Web(Active(main))) ? new Toil(pid) : null; IScroll roll = null; bool asks = false;
+            Ui.Remember(main, op == "click" ? n : null, from);
             if (op == "click") r["how"] = n != null ? Act.Click(n, Str(q, "how"), main, from) : Point(q, main);
             else if (op == "set")
             {
@@ -3025,7 +3230,7 @@ namespace NhdPc
             if (op == "click" && n != null && n.type == 50011 && Str(q, "how") == "") try { Act.Shut(main); } catch (COMException x) { if (!Act.Vanished(x)) throw; }
             var born = new List<object>(); IntPtr root = Win.GetAncestor(main, 3); var self = new Top(main); var mine = new HashSet<IntPtr>(); foreach (var t in Top.Group(main)) mine.Add(t.h); foreach (var t in Top.All()) if (t.pid == pid && t.IsApp && !had.Contains(t.h) && !mine.Contains(t.h) && Win.GetAncestor(t.h, 3) != root && (t.cls != "ApplicationFrameWindow" || t.Own == self.Own)) { born.Add(new Dictionary<string, object> { { "w", t.h.ToInt64() }, { "title", t.title }, { "app", t.App }, { "pid", t.pid } }); lock (Start.Mine) Start.Mine.Add(t.h); if (!past.Paper) lock (before) past.told.Add(t.h); }
             if (born.Count > 0) r["opened"] = born;
-            if (Yes(q, "after")) After(r, main);
+            if (Yes(q, "after")) After(r, main); int ago = op == "click" ? Ui.Ago(main) : -1; if (ago >= 0) r["ago"] = ago;
             return r;
         }
         /** Đọc lại cửa sổ sau một lệnh đã làm xong. Cửa sổ có thể đang đóng, hay ứng dụng còn đang làm, đúng lúc đọc: đừng để người gọi tưởng lệnh chưa chạy mà bấm thêm lần nữa. */

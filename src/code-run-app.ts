@@ -470,8 +470,8 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms, sleep) => {
       console.log('"' + short(win.title, 60) + '" đã đóng, w nay là "' + short(to.title, 60) + '".'); Object.assign(win, { w: to.w, title: to.title, pid: to.pid });
       cur = null; was = floor = null; views = []; news = []; found = []; gone = false; return true;
     };
-    /** Cửa sổ vừa đọc chưa quá một giây và chưa có lệnh nào làm nó đổi thì khỏi đọc lại. */
-    const fresh = async () => cur && !dirty && Date.now() - at < 1000 ? cur : take(await look());
+    /** Cửa sổ vừa đọc xong và chưa có lệnh nào làm nó đổi thì khỏi đọc lại. Lâu hơn 0,3 giây là script đã chờ trang trả lời: phải đọc lại, kẻo AI chờ xong vẫn thấy trang cũ. */
+    const fresh = async () => cur && !dirty && Date.now() - at < 300 ? cur : take(await look());
     /**
      * Trang web thả menu xuống, trượt hộp thoại vào, mở một phần ra từ từ: trượt xong nó mới kể chỗ đứng mới, chậm nhất chừng 600 ms sau lệnh (đo trên hiệu ứng 320 ms). Đọc sớm hơn là thấy trang
      * cũ, và AI tưởng thứ vừa mở vẫn đang ẩn. Kể cho AI thì chờ tới lúc ấy; giữa chừng có gì đổi thì nhìn lại ngay.
@@ -482,6 +482,7 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms, sleep) => {
     const act = async (args) => {
       dirty = true; if (args.op !== "scroll") acted = Date.now();
       const run = () => callTool("desktop_act", { w: win.w, ...args }), r = await (args.i === undefined && args.x === undefined && args.op !== "close" ? here(run) : run());
+      if (r.ago >= 0) acted = Date.now() - r.ago - 50; // phải cuộn tới nơi mới bấm được thì cú bấm tới trang muộn hơn lúc gọi lệnh, có khi cả giây
       if (r.opened) news.push(...r.opened);
       if (r.gone || r.closed) gone = true; else if (r.look) take(asRead(r.look));
       return r;
@@ -599,8 +600,21 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms, sleep) => {
       const hidden = new Map(near.nodes.filter((n) => n.web && n.off && !n.far && n.n && placed(n)).map((n) => [clean(n.n), n]));
       return new Set(far.nodes.filter((n) => { const x = n.far && hidden.get(clean(n.n)); return x && x.r[1] !== n.r[1] && x.r[2] === n.r[2] && x.r[3] === n.r[3]; }).map((n) => clean(n.n)));
     };
+    /** Cú bấm không làm đổi chữ nào nhưng có gì đó nay trông khác: nói đúng cái đã đổi, để AI tự hiểu là vừa chọn hay vừa bỏ chọn, hoặc biết chỗ nào đáng xem. */
+    const restyled = (name, { ground, cls, beside, most, drawn, self, focus, spot }) => {
+      const it = '"' + short(name, 60) + '"'; if (most) return "most of the window is drawn differently now, its text is the same";
+      if (!drawn) return it + " looks different now: " + [ground && "background " + ground.join(" → "), cls && "class " + cls.map((c) => '"' + short(c, 40) + '"').join(" → "), beside && (beside > 0 ? "something new is drawn beside it" : "something drawn beside it is gone")].filter(Boolean).join(", ");
+      const rest = [...drawn.map((x) => '"' + short(x, 60) + '"'), ...(spot ? ["a spot at x " + spot[0] + ", y " + spot[1] + " of the window"] : [])].join(" | ");
+      return self ? it + " is drawn differently now" + (rest ? ", so is " + rest : focus ? ", maybe only because it has the focus" : " (its colour, or a mark)") : "drawn differently now, with the same text: " + rest;
+    };
+    /** Những mục trang tô khác các mục đứng cạnh, thường là mục đang chọn. Tốn chừng 1 ms mỗi mục nên chỉ hỏi khi kể cả cửa sổ cho AI, hay khi cú bấm không làm đổi gì. */
+    const lit = async (v) => {
+      const page = v.nodes.find((n) => n.t === "document" && n.web); if (!page || v.modal) return [];
+      if (!v.lit) { const r = await callTool("desktop_look", { op: "text", w: win.w, id: v.id, i: page.i, closer: true }).catch(() => ({})); Object.defineProperty(v, "lit", { value: new Set(r.lit || []) }); }
+      return front(v).nodes.filter((n) => v.lit.has(n.i));
+    };
     /** Lệnh vừa rồi làm đổi gì: dòng mới hiện ra, dòng vừa mất, hộp thoại vừa mở, cửa sổ khác vừa mở. near: chỉ xét phần đang nằm trong khung nhìn, sau khi cuộn. */
-    const outcome = async (more, { again = false, near = false } = {}) => {
+    const outcome = async (more, { again = false, near = false, later = false } = {}) => {
       const out = { ...more }, begin = was, past = floor || []; was = floor = null;
       if (news.length) { out.opened = news.map((x) => x.title); news = []; }
       if (gone) { if (!await moved()) return { ...out, closed: true }; const v = take(await look()); return { ...out, window: win.title, ...(dialogOf(v) ? { dialog: dialogOf(v) } : { changes: linesOf(v).slice(0, 8).map((l) => short(l, 200)) }) }; }
@@ -620,19 +634,36 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms, sleep) => {
       if (!out.dialog && !fresh.length && !lost.length && begin && begin.sights && drawn(cur)) {
         const d = differ(begin.sights, await sights(cur)); fresh.push(...d.fresh); lost.push(...d.lost); if (!fresh.length && !lost.length && begin.sum !== cur.sum) fresh.push("(the picture changed, its text did not)");
       }
+      // Trang tự viết chỉ tô màu, gắn thêm tên lớp hay vẽ dấu tích cho mục vừa chọn: chữ trên trang không đổi gì, bộ điều khiển so dáng vẻ của thứ vừa bấm rồi so hình của cả trang.
+      const mute = (v) => !v.look || v.look.same || v.look.moving, still = again && !out.dialog && !out.opened && !out.selected && !("on" in out) && !fresh.length && !lost.length; if (still && !mute(cur)) fresh.push(restyled(out.clicked || "", cur.look));
       // Ứng dụng đang bận thì cửa sổ đổi chậm hơn lệnh trả về: chưa thấy gì đổi thì nhìn thêm một lần nữa rồi mới nói là không đổi.
-      const reading = /\bProtected View\b/.test(win.title);
+      const reading = /\bProtected View\b/.test(win.title), id = win.w, glance = (args) => look(args).catch((e) => { if (/^GONE:/.test(msg(e))) return null; throw e; });
+      const retell = (seen, how) => { if (!seen) return { ...out, closed: true }; if (win.w !== id) out.window = seen.title; take(seen); was = begin; floor = past; const { dialog: _, ...rest } = out; return outcome(rest, { again: true, near, ...how }); };
       if (!again && !out.dialog && !out.opened && !fresh.length && (!lost.length || reading)) {
         // Bấm Enable Editing thì Office mất vài giây mới thay cửa sổ chỉ xem bằng cửa sổ sửa được, và cửa sổ đang đóng thì các nút mất dần.
-        const id = win.w, brief = out.selected || "on" in out, wait = () => brief ? 150 : onWeb(cur) ? Math.max(150, acted + 650 - Date.now()) : 400, old = now.join("\n"); let more, left = reading ? 10 : 1;
-        do more = await look({ rest: wait() }).catch((e) => { if (/^GONE:/.test(msg(e))) return null; throw e; }); while (more && win.w === id && (--left > 0 || !brief && onWeb(more) && wait() > 150 && said(more).join("\n") === old));
-        if (!more) return { ...out, closed: true }; if (win.w !== id) out.window = more.title; take(more); was = begin; floor = past; return outcome(out, { again: true, near });
+        const brief = out.selected || "on" in out, wait = () => brief ? 150 : onWeb(cur) ? Math.max(150, acted + 650 - Date.now()) : 400, old = now.join("\n"); let more, left = reading ? 10 : 1;
+        do more = await glance({ rest: wait(), ...(out.clicked && onWeb(cur) ? { closer: true } : {}) }); while (more && win.w === id && (--left > 0 || !brief && onWeb(more) && wait() > 150 && said(more).join("\n") === old));
+        return retell(more);
+      }
+      const name = still && out.clicked && fresh.length === 0 && bare(out.clicked.split(" > ").at(-1)), marked = name && (await lit(cur)).some((n) => [n, ...treeOf(cur).under(n)].some((x) => bare(x.n) === name));
+      // Trang trả lời chậm hơn thế: chưa có gì khác, chỉ có vòng quay, hay mới hiện chữ "Đang lưu…". Chờ thêm tới khi có gì mới rồi hãy kể: AI quay lại hỏi thì mất thêm cả một lượt.
+      const dots = (x) => x.length <= 80 && /(?:…|\.{3})\W*$/.test(x), saving = (v) => { const box = dialogOf(v), l = box ? [box.title, box.text] : extra(said(v), old); return (box ? !box.buttons.length : l.length <= 3) && l.some(dots); };
+      if (!later && !out.opened && (out.clicked || out.keys) && onWeb(cur)) {
+        const busy = saving(cur), quiet = still && !fresh.length && !marked && (out.clicked ? cur.look && mute(cur) : /\bENTER\b/i.test(out.keys)), text = now.join("\n"), end = busy ? Date.now() + 3000 : acted + 1600;
+        if (busy || quiet) { let more = cur; while (more && win.w === id && end - Date.now() > 50 && (busy ? saving(more) : said(more).join("\n") === text && mute(more))) more = await glance({ rest: end - Date.now(), ...(out.clicked ? { closer: true } : {}) }); return retell(more, { later: true }); }
       }
       // Chữ của chính hộp thoại vừa đóng thì gộp thành một câu.
       const held = new Set(asked && !d && asked.lines ? asked.lines() : []), missing = asked && !d ? lost.filter((l) => l !== asked.title && !asked.text.includes(l) && !asked.buttons.includes(l) && !held.has(l)) : lost;
       if (missing.length && missing.length <= 4) out.removed = missing.map((l) => short(l, 200));
       else if (asked && !d && !fresh.length && !out.opened) out.removed = ["(dialog" + (asked.title ? ' "' + asked.title + '"' : "") + " closed)"];
       if (fresh.length || !out.dialog && !out.removed) out.changes = fresh.slice(0, 8).map((l) => short(l, 200)).concat(fresh.length > 8 ? ["…+" + (fresh.length - 8)] : []);
+      // Không có gì đổi mà chỉ trả changes trống thì AI chụp ảnh xem lại hoặc bấm lần nữa, mất vài lượt: nói mục ấy đang được tô sẵn, hay cả trang vẫn y như trước cú bấm.
+      if (marked) out.highlighted = true;
+      else if (name && cur.look) {
+        const late = (cur.look.ms / 1000).toFixed(1) + " s "; // trang trả lời chậm nữa thì AI biết mới chờ bấy nhiêu lâu
+        out.note = (cur.nodes.some((n) => n.foc && bare(n.n) === name) ? "the click landed (it has the focus now), " + late + "later" : late + "after the click")
+          + (cur.look.same ? " the window still looks exactly as before: a picture would show nothing new" : " the text is as before, but something in the window keeps moving: it may still be loading");
+      }
       return out;
     };
 
@@ -670,7 +701,8 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms, sleep) => {
         const page = excel && !d && await sheetOf({ max: 200 });
         if (page) return [...lines, ...sections(front(v), rows, true), ...sheetLines(page, rows)].join("\n");
         const seen = inRows(await sights(v)).map((r) => "  " + rowSeen(r)).join("\n");
-        return [...lines, ...sections(front(v), rows), ...(seen ? ["Drawn by the app, read from its picture (accents and letters may be wrong, w.click('right text') finds them):\n" + (seen.length > 1500 ? seen.slice(0, 1500) + "…" : seen)]
+        const marked = await lit(v);
+        return [...lines, ...sections(front(v), rows), ...(marked.length ? ["Highlighted by the page (chosen or current): " + marked.slice(0, 20).map((n) => short(inner(v, n) || clean(n.n) || treeOf(v).under(n).map((x) => clean(x.n)).filter(Boolean).join(" · "), 80)).join(" | ")] : []), ...(seen ? ["Drawn by the app, read from its picture (accents and letters may be wrong, w.click('right text') finds them):\n" + (seen.length > 1500 ? seen.slice(0, 1500) + "…" : seen)]
           : few(v) ? ["Almost nothing here can be read as text. Look with w.shot() and code_run images:true, then w.click({x,y},{label})."] : [])].join("\n");
       }
       // Hỏi một chữ mà chữ ấy nằm trong bảng, danh sách hay lời ghi: đưa cả dòng chứa nó, kể cả dòng đang cuộn khuất.

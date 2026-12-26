@@ -38,8 +38,8 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait, { plainer = false } =
   /** Cắt chữ mà không để lại nửa biểu tượng cảm xúc. */
   const piece = (s, from, to) => s.slice(from, to).replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, "");
   const short = (s, n = 80) => { const one = clean(s); return one.length > n ? piece(one, 0, n) + "…" : one; };
-  /** Chữ dài trong ô: AI đối chiếu cả câu đầu lẫn câu cuối của bài, nên giữ hai đầu. */
-  const ends = (s) => { const one = clean(s); return one.length > 110 ? piece(one, 0, 60) + " … " + piece(one, -40) : one; };
+  /** Chữ dài trong ô: AI đối chiếu cả câu đầu lẫn câu cuối của bài, nên giữ hai đầu. Ở cửa sổ ứng dụng còn giữ chỗ xuống dòng: thiếu nó AI phải đọc lại lần nữa mới biết chữ đã vào đủ dòng. */
+  const ends = (s) => { const one = plainer ? String(s ?? "").split(/\r\n?|\n/).map(clean).join("\n").trim() : clean(s); return one.length > 110 ? piece(one, 0, 60) + " … " + piece(one, -40) : one; };
   const msg = (e) => String(e && e.message || e);
   /** Lỗi xảy ra sau khi đã gửi lệnh ghi: ô có thể đã đổi. */
   const touched = (text) => Object.assign(new Error(text), { touched: true });
@@ -353,7 +353,7 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait, { plainer = false } =
     const line = (c, i) => {
       const nth = (seen.get(key(c.name)) || 0) + 1; seen.set(key(c.name), nth);
       // Ô trống hiện "" thì ô có chữ cũng phải có ngoặc kép: đo 24/12/2026, AI tự kiểm bằng form.includes('"19"') rồi không dám bấm.
-      const value = isToggle(c) ? shown(c) : c.tag === "select" && /^\d+$/.test(c.value) ? "code " + c.value : '"' + ends(shown(c)) + '"';
+      const value = isToggle(c) ? shown(c) : c.tag === "select" && /^\d+$/.test(c.value) ? "code " + c.value : '"' + ends(shown(c)).replace(/\n/g, "\\n") + '"';
       return (c.name ? short(c.name) + (count.get(key(c.name)) > 1 ? "#" + nth : "") : query ? "(no label)" : "#" + (i + 1)) + " [" + kind(c) + (c.note ? ", " + c.note : "") + (c.disabled ? ", locked" : "") + "] = " + value;
     };
     const buttons = [...new Set(buttonsOf(all.filter((c) => c.tag !== "a")).map((c) => short(nameOf(c), 60) + (c.disabled ? " (locked)" : "")).filter((s) => s && s !== " (locked)"))];

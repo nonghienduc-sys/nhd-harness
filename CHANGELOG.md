@@ -1,3 +1,17 @@
+## 0.42.7 (26/12/2026)
+
+Trang tự viết thường chỉ đổi màu nền, gắn thêm một tên lớp, hay vẽ một dấu tích cho mục vừa được chọn. Cây giao diện của Windows không kể những điều đó, nên AI bấm đúng một xã trong tờ khai mà chỉ thấy "không có gì đổi", rồi mất thêm 13 lượt để chụp ảnh và bấm lại (Antigravity, đo cùng ngày). Nay bộ điều khiển đọc được màu nền, tên lớp, những thứ vẽ cạnh chữ, và so hình của cửa sổ trước với sau cú bấm.
+
+- w.click nói mục vừa bấm nay trông khác lúc trước ở điểm nào: `"Xã Đông Hải" looks different now: background #ffffff → #1f7a55, class "" → "chon"`, hoặc có thứ gì vừa được vẽ ra hay vừa mất đi bên cạnh nó. Chỉ nói khi chữ trên trang không có gì đổi.
+- Màu nền và tên lớp không nói lên điều gì thì so hình: `"Thẻ hai" is drawn differently now, so is "Thẻ một"`, hay chỗ khác trên trang vừa được vẽ khác đi. Hình tự quay, con trỏ nhấp nháy, thanh cuộn và chữ chỉ được vẽ mịn khác đi thì không tính.
+- Cửa sổ y như trước cú bấm thì nói thẳng: `1.6 s after the click the window still looks exactly as before: a picture would show nothing new`, và cú bấm đã tới nơi hay chưa. Trước đó Antigravity chụp ảnh từ hai tới năm lần để xem lại; có câu này thì nó làm tiếp luôn.
+- Phần mềm trả lời chậm thì cú bấm tự chờ thêm rồi mới kể: chưa có gì khác hay chỉ có vòng quay thì tới 1,6 giây, đang ghi "Đang lưu…" thì tới 3 giây, có câu mới là trả lời ngay. Câu "Đã lưu" vì thế nằm sẵn trong `changes`; trước đó Antigravity mất ba lượt đi tìm một câu hiện ra nửa giây sau cú bấm.
+- Script chờ rồi đọc lại (`await wait(700); w.form()`) thì luôn thấy cửa sổ lúc ấy. Trước đây lần đọc chưa quá một giây được dùng lại, nên chờ dưới một giây là vẫn thấy nội dung cũ, còn câu báo đến muộn bị tính cho cú bấm sau.
+- Bấm vào mục đã chọn sẵn thì kết quả có thêm `highlighted: true`, để AI không tưởng cú bấm bị rơi.
+- w.form() có thêm một dòng kể những mục trang đang tô khác các mục đứng cạnh: mục của thanh bên, thẻ đang mở, dòng đang chọn trong bảng. Bảng kẻ sọc và cả nhóm cùng màu thì không tính.
+- Ô nhiều dòng trong ứng dụng Windows được kể lại kèm chỗ xuống dòng, để AI khỏi đọc lại xem chữ có dính liền không.
+- Ảnh so chỉ nằm trong bộ nhớ của bộ điều khiển, mỗi ô 8 điểm ảnh còn hai con số, không lưu ra đĩa và không gửi cho AI. Ứng dụng Windows thường không bị ảnh hưởng.
+
 ## 0.42.6 (26/12/2026)
 
 Ngay sau khi 0.42.5 chạy, cho Antigravity làm việc thật trên một phần mềm quản lý thử (nhập phiếu thu, tra kho, điền tờ khai). Nó vấp những chỗ mà bộ thử trước đó không thấy, vì bộ thử gọi thẳng bộ điều khiển chứ không đi qua lớp cổng chặn an toàn như khi AI dùng.
