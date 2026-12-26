@@ -3,6 +3,7 @@
 // chuột, bàn phím hay cửa sổ người dùng đang dùng. Phần này là cổng an toàn và trí nhớ: ứng dụng nào được đụng tới,
 // nút nào không được bấm, chữ nào của người dùng không được ghi đè, cửa sổ nào do AI mở.
 import { existsSync, readdirSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,12 +39,13 @@ export type LookInput = {
 };
 export type ActInput = {
   op: "open" | "click" | "set" | "keys" | "type" | "menu" | "scroll" | "close" | "cells" | "select" | "edit"; w?: number; id?: number; i?: number; value?: string; how?: string; x?: number; y?: number; label?: string;
-  dy?: number; after?: boolean; own?: boolean; replace?: boolean; file?: string; args?: string; ms?: number;
+  dy?: number; /** Cuộn tới thẳng chỗ ấy, phần trăm quãng cuộn; số âm: chỉ hỏi đang ở đâu. */ to?: number; /** Cuộn xong thì đọc riêng danh sách này. */ box?: number; after?: boolean; /** close, click: người dùng bảo đóng cửa sổ của họ. open: luôn thêm một cửa sổ riêng. */ own?: boolean; replace?: boolean; file?: string; args?: string; ms?: number;
   /** Nút nằm trong ngăn vừa bung ra: đừng đóng ngăn ấy trước khi bấm. */ inside?: boolean;
   /** Excel: {địa chỉ ô: giá trị hay khối ô}. */ cells?: Record<string, unknown>; /** Word: những đoạn chữ cần thay. */ edits?: Array<{ old: string; new: string; all?: boolean }>;
 };
 type AppWorker = Pick<PersistentJsonWorker, "request" | "status" | "stop">;
 type OpenPlan = { file: string; args: string; dir: string; cui?: boolean; by?: string };
+type OwnWindow = { pid: number; owner?: string; order: number; /** Lệnh đã mở nó, chỉ còn ghi khi AI mới nhìn mà chưa bấm hay gõ gì. */ plan?: OpenPlan; /** Các tệp của lệnh ấy, lúc AI nhìn cửa sổ lần cuối. */ files?: string };
 
 const clean = (text?: string) => (text ?? "").replace(/\s+/g, " ").trim();
 const fold = (text?: string) => clean(text).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
@@ -89,9 +91,9 @@ export class DesktopAppService {
   private readonly known = new Map<number, AppWindow>();
   private readonly looks = new Map<number, AppLook & { at: number }>();
   /** Cửa sổ do AI mở, còn nhớ cả khi bộ điều khiển đã tự tắt rồi chạy lại. */
-  private readonly opened = new Map<number, { pid: number; owner?: string; order: number }>();
+  private readonly opened = new Map<number, OwnWindow>();
   /** Cửa sổ của AI vừa đóng. Cửa sổ thay nó có khi một lúc sau mới hiện, và vẫn là của AI. */
-  private readonly closed = new Map<number, { pid: number; owner?: string; order: number }>();
+  private readonly closed = new Map<number, OwnWindow>();
   private order = 0;
   /** Chữ AI đã viết vào từng cửa sổ, để phân biệt với tin nháp của người dùng. */
   private readonly written = new Map<number, string[]>();
@@ -145,15 +147,21 @@ export class DesktopAppService {
     if (input.op === "next") return this.next(input.w ?? 0);
     const win = await this.windowOf(input.w);
     try {
-      if (input.op === "text" || input.op === "sheet") return await this.ask({ ...input });
-      // words: chữ đọc từ hình của cửa sổ, ngay trên máy. Vẫn là nhìn màn hình nên cùng một công tắc với chụp ảnh.
-      if (input.op === "shot" || input.op === "words") {
-        if (!this.config.screenEnabled) throw new Error("Screen access is disabled.");
-        this.store.audit("desktop_app", "success", { op: input.op, app: win.app });
-        return await this.ask({ ...input, restore: true });
-      }
-      return this.keep(await this.ask<AppLook>({ ...input }, input.ms));
+      const found = await this.read(win, input), own = this.opened.get(win.w);
+      if (own?.plan) own.files = await filesOf(own.plan);
+      return found;
     } catch (error) { throw await this.explainGone(error, win); }
+  }
+
+  private async read(win: AppWindow, input: LookInput): Promise<Record<string, unknown>> {
+    if (input.op === "text" || input.op === "sheet") return this.ask({ ...input });
+    // words: chữ đọc từ hình của cửa sổ, ngay trên máy. Vẫn là nhìn màn hình nên cùng một công tắc với chụp ảnh.
+    if (input.op === "shot" || input.op === "words") {
+      if (!this.config.screenEnabled) throw new Error("Screen access is disabled.");
+      this.store.audit("desktop_app", "success", { op: input.op, app: win.app });
+      return this.ask({ ...input, restore: true });
+    }
+    return this.keep(await this.ask<AppLook>({ ...input }, input.ms));
   }
 
   /** Cửa sổ đã đóng (màn chờ, cửa sổ đăng nhập): nói luôn ứng dụng ấy nay còn cửa sổ nào, để AI khỏi mất thêm một lượt đi hỏi. */
@@ -231,7 +239,8 @@ export class DesktopAppService {
       node = await this.assertSafe(win, input);
     } catch (error) { log("blocked", node); throw error; }
     try {
-      const { label: _label, replace: _replace, ...rest } = input;
+      const { label: _label, replace: _replace, ...rest } = input, own = this.opened.get(win.w);
+      if (own && input.op !== "scroll") own.plan = undefined;
       const done = await this.ask<{ look?: AppLook; closed?: boolean; gone?: boolean }>({ ...rest, ...(input.op === "close" && this.isMine(win) ? { pid: win.pid } : {}) }, input.ms);
       if (input.op === "set" || input.op === "type") this.remember(win.w, input.value ?? "");
       if (node && (input.op === "set" || input.op === "click")) { if (isTall(node)) this.composing.add(win.w); else if (node.f) this.composing.delete(win.w); }
@@ -398,16 +407,31 @@ export class DesktopAppService {
       if (scheme && scheme !== "ms-settings") throw new Error(/^https?$/.test(scheme) ? "địa chỉ web thì dùng openTab(url)." : `không mở được địa chỉ kiểu ${scheme}:`);
       const plan = scheme ? { file, args: "", dir: "" } : await this.ask<OpenPlan>({ op: "which", file, args });
       this.assertOpenable(file, plan);
+      const seen = input.own ? undefined : await this.onlySeen(plan);
+      if (seen) { this.take(seen); this.store.audit("desktop_app", "success", { op: "open", app: seen.app, existing: true }); return { ...seen, seen: true }; }
       const win = await this.ask<AppWindow & { existing?: boolean }>({ op: "open", file: plan.file, args: plan.args, dir: plan.dir, ms: input.ms ?? 20_000 }, input.ms ?? 20_000);
       this.known.set(win.w, win);
       this.assertAllowed(win.app, win.title);
       // Tài liệu do chính việc này mở lúc trước và còn mở: vẫn là cửa sổ của việc này, không phải của người dùng.
       const owner = currentTabOwner(), again = Boolean(win.existing) && this.isMine(win) && this.opened.get(win.w)?.owner === owner, already = win.existing ? [] : [...this.opened].filter(([w, own]) => own.owner === owner && this.known.get(w)?.app === win.app).map(([w]) => ({ w, title: this.known.get(w)!.title, app: win.app }));
-      if (!win.existing) this.opened.set(win.w, { pid: win.pid, owner, order: ++this.order });
+      if (!win.existing) this.opened.set(win.w, { pid: win.pid, owner, order: ++this.order, plan, files: await filesOf(plan) });
       this.take(win);
       this.store.audit("desktop_app", "success", { op: "open", app: win.app, existing: Boolean(win.existing) });
       return { ...win, ...(again ? { existing: false, again } : {}), ...(already.length ? { already } : {}) };
     } catch (error) { this.store.audit("desktop_app", "failed", { op: "open" }); throw error; }
+  }
+
+  /**
+   * AI hay mở ứng dụng ở lượt đầu chỉ để nhìn, rồi lượt sau gọi một script có sẵn, và script ấy lại mở đúng ứng dụng đó: thành hai cửa sổ.
+   * Cửa sổ của chính việc này, mở bằng đúng lệnh ấy, chưa bấm hay gõ gì, và tệp của nó vẫn như lúc nhìn thì cũng như vừa mở: dùng luôn.
+   */
+  private async onlySeen(plan: OpenPlan): Promise<AppWindow | undefined> {
+    const owner = currentTabOwner(), call = ({ file, args, dir }: OpenPlan) => [file, args, dir].join("\n").toLowerCase(), files = await filesOf(plan);
+    const latest = () => [...this.opened].reverse().find(([, own]) => own.plan && own.owner === owner && call(own.plan) === call(plan) && own.files === files)?.[0];
+    if (owner === undefined || latest() === undefined) return undefined;
+    // Hỏi lại danh sách để bỏ những cửa sổ đã đóng, rồi mới chọn.
+    await this.windows();
+    return this.known.get(latest() ?? 0);
   }
 
   private assertOpenable(asked: string, plan: OpenPlan) {
@@ -427,6 +451,9 @@ export class DesktopAppService {
 
 /** Tên tài liệu là dữ liệu ("Bảng thanh toán tháng 12.xlsx"). Tên chương trình và tham số thì xét như một câu lệnh. */
 const assertNotPaying = (file: string, args: string) => assertPaymentAction(`open "${file.replaceAll('"', "")}" ${args}`, "command");
+/** Giờ sửa và cỡ của chương trình cùng những tệp nằm trong tham số. */
+const filesOf = async ({ file, args, dir }: OpenPlan) => (await Promise.all([file, ...[...args.matchAll(/"([^"]+)"|(\S+)/g)].map(([, quoted, bare]) => quoted ?? bare)]
+  .map((path) => stat(resolve(dir || ".", path)).then((info) => `${info.mtimeMs}:${info.size}`, () => "-")))).join("|");
 const hasDde = (value: unknown): boolean => typeof value === "string" ? /^\s*[=+@-][^|]*\|/.test(value.replace(/"[^"]*"/g, "")) : value !== null && typeof value === "object" && Object.values(value).some(hasDde);
 const inDialog = (look: AppLook, node: AppNode) => look.tops.some((top) => top.w === node.w && top.cls === "#32770");
 const fileBox = (look: AppLook) => look.nodes.find((node) => isFileField(node) && inDialog(look, node));

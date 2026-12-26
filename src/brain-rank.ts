@@ -32,6 +32,39 @@ const COMMON_FOLDED = new Set([...COMMON].map(foldText));
 const SYLLABLE = /^(?:ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdghklmnpqrstvx])?[aeiouy]{1,3}(?:ch|ng|nh|[cmnpt])?$/;
 const isForeign = (word: string) => !/^\d+$/.test(word) && word.length > 1 && !SYLLABLE.test(foldText(word));
 
+const TELEX = /^(?:(dd|ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdghklmnpqrstvx])([aeiouyw][a-z]*)|([aeiouy][a-z]*))$/;
+/** Phần vần đã bỏ dấu của một âm tiết tiếng Việt, và phụ âm cuối. */
+const RHYME = /^(?:[aeiouy]|a[iouy]|e[ou]|i[aeu]|o[aeio]|u[aeiouy]|ye|[iy]eu|oa[ioy]|oeo|uay|uo[iu]|uy[aeu])(ch|ng|nh|[cmnpt])?$/;
+/** Phím chỉ có khi gõ Telex. Dấu sắc, hỏi, ngã (s, r, x) ở cuối chữ thì tiếng Anh cũng có nên không tính. */
+const TELEX_SURE = /^dd|[fj]|aa|uw|.w(?!s$)[a-z]|iws|oo(?:i|ng)|[iy]ee|ee(?:ng|nh|u)/;
+/** Chữ tiếng Anh hay lẫn trong câu mà trùng với cách gõ Telex của một chữ khác. */
+const NOT_TELEX = split("of if test text post posts list lists last best rest host cost docs box max mix tax gas bus us news new now view how low row raw law own owns two swap down town tree room see user users six gif def");
+/** "ddocj" thành "doc", "nhaawsn" thành "nhan"; không phải Telex thì null. */
+function telexWord(word: string): string | null {
+  const m = TELEX.exec(word);
+  if (!m || NOT_TELEX.has(word)) return null;
+  const start = m[1] ?? "", typed = m[2] ?? m[3], tone = typed.replace(/[^sfrxj]/g, "");
+  if (tone.length > 1 || /we|[ao]wa/.test(typed)) return null;
+  // w sau a, o, u là dấu của chữ ấy; không thì tự nó là chữ ư.
+  let rhyme = typed.replace(/[sfrxjz]/g, "").replace(/w/g, (_w, at: number, all: string) => /[aou]/.test(all.slice(0, at)) ? "" : "u").replace(/([aeo])\1/g, "$1");
+  if (start === "d") rhyme = rhyme.replace(/d/g, "");
+  // Gõ dấu mũ sau cùng: "vietej", "mauax".
+  rhyme = rhyme.replace(/^(.*([aeo]).+)\2$/, "$1");
+  const end = RHYME.exec(rhyme), plain = (start === "dd" ? "d" : start) + rhyme;
+  // Vần tắc (c, ch, p, t) chỉ mang dấu sắc hoặc nặng: "left", "text", "sort" không phải tiếng Việt.
+  return !end || plain === word || /^(?:c|ch|p|t)$/.test(end[1] ?? "") && /[frx]/.test(tone) ? null : plain;
+}
+/**
+ * Người dùng hay gõ khi chưa bật bộ gõ: "ddocj toafn booj tin nhaawsn" là "đọc toàn bộ tin nhắn". Trả câu không dấu, đủ để so quy trình.
+ * Câu đã có dấu, hoặc không có chữ nào chắc chắn là Telex, thì giữ nguyên.
+ */
+export function plainTelex(text: string): string {
+  if (foldText(text) !== text.normalize("NFC").toLowerCase()) return text;
+  const words = text.match(/[A-Za-z]+/g) ?? [];
+  if (!words.some(word => TELEX_SURE.test(word.toLowerCase()) && telexWord(word.toLowerCase()))) return text;
+  return text.replace(/[A-Za-z]+/g, word => telexWord(word.toLowerCase()) ?? word);
+}
+
 /** Đường dẫn và tên tệp chỉ giữ đuôi, liên kết chỉ giữ tên trang: "D:\HTX\HO_SO_CAN_IN\a.docx" không phải việc in. */
 const withoutPaths = (text: string) => text
   .replace(/https?:\/\/(?:www\.)?([\w-]+)[^\s,;)]*/gi, " $1 ")
@@ -66,7 +99,7 @@ function findPhrase(asked: string[], parts: string[]): { at: number; exact: bool
 
 export function rankDocs<T>(query: string, docs: RankDoc<T>[], options: Partial<RankOptions> = {}): Ranked<T>[] {
   const o = { ...RANK_DEFAULTS, ...options };
-  const cleaned = withoutPaths(query);
+  const cleaned = plainTelex(withoutPaths(query));
   const accented = foldText(cleaned) !== cleaned.normalize("NFC").toLowerCase();
   const words = (text: string): string[] => plainWords(accented ? text : foldText(text));
   const stop = accented ? STOP : STOP_FOLDED, common = accented ? COMMON : COMMON_FOLDED;
@@ -139,6 +172,6 @@ export function chooseDoc<T>(query: string, docs: RankDoc<T>[], options: Partial
   if (!sure) return { ranked };
   const doc = docs.find(d => d.item === first.item)!;
   // Nhờ rà lại một thứ thì không đưa quy trình soạn thứ đó.
-  if (REVIEW_ASKED.test(plainWords(foldText(query)).join(" ")) && !REVIEW_KNOWN.test(plainWords([...doc.keys, doc.fields[0]?.text, doc.fields[1]?.text].join(" ")).join(" "))) return { ranked };
+  if (REVIEW_ASKED.test(plainWords(foldText(plainTelex(query))).join(" ")) && !REVIEW_KNOWN.test(plainWords([...doc.keys, doc.fields[0]?.text, doc.fields[1]?.text].join(" ")).join(" "))) return { ranked };
   return { ranked, best: first.item };
 }

@@ -164,6 +164,8 @@ test("a document that is still open is reused: ours when this job opened it, the
   const as = (service, owner) => runWithTabOwner(owner, () => service.act({ op: "open", file: "D:\\so_kho.xlsx" })), brief = ({ existing, again, already }) => ({ existing, again, already });
   const ours = open(false);
   assert.deepEqual(brief(await as(ours, "viec:A")), { existing: false, again: undefined, already: undefined });
+  assert.equal((await as(ours, "viec:A")).seen, true);
+  await runWithTabOwner("viec:A", () => ours.act({ op: "cells", w: 1, cells: { A1: 1 } }));
   assert.deepEqual(brief(await as(ours, "viec:A")), { existing: false, again: true, already: undefined });
   await assert.rejects(as(ours, "viec:B"), /BUSY: việc khác/);
   const users = open(true);

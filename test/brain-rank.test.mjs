@@ -1,7 +1,7 @@
 // Chọn quy trình cho brain_start: thà để trống còn hơn đưa nhầm. Bộ quy trình dưới đây là dữ liệu bịa.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chooseDoc, foldText, rankDocs } from "../dist/brain-rank.js";
+import { chooseDoc, foldText, plainTelex, rankDocs } from "../dist/brain-rank.js";
 
 const doc = (id, name, when, ...keys) => ({ item: id, keys, fields: [{ weight: 3, text: name }, { weight: 2, text: when }] });
 const DOCS = [
@@ -50,4 +50,27 @@ test("không chọn được thì các mục gần nhất vẫn xếp theo thứ
   assert.equal(ranked.length, DOCS.length);
   assert.ok(ranked.every((r, i) => !i || r.diem <= ranked[i - 1].diem));
   assert.deepEqual(rankDocs("!!!", DOCS), []);
+});
+
+test("gõ khi chưa bật bộ gõ thì chữ Telex được đọc thành chữ không dấu", () => {
+  const asked = {
+    "ddocj toafn booj tin nhaawsn voiws nong van dam": "doc toan bo tin nhan voi nong van dam",
+    "cos tair duocwj file veef khoong ?": "co tai duoc file ve khong ?",
+    "thuwr 2 file thoi": "thu 2 file thoi",
+    "leen lichj baif vieets moiws": "len lich bai viet moi",
+    // Ba thói quen gõ: dấu ngay sau nguyên âm, dấu ở cuối chữ, dấu mũ sau cùng.
+    "ddieefu tieesng vieejt": "dieu tieng viet", "ddieeuf tieengs vieetj": "dieu tieng viet", "ddieuef tiengse vietej mauax": "dieu tieng viet mau",
+    "nguwowif nguowif nhw tuwf quyeenf giof giuwax gif": "nguoi nguoi nhu tu quyen gio giua gif",
+  };
+  for (const [typed, plain] of Object.entries(asked)) assert.equal(plainTelex(typed), plain);
+  // Không chắc là Telex thì giữ nguyên: câu có dấu, câu không dấu, câu tiếng Anh.
+  for (const same of ["Đọc toàn bộ tin nhắn, xem file ddocj", "chi doc lien quan den du an", "test code mode with the new tree view", "list of files left before the last swap, sort rows by power", "xem google sheet user views"]) assert.equal(plainTelex(same), same);
+});
+
+test("quy trình vẫn được chọn đúng khi yêu cầu là chữ Telex", () => {
+  assert.equal(pick("vieets baif ddawng fanpage veef tur beeps rooif leen lichj bafi lucs 8 giof sangs mai"), "dang_bai");
+  assert.equal(pick("in hai mawtj teepj nafy giups tooi"), "in_tai_lieu");
+  assert.equal(pick("tra luaatj xem nghij ddinhj 30 conf hieeuj luwcj khoong"), "tra_luat");
+  assert.equal(pick("raf soats laij vawn banr thoong baos nghir teets soanj tuwf maaux cuar cow quan"), null);
+  assert.equal(pick("hoom nay thowif tieets thees naof"), null);
 });

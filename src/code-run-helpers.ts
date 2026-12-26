@@ -155,11 +155,14 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
   // "then" must stay undefined, or awaiting the object would look like a promise.
   const scripts = new Proxy({}, { get: (_t, name) => typeof name !== "string" || name === "then" ? undefined
     : name === "list" ? (query = "") => ask({ type: "scripts", query: String(query) })
-    : name === "save" ? async (ten, source, evidence) => {
+    : name === "save" ? async (ten, given, evidence) => {
+      if (typeof given === "function") throw new Error("Không nhận hàm: hàm có thể dùng biến ở ngoài nó. Muốn lưu script đang chạy: scripts.save(ten, {ghi_chu, tham_so, thu_dat: ketQua}).");
+      // {ghi_chu, tham_so} thay cho mã: máy chủ lấy mã của script vừa chạy đạt, AI khỏi gõ lại.
+      const { source, thu_dat, ...about } = typeof given === "string" ? { source: given } : await ask({ type: "script_reuse", ask: given });
       (0, eval)("(async (args) => {" + source + "\n})");
-      const saved = await ask({ type: "script_save", name: String(ten), source: String(source), evidence });
+      const saved = await ask({ type: "script_save", name: String(ten), source, evidence: typeof given === "string" ? evidence : { thu_dat } });
       loaded.delete(ten);
-      return saved;
+      return typeof given === "string" ? saved : { ...saved, goi: "scripts." + ten + "(" + (given.tham_so ? JSON.stringify(given.tham_so) : "") + ")", ...about };
     }
     : async (args = {}) => (await load(name))(args) });
   const job = (fn, { args, ...options } = {}) => callTool("code_job", { op: "start",
@@ -278,7 +281,7 @@ export const HELPER_DOCS: Record<string, string> = {
   chromeId: "await chromeId() returns the browserId of the one Google Chrome, or of the preferred profile when several are connected.",
   retry: "await retry(name, args, {times=4, delay=700}) repeats a READ tool after a transient error (bridge_missing, page_slow, timeout). Refuses writes.",
   wait: "await wait(ms) pauses the script; it cannot wait past the code_run time left.",
-  scripts: "await scripts.list('keyword') lists saved scripts; await scripts.ten_script(args) runs one; await scripts.save(ten, source, evidence) saves one.",
+  scripts: "await scripts.list('keyword') lists saved scripts; await scripts.ten_script(args) runs one. Keep a script that worked, without retyping it: await scripts.save('ten_viec', {ghi_chu:'What it does. What it returns.', tham_so:{khach:'Công ty A', ngay:'26/12/2026', so_luong:5, lap_dat:true}}) takes the newest script of this chat that worked and holds those values, and reads them from args next time. A number or true/false is found by the label or variable in front of it, so name the parameter after that: 'Có lắp đặt':true is lap_dat. Its openApp takes the window this task has opened but not touched yet. In the script itself: add thu_dat: its result. Check da_thay (places changed), trong_cau (sentences that hold a parameter) and con_ghi_cung (dates left fixed) in the reply. Other code: scripts.save(ten, source, {thu_dat}), source starts with // lines.",
   last: "await last() returns the results of your last 3 finished code_run calls. Use it when an answer was lost (Bad Gateway, timeout) before running a script again.",
   job: "await job(async (args) => {...}, {args}) runs a long script in the background (code_job); then code_job_wait({job_id}).",
   help: "await help('tool_name', ...) returns usage for tools or helpers. Always await it: without await the script returns {}. Facade tools list their op values (e.g. help('coc_coc_inspect')).",

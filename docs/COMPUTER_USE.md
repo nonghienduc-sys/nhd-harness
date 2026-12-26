@@ -1,4 +1,4 @@
-# Dùng ứng dụng Windows trong code_run (0.42.3)
+# Dùng ứng dụng Windows trong code_run (0.42.4)
 
 Computer use kiểu cổ điển chụp màn hình, gửi ảnh cho AI, AI nghĩ, bấm một cái, rồi chụp lại. Phần lớn thời gian là AI nghĩ, và mỗi cú bấm tốn một lượt đọc lại cả cuộc trò chuyện. Ở đây cửa sổ được đọc thành chữ (nhãn, giá trị ô, nút, bảng, menu), nên AI viết cả việc trong một script; mỗi lệnh tự kiểm rồi trả về những gì vừa đổi. Chỗ ứng dụng tự vẽ thì chữ được đọc từ hình ngay trên máy, không gửi ảnh cho AI.
 
@@ -9,12 +9,23 @@ await w.fill({ "Tên khách": "Chị Mai", "Ngày giao": "20/01/2027", "Có lắ
 await w.click("Thêm đơn");                                // { clicked, changes: ["DH3 | Chị Mai | ..."], dialog? }
 await w.click("Anh Nam"); await w.click("Xóa dòng chọn", { confirm: "Anh Nam" }); // bấm luôn Yes của câu hỏi, chỉ khi câu hỏi có chữ "Anh Nam"
 await w.click("Tệp > Lưu ra tệp..."); await w.choose("D:/x/don.txt");
-await w.table();                                          // { columns, rows, total }
+await w.table();                                          // { columns, rows, total }: 200 dòng đầu, w.table({ rows: 3000 }) lấy nhiều hơn
 ```
 
 `help('openApp')` liệt kê các lệnh còn lại (`keys`, `type`, `read`, `waitText`, `waitGone`, `scroll`, `shot`, `close`).
 
 `w.fill`, `w.click` và `w.keys` tự chờ cửa sổ yên rồi mới trả về, nên không cần `wait()` hay `w.form()` sau mỗi lệnh: cả việc nằm trong một script, cuối script trả về bằng chứng (`w.table()`, `changes`). Nhiều cửa sổ cùng khớp thì `useApp` lấy cái mà chính việc này mở sau cùng; trùng tên hẳn thì chọn bằng mã: `apps()` rồi `useApp(id)`.
+
+Việc hay lặp lại thì lưu script vừa chạy đạt thành một lệnh, khỏi gõ lại mã:
+
+```js
+await scripts.save("nhap_don", { ghi_chu: "Nhập một đơn. Trả về tổng cộng.", tham_so: { khach: "Chị Mai", ngay: "20/01/2027", lap_dat: true } });
+// lần sau, trong một cuộc trò chuyện khác:
+await scripts.list("đơn");                                // [{ name, goi: 'scripts.nhap_don({"khach":"Chị Mai",…})', notes }]
+await scripts.nhap_don({ khach: "Anh Long", ngay: "05/02/2027", lap_dat: false });
+```
+
+`tham_so` là những giá trị viết thẳng trong script mà lần sau sẽ khác. Chữ thì được thay ở mọi chỗ; số, `true`, `false` thì tìm theo nhãn đứng trước (`'Có lắp đặt': true` là `lap_dat`). `openApp` trong lệnh ấy dùng luôn cửa sổ mà việc này đã mở để xem, nếu chưa ai bấm hay gõ gì vào đó và tệp của nó chưa đổi; cần thêm một cửa sổ nữa thì `openApp(…, { fresh: true })`.
 
 ## Chữ nằm trong hình
 
@@ -81,6 +92,14 @@ Báo thôi phải là thật. Mỗi luồng giao diện của Windows giữ mộ
 Chữ cũng đi bằng tin nhắn cửa sổ, nên ứng dụng nhận xong lúc nào là tùy nó. Bộ điều khiển theo dõi mức dùng CPU của cả nhóm tiến trình thuộc ứng dụng: còn bận thì chờ, đã nghỉ mà ô chưa đúng thì mới gõ lại. Trong ô soạn tin, xuống dòng là Shift+Enter; Zalo dựng lại cả khung soạn sau mỗi lần xuống dòng và bỏ mọi chữ gõ trong khoảng 0,15 giây ấy, nên bộ điều khiển đợi khung thay thế (cùng mã, nằm chồng lên chỗ cũ) có con trỏ rồi mới gõ dòng tiếp theo. Đọc lại mà thiếu chữ thì gõ lại cả tin, đợi mỗi chỗ xuống dòng tới 2,5 giây, tối đa ba lần. Riêng khi dòng đầu đã vào ô rồi biến mất thì dừng và báo `UNSURE`: có ứng dụng coi xuống dòng là gửi, gõ lại sẽ gửi hai lần. Ô đang giữ sẵn đúng từng dòng cần điền thì không gõ lại.
 
 Phím tắt đi bằng tin nhắn cửa sổ, còn trạng thái Ctrl, Shift, Alt đi bằng bảng phím của luồng ứng dụng. Ứng dụng bận lấy phím chậm, nên các phím ấy được giữ tới khi một dấu mốc gửi sau phím đã được ứng dụng xử lý. `w.keys('CTRL+S')` trong Excel, Word còn đọc lại xem tài liệu đã lưu chưa (`saved`).
+
+## Danh sách dài
+
+Ứng dụng WPF, Electron và trang web thường chỉ dựng những dòng gần chỗ đang xem, nên cây giao diện không hề nói tới các dòng còn lại. `w.table()` cuộn về đầu bằng `ScrollPattern`, đi từng trang chưa tới một khung nhìn để hai lần đọc luôn có dòng chung, nối ở đúng chỗ chung ấy, rồi trả danh sách về vị trí cũ. Chỗ khớp phải gần với quãng vừa cuộn, vì danh sách có thể lặp lại. Chỉ những dòng đang hiện được dùng để nối: WPF giữ lại vài khung dòng cũ mang chữ cũ sau khi nhảy xa.
+
+Đủ thì kết quả có `total`. Không chắc thì có `incomplete` kèm lý do (chỉ xin N dòng đầu, có thể sót hoặc lặp sau dòng nào, quá 60 giây). Bộ thử `test/v0424-danh-sach-dai.test.mjs` dựng 500 danh sách ngẫu nhiên (dòng cao thấp, dòng trùng nhau, ứng dụng vẽ trễ) và chỉ chấp nhận hai kết quả: đúng hết, hoặc có nói là chưa đủ.
+
+WinForms và Win32 kể đủ mọi dòng và tự nói có bao nhiêu dòng, khỏi cuộn, nhưng mỗi dòng ba cột mất khoảng 5 ms. Danh sách quá 120 dòng thì `w.form()` chỉ đọc những dòng đang hiện, còn `w.table()` đọc từng dòng tới đủ số cần lấy; `total` vẫn là số dòng thật.
 
 ## Mở ứng dụng
 

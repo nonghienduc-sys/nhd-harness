@@ -62,29 +62,115 @@ export function terminalFileRuleViolation(command: string, scratchRoots: string[
 }
 
 type RecycleResult = { ok: string[]; failed: { path: string; error: string }[] };
-/** Cho tệp/thư mục vào Thùng rác Windows (lấy lại được). */
+/** Trả về lý do của những mục không chuyển được. */
+type RecycleShell = (paths: string[]) => Promise<Map<string, string>>;
+const RECYCLE_MINUTES = 15;
+
+/**
+ * Cho tệp, thư mục vào Thùng rác Windows (lấy lại được).
+ * 0.42.4: mục nào đi, mục nào còn thì xem lại trên đĩa. Bản trước tin vào tờ kết quả viết ở cuối: ngày 26/12/2026 khoảng 1.500 mục quá 15 phút
+ * nên bị cắt giữa chừng, thế là báo hỏng tất cả dù đã chuyển được một phần.
+ */
+export async function moveToRecycleBin(paths: string[], inShell: RecycleShell = recycleInShell): Promise<RecycleResult> {
+  const there = () => Promise.all(paths.map(path => lstat(path).then(() => true, () => false)));
+  const before = await there(), asked = paths.filter((_path, n) => before[n]);
+  const why = asked.length ? await inShell(asked) : new Map<string, string>(), after = asked.length ? await there() : before;
+  return {
+    ok: paths.filter((_path, n) => before[n] && !after[n]),
+    failed: paths.flatMap((path, n) => !before[n] ? [{ path, error: "không còn" }] : after[n] ? [{ path, error: why.get(path) ?? `chưa chuyển được trong ${RECYCLE_MINUTES} phút, gọi lại cho phần còn lại` }] : []),
+  };
+}
+
+/**
+ * Cả nhóm trong một lệnh của Windows, không hộp thoại nào hiện lên máy người dùng. Đo ngày 26/12/2026: tệp 0,01 giây mỗi mục thay vì 0,1;
+ * thư mục 0,47 thay vì 0,69.
+ * Windows xóa hẳn, không hỏi, khi ổ không có Thùng rác hoặc mục lớn hơn Thùng rác. Những mục ấy bị từ chối và nói rõ lý do.
+ */
+const RECYCLE_PS = String.raw`param([string]$List, [string]$Out)
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.IO; using System.Runtime.InteropServices; using System.Text;
+public static class RecycleBin
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct Operation { public IntPtr window; public uint what; public string from; public string to; public ushort flags; public bool aborted; public IntPtr names; public string title; }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHFileOperationW(ref Operation o);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool GetVolumeNameForVolumeMountPointW(string root, StringBuilder name, int size);
+    /** 0x2454: vào Thùng rác, không hỏi, không hiện tiến độ hay lỗi, không kéo theo thư mục đi kèm của một trang web. */
+    static int Move(IEnumerable<string> paths)
+    {
+        var o = new Operation { what = 3, from = string.Join("\0", paths) + "\0\0", flags = 0x2454 };
+        int code = SHFileOperationW(ref o); return code != 0 ? code : o.aborted ? 1223 : 0;
+    }
+    static bool There(string path) { return File.Exists(path) || Directory.Exists(path); }
+    static readonly Dictionary<string, long> room = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+    /** Thùng rác của ổ này nhận được mục lớn tới đâu. Số âm: ổ không có Thùng rác. */
+    static long Room(string root)
+    {
+        long bytes; if (room.TryGetValue(root, out bytes)) return bytes; bytes = -1;
+        try
+        {
+            var name = new StringBuilder(80);
+            if (new DriveInfo(root).DriveType == DriveType.Fixed)
+            {
+                bytes = long.MaxValue;
+                if (GetVolumeNameForVolumeMountPointW(root, name, 80)) using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\" + name.ToString().Substring(10).TrimEnd('\\')))
+                    if (key != null) { if (Convert.ToInt32(key.GetValue("NukeOnDelete", 0)) != 0) bytes = -1; else if (key.GetValue("MaxCapacity") != null) bytes = (uint)Convert.ToInt32(key.GetValue("MaxCapacity")) * 1048576L; }
+            }
+        }
+        catch (ArgumentException) { }
+        return room[root] = bytes;
+    }
+    static bool Larger(string path, long limit)
+    {
+        long sum = 0; if (File.Exists(path)) return new FileInfo(path).Length > limit;
+        var dirs = new Stack<DirectoryInfo>(); dirs.Push(new DirectoryInfo(path));
+        while (dirs.Count > 0) try
+        {
+            foreach (var x in dirs.Pop().EnumerateFileSystemInfos()) { var file = x as FileInfo; if (file != null) sum += file.Length; else if ((x.Attributes & FileAttributes.ReparsePoint) == 0) dirs.Push((DirectoryInfo)x); if (sum > limit) return true; }
+        }
+        catch (UnauthorizedAccessException) { } catch (IOException) { }
+        return false;
+    }
+    static string Refusal(string path)
+    {
+        long limit = Room(Path.GetPathRoot(path));
+        return limit < 0 ? "ổ này không có Thùng rác, xóa ở đây là mất hẳn nên chưa xóa" : limit < long.MaxValue && Larger(path, limit) ? "lớn hơn Thùng rác, xóa là mất hẳn nên chưa xóa" : null;
+    }
+    static string Reason(int code)
+    {
+        return code == 32 || code == 33 ? "đang có chương trình mở" : code == 5 || code == 0x78 ? "không có quyền xóa" : code == 0x7C ? "bên trong có tệp đang mở, hoặc đường dẫn quá dài" : code == 2 || code == 3 || code == 206 ? "đường dẫn quá dài hoặc không hợp lệ" : "Windows không chuyển được, mã " + code;
+    }
+    /** Từng cặp đường dẫn, lý do của những mục còn ở lại. */
+    public static string[] Run(string[] paths)
+    {
+        var left = new List<string>(); var going = new List<string>();
+        foreach (string path in paths) { string no = Refusal(path); if (no == null) going.Add(path); else { left.Add(path); left.Add(no); } }
+        for (int n = 0; n < going.Count; n += 200)
+            // Windows đi lần lượt và dừng ở mục hỏng đầu tiên: ghi lý do của mục ấy rồi đi tiếp với những mục sau nó.
+            for (var some = going.GetRange(n, Math.Min(200, going.Count - n)); some.Count > 0; some.RemoveAt(0))
+            {
+                int code = Move(some); some = some.FindAll(There); if (some.Count == 0) break; left.Add(some[0]); left.Add(Reason(code));
+            }
+        return left.ToArray();
+    }
+}
+'@
+$paths = [string[]](ConvertFrom-Json ([IO.File]::ReadAllText($List)))
+[IO.File]::WriteAllText($Out, (ConvertTo-Json -Compress -InputObject ([RecycleBin]::Run($paths))))
+`;
 // v0.28.6: chạy PowerShell không chặn: bản 0.28.5 dùng spawnSync làm harness đứng 68 s khi cho 1.878 tệp vào Thùng rác.
-export async function moveToRecycleBin(paths: string[]): Promise<RecycleResult> {
-  if (!paths.length) return { ok: [], failed: [] };
+async function recycleInShell(paths: string[]): Promise<Map<string, string>> {
   if (process.platform !== "win32") throw new Error("Thùng rác chỉ có trên Windows.");
-  const work = join(tmpdir(), "nhd-recycle-" + randomBytes(3).toString("hex"));
+  const work = join(tmpdir(), "nhd-recycle-" + randomBytes(3).toString("hex")), at = (name: string) => join(work, name);
   mkdirSync(work, { recursive: true });
   try {
-    const list = join(work, "list.json"), out = join(work, "out.json"), script = join(work, "r.ps1");
-    writeFileSync(list, JSON.stringify(paths), "utf8");
-    const ps = [
-      "$ErrorActionPreference='Continue'",
-      "Add-Type -AssemblyName Microsoft.VisualBasic",
-      "$list = Get-Content -LiteralPath '" + list + "' -Raw -Encoding UTF8 | ConvertFrom-Json",
-      "$res = foreach ($p in $list) { try { if (Test-Path -LiteralPath $p -PathType Container) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p,'OnlyErrorDialogs','SendToRecycleBin') } elseif (Test-Path -LiteralPath $p) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p,'OnlyErrorDialogs','SendToRecycleBin') } else { throw 'khong con' }; [pscustomobject]@{path=$p;ok=$true;error=''} } catch { [pscustomobject]@{path=$p;ok=$false;error=$_.Exception.Message} } }",
-      "ConvertTo-Json @($res) -Compress | Set-Content -LiteralPath '" + out + "' -Encoding UTF8",
-    ].join("\r\n");
-    writeFileSync(script, "\uFEFF" + ps, "utf8");
-    try { await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], { windowsHide: true, timeout: 15 * 60_000 }); } catch { /* đọc kết quả bên dưới */ }
-    if (!existsSync(out)) return { ok: [], failed: paths.map(path => ({ path, error: "PowerShell không trả kết quả" })) };
-    const parsed = JSON.parse(readFileSync(out, "utf8").replace(/^\uFEFF/, ""));
-    const rows: { path: string; ok: boolean; error: string }[] = Array.isArray(parsed) ? parsed : [parsed];
-    return { ok: rows.filter(r => r.ok).map(r => r.path), failed: rows.filter(r => !r.ok).map(r => ({ path: r.path, error: r.error })) };
+    writeFileSync(at("list.json"), JSON.stringify(paths), "utf8");
+    writeFileSync(at("r.ps1"), "\uFEFF" + RECYCLE_PS, "utf8");
+    try { await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", at("r.ps1"), at("list.json"), at("out.json")], { windowsHide: true, timeout: RECYCLE_MINUTES * 60_000 }); }
+    catch (e) { if (!(e as { killed?: boolean }).killed) return new Map(paths.map(path => [path, String((e as { stderr?: string }).stderr || e).trim().slice(0, 200)])); }
+    const flat: string[] = existsSync(at("out.json")) ? JSON.parse(readFileSync(at("out.json"), "utf8")) : [];
+    return new Map(flat.flatMap((path, n) => n % 2 ? [] : [[path, flat[n + 1]] as const]));
   } finally { rmSync(work, { recursive: true, force: true }); }
 }
 

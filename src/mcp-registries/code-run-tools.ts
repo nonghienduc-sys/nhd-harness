@@ -10,7 +10,9 @@ import { RULES_IN_DESCRIPTION, SERVER_INSTRUCTIONS_FOR } from "../server-instruc
 import { cutNote, fitReply, resultSaver } from "../client-reply.js";
 import { renderRun, runningJob } from "../code-run-format.js";
 import { hintFor } from "../code-run-hints.js";
-import { recentRuns, rememberRun } from "../code-run-recent.js";
+import { commandTip, habitTip, noteRun } from "../code-run-habits.js";
+import { finishedScripts, recentRuns, rememberDone, rememberRun } from "../code-run-recent.js";
+import { reuseRun } from "../code-run-reuse.js";
 import type { PythonToolCall } from "../python-run.js";
 import { suggestToolNames } from "../tool-catalog.js";
 import { baoKhiXong, type BaoCall } from "../bao-khi-xong.js";
@@ -59,8 +61,11 @@ Others: await help('name'); wait(ms), retry(read,args), last() = a lost answer.`
 /** Claude Code cắt mô tả ở 2.048 ký tự, Antigravity nhận trọn. Đo 25/12/2026: 3 trên 5 việc nó hỏi help('openApp') trước rồi mới mở ứng dụng. Đưa sẵn cách dùng tốn khoảng 120 token, đỡ được cả một lượt AI. */
 const APPS_IN_FULL = `
 w: form() = the window as text, drawn text too; fill({'Label':value}) takes text, dates, list items, true/false, reads all back, throws on a problem; click('Text',{confirm:'words of the question'}) presses once, answers that question, returns {changes, dialog?}; keys('CTRL+S'); shot() only to judge looks. Excel already open: table('Sheet') = all of it, fill({B2:3,D5:'=SUM(D2:D4)'}); Word: read(), edit([{old,new}]). So no help() first: script 1 = brain_start and openApp, return w.form(); script 2 = every step, return the proof.`;
-/** Claude Code cắt mô tả ở 2.048 ký tự; test giữ cả câu dưới mức đó khi danh sách này đầy. */
-const SAVED_CHARS = 200;
+/** Claude Code cắt mô tả ở 2.048 ký tự; test giữ cả câu dưới mức đó khi danh sách này đầy. Máy khách nhận trọn mô tả thì được thấy đủ tên. */
+const SAVED_CHARS = 200, SAVED_CHARS_IN_FULL = 900;
+// Đo 26/12/2026 với Antigravity: thấy tên script rồi mà lượt đầu vẫn mở ứng dụng, thế là 6 trên 8 lượt nó làm tiếp bằng tay.
+const USE_IN_FULL = " One of them fits the job: script 1 = brain_start and scripts.list('its name'), script 2 calls it with the new values.";
+const KEEP_IN_FULL = " A job that comes back with other values: once a script did it, keep that script without retyping it: scripts.save('ten_viec', {ghi_chu:'does what, returns what', tham_so:{khach:'Công ty A', lap_dat:true}}); tham_so = the values written in it that change next time.";
 const LONG_RESULT = "Long values: fs_read resultFile.";
 const DETACH = "Past 50 s the script keeps running and you get job_id: code_job_wait({job_id}).";
 const detachNote = (ms: number = CODE_RUN_LIMITS.answerWithinMs) => `After ${Math.round(ms / 1_000)} s a script goes on and you get a job_id.`;
@@ -138,7 +143,7 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
     }
     const monitor = codeRunMonitor.begin(input.task_run_id, { task: input.task, objective, client: wiring.clientName?.(),
       session: codeRunSession(extra?._meta, extra?.requestInfo?.headers) });
-    const images: any[] = [];
+    const images: any[] = [], scriptsUsed = new Set<string>();
     let imageCount = 0;
     const run = await runCodeScript({
       code: toScript(input), shown: input.code, whole: wiring.readsText?.(), timeoutMs: input.timeout_ms, maxCalls: input.max_calls, maxResultChars: input.max_result_chars,
@@ -159,22 +164,33 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
         }
         return output;
       },
-      readScript: (name) => readSavedScript(scriptsDir, name),
+      readScript: async (name) => {
+        const source = await readSavedScript(scriptsDir, name);
+        scriptsUsed.add(name);
+        return source;
+      },
       listScripts: (query) => listSavedScripts(scriptsDir, query),
       saveScript: async (name, source, evidence) => {
         if (!open || !isOpenAccess(config) || !config.writeEnabled || config.emergencyStop) throw new Error("Lưu script cần chế độ mở và quyền ghi.");
-        return saveScript(scriptsDir, name, source, evidence);
+        const saved = await saveScript(scriptsDir, name, source, evidence);
+        scriptsUsed.add(name);
+        return saved;
       },
+      reuseScript: (ask) => reuseRun(ask, input.code, finishedScripts(mode.key)),
       describe: async (names) => describeTools(await wiring.listTools(), names, { open: open && isOpenAccess(config), rules: SERVER_INSTRUCTIONS_FOR(config, open && isOpenAccess(config)) }),
       // 0.31.0: Object.keys(tools) liệt kê danh mục công cụ đang bật (kể cả công cụ ẩn sau mặt tiền).
       toolNames: async () => Object.entries((ctx.server as any)._registeredTools ?? {}).filter(([, t]: any) => t?.enabled !== false).map(([name]) => name),
       saveResult: saveFull,
     });
+    if (mode.key) rememberDone(mode.key, input, run);
     let reply: string | undefined;
     try {
       reply = await mode.reply?.(run, imageCount - images.length);
       if (reply !== undefined) monitor.sent(reply.length);
-    } finally { log(run, input, monitor.auditFields()); }
+    } finally {
+      log(run, input, monitor.auditFields());
+      try { noteRun(ctx.runtime.store.db, input.task, scriptsUsed); } catch { /* Chỉ để mách, không được làm hỏng lượt chạy. */ }
+    }
     return { run, images, imageCount, reply };
   };
   const log = (run: CodeRunResult, input: RunInput, who: object | undefined) => {
@@ -191,13 +207,16 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
   const { config, open, scriptsDir, execute, saveFull } = createRunner(ctx, wiring);
   const textReply = async (run: CodeRunResult, input: RunInput, dropped: number, key: string) => {
     const { text, cut } = fitReply(maxChars => renderRun(run, { maxChars, code: !input.lang || input.lang === "js" ? input.code : undefined, dropped }), replyLimit(wiring.clientName?.(), input.max_result_chars));
-    const tip = hintFor(key, input, run);
+    // Phần này chỉ để mách: sổ không đọc được hay kho trống thì thôi, không được làm hỏng câu trả lời.
+    const quietly = async (find: () => string | null | Promise<string | null>) => { try { return await find(); } catch { return null; } };
+    const tip = await quietly(() => commandTip(ctx.runtime.store.db, scriptsDir, key, input, run)) ?? hintFor(key, input, run) ?? await quietly(() => habitTip(ctx.runtime.store.db, key, input, run));
     return text + (cut ? await cutNote(run.value, run.codeSha256, saveFull) : "") + (tip ? `\n[tip] ${tip}` : "");
   };
   const uncut = open && rulesInDescription(wiring.clientName?.());
   const saved = open ? savedScriptNames(scriptsDir).join(", ") : "";
   // Tên đủ nói việc; cách dùng lấy bằng scripts.list().
-  const savedNote = saved ? ` Saved scripts first: scripts.list('word'), scripts.name(args): ${saved.length > SAVED_CHARS ? saved.slice(0, saved.lastIndexOf(",", SAVED_CHARS)) + "…" : saved}.` : "";
+  const room = uncut ? SAVED_CHARS_IN_FULL : SAVED_CHARS;
+  const savedNote = (saved ? ` Saved scripts first: scripts.list('word'), scripts.name(args): ${saved.length > room ? saved.slice(0, saved.lastIndexOf(",", room)) + "…" : saved}.${uncut ? USE_IN_FULL : ""}` : "") + (uncut ? KEEP_IN_FULL : "");
   ctx.server.registerTool("code_run", {
     description: open ? `${config.knowledgeLocalDir ? START : ""}${EVERYDAY}${uncut ? APPS_IN_FULL : ""} ${wiring.onTask ? TASK_NOTE : detachNote(wiring.answerMs?.())} Payments, purchases${credentialGuardActive(config) ? ", password/OTP fields" : ""} blocked.${savedNote}${uncut && codeOnlyActive(config, wiring.clientName?.()) ? "\n" + RULES_IN_DESCRIPTION(config) : ""}` : DESCRIPTION,
     // Không ghi trần vào lược đồ: Antigravity tự kiểm tham số trước khi gửi, xin max_result_chars 60.000 thay vì 50.000 là mất trắng

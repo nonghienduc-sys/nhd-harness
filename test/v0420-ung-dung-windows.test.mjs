@@ -71,8 +71,8 @@ function orderApp({ windows, drawn } = {}) {
       if (args.until) { if (state.late && !--state.late) state.loi = "Đã nhận"; const look = view(); look.hit = look.nodes.some((n) => args.until.some((t) => (n.n || "").includes(t))) !== Boolean(args.gone); return look; }
       return view();
     }
-    if (args.op === "open") state.lenh = [args.file, args.args];
-    if (args.op === "open") return { w: 1, title: "Đơn hàng", app: "DonHang", pid: 9, existing: args.args === "cũ" };
+    if (args.op === "open") { state.lenh = [args.file, args.args]; state.moi = args.own; }
+    if (args.op === "open") return { w: 1, title: "Đơn hàng", app: "DonHang", pid: 9, existing: args.args === "cũ", ...(args.args === "vừa mở" ? { seen: true } : {}) };
     if (args.op === "menu") return { done: false };
     if (args.op === "close") { if (state.don.length > 5 && !args.own) throw new Error("USER_WINDOW: cửa sổ này mở từ trước."); if (state.hoi) throw new Error("DISABLED: một hộp thoại đang mở và khóa cửa sổ này."); if (state.sua) { state.hoi = "Lưu thay đổi?"; return { closed: false, look: view() }; } state.closed = true; return { closed: true }; }
     if (args.op === "keys") { if (args.value === "F5") state.don.push(["DH9", "Phím F5", ""]); return { front: true, look: view() }; }
@@ -274,6 +274,15 @@ test("of several matching windows useApp takes the one this job opened last, twi
   assert.equal(own.plain(await own.apps())[1].opened_by_you, true);
 });
 
+test("openApp says when it uses the window that is already there, and can still ask for one more", async () => {
+  const { openApp, logs, state } = orderApp();
+  await openApp("DonHang", { fresh: true });
+  assert.deepEqual([state.moi, logs.length], [true, 0]);
+  await openApp("DonHang", { args: "vừa mở" });
+  assert.equal(state.moi, undefined);
+  assert.match(logs.at(-1), /dùng luôn "Đơn hàng" mà việc này đã mở và chưa bấm hay gõ gì.*fresh:true/);
+});
+
 test("a second command while the first still runs is refused, a window of the user is named in the log", async () => {
   const { openApp, logs } = orderApp(), w = await openApp("DonHang", { args: "cũ" });
   assert.match(logs[0], /đã mở từ trước/);
@@ -428,11 +437,35 @@ test("only windows the AI opened are closed; that is still known after the worke
 test("a window is marked for the job that opened it, opening the same app again is reported", async () => {
   let made = 0;
   const { service } = guarded({ ask: async ({ op }) => op === "open" ? { w: ++made, app: "SoSach", title: "Sổ " + made, pid: 42, existing: false } : op === "windows" ? { windows: Array.from({ length: made }, (_, k) => ({ w: k + 1, app: "SoSach", title: "Sổ " + (k + 1), pid: 42 })) } : undefined });
-  const as = (owner, run) => runWithTabOwner(owner, run), open = () => service.act({ op: "open", file: "SoSach" }), mine = async () => (await service.look({ op: "windows" })).windows.map((x) => x.mine);
+  const as = (owner, run) => runWithTabOwner(owner, run), open = () => service.act({ op: "open", file: "SoSach", own: true }), mine = async () => (await service.look({ op: "windows" })).windows.map((x) => x.mine);
   assert.equal((await as("viec:A", open)).already, undefined);
   assert.deepEqual((await as("viec:A", open)).already, [{ w: 1, title: "Sổ 1", app: "SoSach" }]);
   assert.equal((await as("viec:B", open)).already, undefined);
   assert.deepEqual([await as("viec:A", mine), await as("viec:B", mine)], [[1, 2, undefined], [undefined, undefined, 3]]);
+});
+
+test("a window this job opened and only looked at is used again, so a saved script does not leave a second one", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "nhd-mo-lai-")), data = join(home, "don.json"); writeFileSync(data, "1"); t.after(() => rmSync(home, { recursive: true, force: true }));
+  let made = 0; const shut = new Set();
+  const { service } = guarded({ ask: ({ op, w }) => op === "open" ? { w: ++made, app: "DonHang", title: "Đơn hàng", pid: 42, existing: false } : op === "windows" ? { windows: Array.from({ length: made }, (_, k) => ({ w: k + 1, app: "DonHang", title: "Đơn hàng", pid: 42 })).filter((x) => !shut.has(x.w)) }
+    : op === "look" ? { id: 900 + w, w, app: "DonHang", title: "Đơn hàng", tops: [], nodes: [{ i: 0, t: "window", w, r: [0, 0, 800, 600] }, { i: 1, t: "button", b: true, n: "Lưu", p: 0, w, r: box() }] } : undefined });
+  const as = (owner, run) => runWithTabOwner(owner, run), open = async (more = {}, owner = "viec:A") => { const r = await as(owner, () => service.act({ op: "open", file: "D:\\x\\DonHang.exe", args: `"${data}"`, ...more })); return [r.w, r.seen]; };
+  const look = (w) => as("viec:A", () => service.look({ op: "look", w })), press = (w) => as("viec:A", () => service.act({ op: "click", w, id: 900 + w, i: 1 }));
+  assert.deepEqual(await open(), [1, undefined]);
+  await look(1); await as("viec:A", () => service.act({ op: "scroll", w: 1, dy: 300 }));
+  assert.deepEqual(await open(), [1, true]);
+  assert.deepEqual([await open({ args: "" }), await open({ own: true }), await open({}, "viec:B"), await open({}, ""), await open({}, "")], [2, 3, 4, 5, 6].map((w) => [w, undefined]), "tham số khác, xin cửa sổ mới, việc khác, không có tên việc");
+  // Cửa sổ mở sau cùng trong những cửa sổ còn nguyên; bấm rồi thì không còn là cửa sổ vừa mở.
+  assert.deepEqual(await open(), [3, true]);
+  await look(3); await press(3);
+  assert.deepEqual(await open(), [1, true]);
+  // Tệp đổi từ sau lần nhìn cuối thì cửa sổ ấy đang hiện nội dung cũ.
+  writeFileSync(data, "đã sửa");
+  assert.deepEqual(await open(), [7, undefined]);
+  shut.add(7); await look(1);
+  assert.deepEqual(await open(), [1, true]);
+  shut.add(1);
+  assert.deepEqual(await open(), [8, undefined]);
 });
 
 test("two jobs do not press in one window at the same time", async () => {

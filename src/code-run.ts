@@ -60,6 +60,8 @@ export type CodeRunDeps = {
   readScript?: (name: string) => Promise<string>;
   listScripts?: (query: string) => Promise<unknown>;
   saveScript?: (name: string, source: string, evidence: unknown) => Promise<unknown>;
+  /** 0.42.4: mã của script vừa chạy đạt, hay của chính script này, đã đổi giá trị thành tham số. */
+  reuseScript?: (ask: Record<string, unknown>) => unknown;
   /** 0.31.0: tên tool gọi được, để Object.keys(tools) liệt kê. */
   toolNames?: () => Promise<string[]>;
   /** 0.41.0: last() trả kết quả các lượt vừa xong, khi câu trả lời bị rơi trên đường truyền. */
@@ -497,6 +499,9 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
       } else if (m.type === "script_save") {
         (deps.saveScript?.(String(m.name), String(m.source ?? ""), m.evidence) ?? Promise.reject(new Error("Không lưu được script ở lượt chạy này.")))
           .then(value => reply(m.id, { ok: true, value }), e => reply(m.id, { ok: false, error: String(e?.message ?? e) }));
+      } else if (m.type === "script_reuse") {
+        try { reply(m.id, deps.reuseScript ? { ok: true, value: deps.reuseScript(m.ask && typeof m.ask === "object" ? m.ask : {}) } : { ok: false, error: "Không lưu được script ở lượt chạy này." }); }
+        catch (e) { reply(m.id, { ok: false, error: e instanceof Error ? e.message : String(e) }); }
       } else if (m.type === "last") {
         reply(m.id, { ok: true, value: deps.lastRuns?.() ?? [] });
       } else if (m.type === "chrome") {

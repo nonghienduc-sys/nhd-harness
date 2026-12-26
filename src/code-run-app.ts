@@ -16,7 +16,7 @@ export const APP_DOCS: Record<string, string> = {
   keys: "w.keys('CTRL+S') or 'DOWN DOWN ENTER' goes to this window only: {changes, dialog?, saved?}; takes confirm too",
   type: "w.type('text') types where the cursor is; for a field use w.fill",
   waitText: "w.waitText(text, ms=15000) returns the window text once it holds that text, else throws; w.waitGone(text, ms) waits until it is gone",
-  table: "w.table(name?,{rows=200}) returns {columns, rows:[{column:value}]} of a table or list, in Excel of a whole sheet",
+  table: "w.table(name?,{rows=200}) returns {columns, rows:[{column:value}], total, incomplete?} of a whole table, list or sheet",
   scroll: "w.scroll(dy=800,{at:'text inside the list' or {x,y} on the last w.shot()}) scrolls; hidden rows need no scrolling, w.click finds them",
   shot: "w.shot({grid?,crop:[x,y,w,h]?}) pictures the window even when covered, with code_run images:true; only for shapes and layout: w.form() reads the text and w.click('text') finds it, also inside drawings",
   choose: "w.choose('D:/x/a.pdf') fills the open Open/Save dialog and confirms; {replace:true} overwrites",
@@ -188,13 +188,18 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
     list("Tabs", on.filter((n) => n.t === "tab" && n.n).map((n) => short(n.n, 40) + (n.sel ? "*" : "")));
     list("Menu", on.filter((n) => n.t === "menuitem" && n.n).map((n) => short(pathOf(v, n), 60) + (n.dis ? " (locked)" : "") + (n.open ? " (open)" : "")));
     const inside = new Set();
+    /** AI đọc bảng ở đây rồi đếm: còn dòng khuất thì phải nói, kẻo nó tưởng bấy nhiêu là hết. */
+    const rest = (box, known, seen, max) => {
+      const all = Math.max(known, box.count || 0), left = all - Math.min(seen, max), how = "w.table(" + (all > 200 ? "{rows:" + all + "}" : "") + ") returns all";
+      return box.more ? ["  …more rows, w.table({rows:200}) reads on"] : left > 0 ? ["  …+" + left + " rows, " + how] : [];
+    };
     for (const box of outer(v)) {
       const table = tableOf(v, box); for (const n of treeOf(v).under(box)) inside.add(n.i); if (told && box.t === "grid") continue;
       const name = box.l || (box.n && !/^(DataGridView)$/.test(box.n) ? box.n : "");
-      if (table) { const list = seenRows(table); out.push("Table" + (name ? " " + short(name, 40) : "") + ": " + table.columns.join(" | "), ...list.slice(0, rows).map((r) => "  " + rowText(table, r) + (r.sel ? " (selected)" : "")), ...(list.length > rows ? ["  …+" + (list.length - rows) + " rows, w.table()"] : [])); continue; }
-      const items = itemsOf(v, box).filter((n) => shows(n) || box.t === "tree" && !n.off);
+      if (table) { const list = seenRows(table); out.push("Table" + (name ? " " + short(name, 40) : "") + ": " + table.columns.join(" | "), ...list.slice(0, rows).map((r) => "  " + rowText(table, r) + (r.sel ? " (selected)" : "")), ...rest(box, table.rows.length, list.length, rows)); continue; }
+      const every = itemsOf(v, box), items = every.filter((n) => shows(n) || box.t === "tree" && !n.off);
       if (box.t === "tree") list("Tree" + (name ? " " + short(name, 40) : ""), items.map((n) => short(pathOf(v, n), 80) + (n.open === false ? " >" : "") + (n.sel ? "*" : "")), rows * 2);
-      else list("List" + (name ? " " + short(name, 40) : ""), items.map((n) => [short(clean(n.n) || clean(n.v) || inner(v, n), 80), n.sel ? "*" : ""]).filter((x) => x[0]).map((x) => x.join("")), rows * 2);
+      else { list("List" + (name ? " " + short(name, 40) : ""), items.map((n) => [short(clean(n.n) || clean(n.v) || inner(v, n), 80), n.sel ? "*" : ""]).filter((x) => x[0]).map((x) => x.join("")), rows * 2); if (items.length) out.push(...rest(box, every.length, items.length, Infinity)); }
     }
     // Ứng dụng web hay làm danh sách bằng các khối bấm được không tên: kể như một danh sách.
     const loose = controlsOf(v).filter((c) => c.role === "option" && c.node.t !== "item" && shows(c.node) && !inside.has(c.node.i));
@@ -502,22 +507,85 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
     const waitText = async (text, ms = 15000) => linesOf(await until(text, ms, false), true).join("\n");
     const waitGone = async (text, ms = 15000) => { await until(text, ms, true); return true; };
 
-    /** Bảng đọc hết cả những dòng đang khuất. Danh sách chỉ tạo dòng khi cuộn tới thì cuộn dần rồi nối lại. */
-    const table = async (name, { rows = 200 } = {}) => {
+    const firstOnly = (rows) => "only the first " + rows + " rows, w.table({rows:" + rows * 5 + "}) reads on";
+    /**
+     * Mọi dòng của một danh sách. Ứng dụng hay chỉ dựng những dòng gần chỗ đang xem, nên đi từ đầu, mỗi lần chưa tới một trang để hai lần đọc có
+     * dòng chung, nối ở đúng chỗ chung ấy, xong thì trả danh sách về chỗ cũ. Dừng khi chưa hết, hay nối không chắc, thì nói ra trong missing:
+     * thiếu dòng mà không báo thì AI đếm sai, cộng sai mà không ai biết.
+     */
+    const whole = async (v, box, read, most) => {
+      const all = read(v, box), low = (n) => n.r[1] + n.r[3], rolls = (n) => /c/.test(n.can || "") && shows(n), end = Date.now() + 60000;
+      const twins = () => cur.nodes.filter((b) => isBox(b) && b.t === box.t && (b.id || "") === (box.id || "") && b.r[0] === box.r[0] && !inBox(cur, b)), nth = twins().indexOf(box), again = () => twins()[nth];
+      // Trang web hay để cả danh sách nằm dài trong một khung cuộn khác. WinForms, Win32 thì kể đủ mọi dòng, khỏi cuộn.
+      const own = (b) => [b, ...treeOf(cur).under(b)].find(rolls), frame = (b) => treeOf(cur).ups(b).find((n) => rolls(n) && (b.r[1] < n.r[1] - 2 || low(b) > low(n) + 2)), roller = () => { const b = again(); return b && (own(b) || frame(b)); };
+      const [head, tail] = all.length ? [all[0].n, all[all.length - 1].n] : [], gap = all.reduce((low, x) => Math.min(low, x.n.r[3] / 2), 8), top = Math.max(box.r[1], ...treeOf(v).under(box).filter((n) => /^header/.test(n.t) && shows(n)).map(low));
+      // Dòng đầu chạm đỉnh, dòng cuối chạm đáy của cả danh sách nằm dài ấy: trang đã có đủ dòng.
+      const full = () => head.r[1] - top < gap && low(box) - low(tail) < gap;
+      if (box.all || !head || !own(box) && (!frame(box) || full())) return { rows: all, missing: [], still: true };
+      const move = (to, more) => onto(roller, (at) => act({ op: "scroll", ...at, to, ...more(again()) })), same = (a, b) => a.length > 0 && a.every((x, k) => x.key === (b[k] || {}).key);
+      /** Cuộn tới chỗ ấy (phần trăm quãng cuộn, số âm là đứng yên), rồi đọc những dòng đang hiện. */
+      const go = async (to) => { const r = await move(to, (b) => ({ box: b.i })) || {}, part = r.part && asRead(r.part); return { at: r.percent, page: r.page, rows: part ? read(part, part.nodes[0]).filter((x) => shows(x.n)) : [] }; };
+      /** Có ứng dụng báo đã cuộn xong mà dòng thì vài chục ms sau mới đổi: đọc lại tới khi hai lần liền như nhau. */
+      const steady = async (page) => { for (let k = 0; k < 5; k++) { const now = await go(-1), still = now.at === page.at && now.rows.length === page.rows.length && same(now.rows, page.rows); page = now; if (still) break; } return page; };
+      const here = await move(-1, () => ({})), missing = []; if (!here || here.percent === undefined || !(here.page < 99.9)) return { rows: all, missing, still: true };
+      const back = async () => { if (!gone) await move(Math.min(100, here.percent + 1e-6), () => ({ after: true })); }, seen = all.filter((x) => shows(x.n));
+      let last = { at: here.percent, page: here.page, rows: seen }; for (let k = 0; k < 4 && !(last.at <= 0.1 && last.rows.length); k++) last = await steady(await go(0));
+      if (!last.rows.length) return { rows: all, missing: ["the list could not be scrolled"] };
+      /** Quãng vừa cuộn, tính ra số dòng. */
+      const moved = (page) => (page.at - last.at) / 100 * (100 / last.page - 1) * last.rows.length;
+      // Cây có gần đủ số dòng mà thanh cuộn cho biết, và bắt đầu đúng từ dòng đầu: nhảy tới cuối, thấy đúng những dòng cuối của nó, cách đầu đúng bằng quãng vừa cuộn, thì nó đã có sẵn cả.
+      if (all.length > 0.7 * 100 / here.page * seen.length && same(last.rows, all)) {
+        const page = await steady(await go(100)), size = page.rows.length, k = all.findIndex((x, k) => same(page.rows, all.slice(k, k + size)));
+        if (k === all.length - size && Math.abs(k - moved(page)) <= 1 + moved(page) / 4) { await back(); return { rows: all, missing }; }
+      }
+      if (last.at > 0.1) missing.push("rows above the first one: the list did not go to its top");
+      const rows = [...last.rows]; let first = 0;
+      /** Trang này nối vào từ dòng nào của phần đã có. Chỗ khớp phải gần với quãng vừa cuộn. sure: chỉ khớp một chỗ, hoặc những chỗ khớp khác đều xa. */
+      const fit = (page) => {
+        const far = moved(page), off = (j) => Math.abs(j - first - far), spots = [];
+        for (let j = 0; j < rows.length; j++) if (rows[j].key === (page.rows[0] || {}).key && off(j) <= 3 + Math.abs(far) / 2 && same(rows.slice(j, j + page.rows.length), page.rows)) spots.push(j);
+        const [a, b] = spots.sort((a, b) => off(a) - off(b)); if (a !== undefined) return { j: a, near: off(a) <= 2, sure: b === undefined || off(a) <= 1.5 && off(b) > 2 * off(a) + 1.5 };
+        // Dòng tiêu đề nhóm bám ở đầu khung nhìn thì trang nào cũng có nó.
+        return page.rows.length > 1 && rows.some((r) => r.key === page.rows[0].key) && page.rows.shift() ? fit(page) : { j: -1 };
+      };
+      // wide: mỗi lần cuộn mấy phần của trang, nhân thêm khi cuộn mà không nhích. less: chia nhỏ khi hai lần đọc không có dòng chung.
+      for (let wide = 1, less = 1, tries = 0; last.at < 99.9;) {
+        if (rows.length >= most) { missing.push(firstOnly(most)); break; }
+        if (Date.now() > end) { missing.push("stopped at row " + rows.length + " after 60 s"); break; }
+        let page = await go(Math.min(100, last.at + 100 * Math.max(0.5, 1 - 2.5 / last.rows.length) * wide * less / (100 / last.page - 1))), { j, sure, near } = fit(page);
+        // Vẫn y nguyên những dòng của lần trước: ứng dụng chưa kịp vẽ, hoặc danh sách lặp đi lặp lại mấy dòng giống nhau.
+        const twin = () => moved(page) > 1 && page.rows.length === last.rows.length && same(page.rows, last.rows);
+        if (page.at >= 99.9 || !near || j + page.rows.length <= rows.length || twin()) { page = await steady(page); ({ j, sure } = fit(page)); if (twin()) sure = false; }
+        if (page.at === undefined) { missing.push("the list was lost after row " + rows.length); break; }
+        const stuck = page.at <= last.at; if ((stuck || j < 0) && tries < 3) { tries++; if (stuck) wide *= 1.5; else less /= 2; continue; }
+        if (!sure && !stuck) missing.push("rows may be missing or repeated after row " + (j < 0 ? rows.length : j));
+        first = j < 0 ? rows.length : j; rows.push(...page.rows.slice(j < 0 ? 0 : Math.max(0, rows.length - j)));
+        // Trang web làm tròn quãng cuộn nên chỗ cuối cùng có khi chỉ là 99%.
+        if (stuck) { if (page.at < 98) missing.push("the list stopped scrolling after row " + rows.length); break; }
+        last = page; less = 1; tries = 0;
+      }
+      await back(); return { rows, missing: missing.slice(0, 3) };
+    };
+    /** Bảng đọc hết cả những dòng đang khuất. */
+    const table = async (name, more = {}) => {
+      if (name && typeof name === "object") [name, more] = [undefined, name]; const rows = Math.max(1, Math.floor(Number((more || {}).rows)) || 200);
       const page = excel && await sheetOf({ max: Math.min(20000, rows), ...(name ? { find: String(name) } : {}) });
       if (page) return { sheet: page.sheet, columns: ["#", ...page.cells[0].map((_, c) => colName(page.at[1] + c))], rows: sheetRows(page), total: page.rows, ...(Object.keys(page.formulas).length ? { formulas: page.formulas } : {}) };
-      const want = bare(name), pick = (v) => { const all = outer(v), box = want ? all.filter((b) => [b.l, b.n].some((x) => bare(x).includes(want))) : all.filter((b) => b.t !== "tree"); const list = box.map((b) => ({ b, t: tableOf(v, b) })).sort((a, b) => !!b.t - !!a.t || treeOf(v).under(b.b).length - treeOf(v).under(a.b).length); return { all, hit: list[0] }; };
-      const v = take(await look({ full: true })), { all, hit } = pick(v);
-      if (!hit) throw new Error("không thấy bảng hay danh sách nào" + (want ? ' tên "' + name + '"' : "") + ". Đang có: " + (all.map((b) => b.l || b.n || b.t).join(" | ") || "(không có)") + ".");
-      const columns = hit.t ? hit.t.columns : [], read = (v, { b, t }) => t ? t.rows.map((r) => ({ ...r.cells })) : itemsOf(v, b).map((n) => clean(n.n) || clean(n.v) || inner(v, n)), same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-      const list = read(v, hit); let moved = 0;
-      if (/c/.test(hit.b.can || "") && list.length < rows) for (let k = 0; k < 60 && list.length < rows; k++) {
-        const r = await onto(() => (pick(cur).hit || {}).b, (at) => act({ op: "scroll", ...at, dy: 400, after: true })); if (!r || r.percent === undefined || r.percent < 0) break; moved++;
-        const now = pick(cur).hit, page = now ? read(cur, now) : []; let k2 = Math.min(page.length, list.length); while (k2 > 0 && !same(list.slice(-k2), page.slice(0, k2))) k2--;
-        list.push(...page.slice(k2)); if (r.percent >= 99.9 || k2 === page.length) break;
-      }
-      if (moved) await onto(() => (pick(cur).hit || {}).b, (at) => act({ op: "scroll", ...at, dy: -400 * moved, after: true }));
-      return { columns, rows: list.slice(0, rows), total: list.length, ...(v.cut ? { incomplete: true } : {}) };
+      const v = take(await look({ full: true, max: rows })), all = outer(v), want = bare(name);
+      // Bảng không tên thì gọi bằng loại của nó, đúng như câu báo lỗi dưới đây kể ra: list, list#2.
+      const nameOf = (b) => { const k = all.filter((x) => x.t === b.t && !(x.l || x.n)).indexOf(b); return b.l || b.n || b.t + (k > 0 ? "#" + (k + 1) : ""); };
+      const called = all.filter((b) => [b.l, b.n].some((x) => bare(x).includes(want))), box = (want ? called.length ? called : all.filter((b) => bare(nameOf(b)) === want) : all.filter((b) => b.t !== "tree"))
+        .map((b) => ({ b, t: tableOf(v, b), size: treeOf(v).under(b).length })).sort((a, b) => !!b.t - !!a.t || b.size - a.size)[0];
+      if (!box) throw new Error("không thấy bảng hay danh sách nào" + (want ? ' tên "' + name + '"' : "") + ". Đang có: " + (all.map(nameOf).join(" | ") || "(không có)") + ".");
+      const columns = box.t ? box.t.columns : [], got = await whole(v, box.b, (v, b) => {
+        const t = tableOf(v, b); if (t) return t.rows.map((r) => ({ n: r.node, key: columns.map((c) => r.cells[c] ?? "").join("\u0001"), is: Object.fromEntries(columns.filter((c) => c in r.cells).map((c) => [c, r.cells[c]])) }));
+        return itemsOf(v, b).map((n) => { const text = clean(n.n) || clean(n.v) || inner(v, n); return { n, key: text, is: text }; });
+      }, rows);
+      // Danh sách Win32, WinForms tự nói có bao nhiêu dòng. Không cuộn mà cửa sổ bị đọc cắt: hoặc đã đủ số dòng cần lấy, hoặc nó quá chậm.
+      if (v.cut) dirty = true; // mới đọc những dòng đầu, chưa chắc là những dòng đang hiện
+      const n = got.rows.length, total = Math.max(n, box.b.count || 0), cut = v.cut && got.still && !(n >= rows && box.b.count) && (n >= rows ? firstOnly(rows) : n < total || !box.b.count ? "the window is too slow to be read in full" : "");
+      const missing = [cut, ...got.missing].filter(Boolean).join("; ");
+      return { columns, rows: got.rows.slice(0, rows).map((r) => r.is), ...(missing ? { incomplete: missing } : {}), ...(!missing || box.b.count ? { total } : {}) };
     };
     const scroll = async (dy = 800, { at: spot } = {}) => {
       const v = await fresh(), can = (n) => /c/.test(n.can || ""), dot = spot && typeof spot === "object" ? onPicture(spot) : null, by = { op: "scroll", dy: Number(dy) || 0 };
@@ -592,11 +660,12 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms) => {
   const ready = async (w, { waitText, ms }) => { if (waitText) await w.waitText(waitText, ms); return w; };
   /** Mở ứng dụng theo tên trong Start Menu, đường dẫn .exe, hoặc một tài liệu. Cửa sổ mới nằm dưới các cửa sổ khác. */
   const openApp = async (file, more = {}) => {
-    const { args: given = "", ms = 20000, ...options } = typeof more === "string" || Array.isArray(more) ? { args: more } : more;
+    const { args: given = "", ms = 20000, fresh, ...options } = typeof more === "string" || Array.isArray(more) ? { args: more } : more;
     // AI hay viết cả dòng lệnh vào một chuỗi, hoặc đưa tham số thành danh sách.
     const whole = !given.length && /^\s*"?([^"]+?\.exe)"?\s+(\S.*)$/i.exec(String(file)), quote = (x) => /[\s"]/.test(x) || !x ? '"' + x.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1") + '"' : x;
     const args = whole ? whole[2] : Array.isArray(given) ? given.map((x) => quote(String(x))).join(" ") : String(given);
-    const r = await callTool("desktop_act", { op: "open", file: (whole ? whole[1] : String(file)).trim().replace(/\//g, "\\"), args, ms });
+    const r = await callTool("desktop_act", { op: "open", file: (whole ? whole[1] : String(file)).trim().replace(/\//g, "\\"), args, ms, ...(fresh ? { own: true } : {}) });
+    if (r.seen) console.log('openApp: dùng luôn "' + short(r.title, 60) + '" mà việc này đã mở và chưa bấm hay gõ gì. Cần thêm một cửa sổ nữa thì openApp(…, {fresh:true}).');
     if (r.already) console.log("openApp: việc này đang mở sẵn " + r.already.map((x) => '"' + short(x.title, 60) + '" (' + x.app + ", id " + x.w + ")").join(", ") + ", nay có thêm một cửa sổ nữa. Muốn dùng cửa sổ cũ: useApp(id).");
     if (r.again) console.log('"' + short(r.title, 60) + '" vẫn mở từ lần trước của việc này: dùng lại, nội dung chưa lưu còn nguyên.');
     if (r.existing) console.log('"' + short(r.title, 60) + '" đã mở từ trước: đây là cửa sổ của người dùng, w.close() sẽ không đóng nó.');
