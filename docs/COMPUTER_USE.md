@@ -1,4 +1,4 @@
-# Dùng ứng dụng Windows trong code_run (0.42.4)
+# Dùng ứng dụng Windows trong code_run (0.42.5)
 
 Computer use kiểu cổ điển chụp màn hình, gửi ảnh cho AI, AI nghĩ, bấm một cái, rồi chụp lại. Phần lớn thời gian là AI nghĩ, và mỗi cú bấm tốn một lượt đọc lại cả cuộc trò chuyện. Ở đây cửa sổ được đọc thành chữ (nhãn, giá trị ô, nút, bảng, menu), nên AI viết cả việc trong một script; mỗi lệnh tự kiểm rồi trả về những gì vừa đổi. Chỗ ứng dụng tự vẽ thì chữ được đọc từ hình ngay trên máy, không gửi ảnh cho AI.
 
@@ -100,6 +100,30 @@ Phím tắt đi bằng tin nhắn cửa sổ, còn trạng thái Ctrl, Shift, Al
 Đủ thì kết quả có `total`. Không chắc thì có `incomplete` kèm lý do (chỉ xin N dòng đầu, có thể sót hoặc lặp sau dòng nào, quá 60 giây). Bộ thử `test/v0424-danh-sach-dai.test.mjs` dựng 500 danh sách ngẫu nhiên (dòng cao thấp, dòng trùng nhau, ứng dụng vẽ trễ) và chỉ chấp nhận hai kết quả: đúng hết, hoặc có nói là chưa đủ.
 
 WinForms và Win32 kể đủ mọi dòng và tự nói có bao nhiêu dòng, khỏi cuộn, nhưng mỗi dòng ba cột mất khoảng 5 ms. Danh sách quá 120 dòng thì `w.form()` chỉ đọc những dòng đang hiện, còn `w.table()` đọc từng dòng tới đủ số cần lấy; `total` vẫn là số dòng thật.
+
+Danh sách trên trang web thì khác: trang kể đúng chỗ đứng của từng dòng, kể cả những dòng nó dựng sẵn ngoài khung nhìn. Mỗi dòng vì vậy được nhận ra theo chỗ của nó trong cả danh sách, chữ chỉ để kiểm lại, và mỗi lần cuộn đi được xa hơn một khung nhìn (`rulerOf`, `wholeWeb` trong `src/code-run-app.ts`). Chỗ nào còn trống là biết ngay ở đó có dòng chưa dựng. Tìm một dòng trong bảng đã xếp theo một cột thì nhảy vào giữa, bỏ đi một nửa. `test/v0425-danh-sach-web.test.mjs` dựng các kiểu hay gặp: khung chỉ ôm vừa những dòng đang dựng, chiều cao đoán trước rồi đo lại sau, tải thêm khi cuộn tới cuối, giữ lại dòng đang chọn dù nó đã khuất rất xa.
+
+## Cửa sổ chứa trang web
+
+Phần mềm quản lý tự viết hay là một trang web đặt trong một cửa sổ Windows thường (pywebview, WebView2, CEF). Người dùng thấy nút, ô chọn, bảng; Windows thì chỉ thấy những khối trơn, vì người viết trang tự vẽ lấy. Các lệnh vẫn như với ứng dụng thường:
+
+```js
+await w.fill({ "Người nộp": "Chị Mai", "Loại": "Đặt cọc", "Đã thu đủ": true }); // ô chọn và công tắc do trang tự làm cũng điền như ô thật
+await w.click("PT0002 > Xóa", { confirm: "PT0002" });     // nút trong đúng dòng ấy; hộp hỏi của trình duyệt cũng là hộp thoại
+await w.click("Ván HDF 12 ly > Chi tiết");                // nút của đúng thẻ ấy
+await w.fill({ "Bàn ăn 6 ghế > Số lượng": 3 });           // ô nằm trong dòng của bảng
+await w.table("Số phiếu");                                // nhiều bảng thì gọi bằng tên một cột
+```
+
+- Nút, ô thuộc về chữ nào thì chung với chữ ấy cái khung nhỏ nhất. Thẻ hàng nằm phẳng, không có khung riêng trong cây giao diện, thì so theo chỗ đứng. Không chắc thì không bấm mà kể những nút ở gần: bấm nhầm Xóa là mất một dòng khác.
+- Khung chứa trang khai là để chuột đi xuyên qua, nên phải tự tìm ra cửa sổ `Chrome_WidgetWin_1` bên trong rồi gửi cú bấm tới đó. Gửi tới cửa sổ ngoài thì không có gì xảy ra mà cũng không báo lỗi.
+- Chromium chỉ dựng cây giao diện khi có người hỏi, và dựng thành nhiều đợt: chữ và ô trước, khối bấm được và lời nhắc sau đó khoảng một phần tư giây. Lần nhìn đầu chờ tới khi số ấy đứng yên.
+- Sau một cú bấm, cây giao diện đổi theo từng đợt: đợt đầu khoảng 200 ms, rồi cứ 160 ms một lần. Hiệu ứng trượt (`transform`) thì chỉ báo một lần khi đã xong, khoảng 560 ms; trước đó mọi tọa độ đều là chỗ cũ. Vì vậy cú bấm chuột chờ đủ 600 ms kể từ thao tác trước, còn `w.form()`, `w.table()` ngay sau một thao tác chờ 650 ms.
+- `ScrollIntoView` trên trang cuộn từ từ (`scroll-behavior: smooth`) mất hơn 1 giây mới báo đúng chỗ. Đặt thẳng phần trăm cuộn của từng khung (`SetScrollPercent`) thì xong ngay, nên đây là cách dùng trước. Trang chỉ báo chỗ mới mỗi 500 ms một lần khi không vẽ lại gì.
+- Danh sách dùng lại khối cũ cho dòng mới: đưa một dòng vào khung nhìn xong thì đọc lại chữ của nó trước khi bấm, đã khác thì báo `STALE`.
+- Thứ nằm ngoài khung nhìn chia làm hai: cuộn trang là thấy (`far`) thì đọc và bấm như thường; trang đang giấu (ngăn nằm ngoài lề, phần gập lại) thì `w.form()` ghi `(hidden)`, và bấm chuột vào đó bị từ chối vì chỗ ấy đang là của thứ khác.
+- Hộp thoại của trang (`aria-modal`) mở ra thì chỉ phần trong hộp được xét. Hộp của `confirm`, `alert` nằm ngoài trang và khi nó mở thì cả trang biến mất khỏi cây.
+- Cửa sổ loại này đang thu nhỏ thì cây giao diện rỗng: nó được mở ra trong suốt rồi thu nhỏ lại như cũ.
 
 ## Mở ứng dụng
 

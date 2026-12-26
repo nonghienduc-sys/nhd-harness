@@ -20,8 +20,11 @@ export const TAB_DOCS: Record<string, string> = {
   close: "t.close({discard?}) closes the tab; discard:true also drops text not sent yet",
 };
 
-/** Chạy trong vm context của code_run. Nhận callTool và wait, trả hàm gắn thêm lệnh biểu mẫu vào đối tượng `t` của withTab. */
-export const FORM_BOOTSTRAP = String.raw`((callTool, wait) => (t) => {
+/**
+ * Chạy trong vm context của code_run. Nhận callTool và wait, trả hàm gắn thêm lệnh biểu mẫu vào đối tượng `t` của withTab.
+ * plainer: nhãn chỉ khác nhau ở ký hiệu trang trí hai đầu cũng là một. Chỉ bật cho cửa sổ ứng dụng; trên Chrome giữ nguyên cách khớp nhãn cũ.
+ */
+export const FORM_BOOTSTRAP = String.raw`((callTool, wait, { plainer = false } = {}) => (t) => {
   // Business Suite chèn ký tự không bề rộng vào nhãn nút ("Hủy\u200b"), phải bỏ thì nhãn mới khớp.
   const clean = (s) => String(s ?? "").replace(/[\u200b-\u200f\u2060\ufeff]/g, "").replace(/\s+/g, " ").trim();
   const raw = (s) => clean(s).toLowerCase().normalize("NFC");
@@ -30,6 +33,8 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait) => (t) => {
   const fold = (s) => plain(s).replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
   const TAIL = /[\s:*…]+$/, CUT = /…\s*$/;
   const key = (s) => plain(clean(s).replace(TAIL, ""));
+  /** "＋ Thêm phiếu", "🗑 Xóa", "Lưu ✓" bỏ ký hiệu hai đầu. Phần còn lại phải là chữ, để "-5" không thành "5". */
+  const core = (s) => { const one = raw(s).replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""); return plainer && /^\p{L}.*\p{L}/u.test(one) ? plain(one) : ""; };
   /** Cắt chữ mà không để lại nửa biểu tượng cảm xúc. */
   const piece = (s, from, to) => s.slice(from, to).replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, "");
   const short = (s, n = 80) => { const one = clean(s); return one.length > n ? piece(one, 0, n) + "…" : one; };
@@ -50,7 +55,7 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait) => (t) => {
   const isClickable = (c) => isButton(c) || isToggle(c) || isSelect(c) || /^(a|summary)$/.test(c.tag) || /^(button|link|tab|option|menuitem\w*|treeitem|gridcell)$/.test(c.role);
   const kind = (c) => isToggle(c) ? c.role || c.type : isTime(c) ? "time" : isSelect(c) ? "select" + (c.options ? " of: " + short(c.options.join(" | "), 160) : c.tag === "select" && c.text ? " of: " + short(c.text, 120) : "") : c.contentEditable ? "rich text" : c.type === "date-picker" ? "date" : c.tag === "textarea" ? "long text" : c.type || "text";
   const shown = (c) => isToggle(c) ? (c.value === "checked" ? "on" : c.value === "unchecked" ? "off" : "?") : isTime(c) ? clean(c.text).replace(/ ?: ?/, ":") : c.contentEditable ? c.text : c.value || (isSelect(c) && c.tag !== "select" ? c.text : "");
-  const labelsOf = (c, click) => [c.name, (click ? !isField(c) : isToggle(c)) ? c.text : "", isButton(c) ? c.value : "", isTime(c) ? "time" : ""].filter((l) => key(l));
+  const labelsOf = (c, click) => [c.name, ...(c.alts || []), (click ? !isField(c) || c.made : isToggle(c)) ? c.text : "", isButton(c) ? c.value : "", isTime(c) ? "time" : ""].filter((l) => key(l));
   const nameOf = (c) => clean(c.name) || clean(c.text) || clean(c.value);
 
   // Cùng một nhãn hay hiện ở cả phần tử ngoài lẫn trong: soạn thảo lấy phần ngoài, bấm lấy phần trong vì cú bấm tự nổi lên trên.
@@ -76,12 +81,13 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait) => (t) => {
   });
   const inspectAll = async (query) => { const r = await t.inspect({ op: "inspect", limit: 500, ...(query ? { query: query.slice(0, 500) } : {}) }); return { ...r, controls: named(r.controls || []) }; };
 
-  /** 3: đúng cả nhãn. 2: nhãn t.form đã cắt bằng "…". 1: AI viết không dấu. Nhãn chỉ gần giống thì không nhận: "Ngày" không phải "Ngày sinh". */
+  /** 3: đúng cả nhãn. 2: nhãn t.form đã cắt bằng "…". 1,5: chỉ khác ký hiệu trang trí. 1: AI viết không dấu. Nhãn chỉ gần giống thì không nhận: "Ngày" không phải "Ngày sinh". */
   const level = (label, l) => {
     const want = key(label);
     if (key(l) === want) return 3;
     if (CUT.test(label)) return raw(l).startsWith(raw(label).replace(TAIL, "")) ? 2 : 0;
-    return fold(want) === want && fold(key(l)) === want ? 1 : 0;
+    const bald = core(label); if (bald && core(l) === bald) return 1.5;
+    return fold(want) === want && (fold(key(l)) === want || !!bald && fold(core(l)) === fold(bald)) ? 1 : 0;
   };
   const matches = (all, label, click) => {
     if (!key(label)) return { best: 0, hit: [] };
@@ -276,7 +282,7 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait) => (t) => {
       const kept = hit.length > 1 ? hit.filter((h) => holds(want, h)) : hit, c = kept.length === 1 ? kept[0] : null;
       now[name] = c ? ends(shown(c)) : "";
       if (!c) wrong.push(name + (hit.length ? " nay có " + hit.length + " chỗ cùng tên, chưa đọc lại được" : " không còn trên trang"));
-      else if (!holds(want, c)) wrong.push(name + ' đang là "' + now[name] + '"');
+      else if (!holds(want, c)) wrong.push(name + ' đang là "' + now[name] + '"' + (c.note ? " (" + c.note + ")" : ""));
       else { try { check(label, all, true); } catch (e) { wrong.push(name + ": " + msg(e)); } if (say) now[name] = short(say); }
       // Ô gợi ý: chữ đã nằm trong ô nhưng trang chỉ nhận khi chọn một mục.
       const tips = c && c.tag === "input" && c.role === "combobox" ? all.filter((o) => o.role === "option").map((o) => short(nameOf(o), 40)).filter(Boolean) : [];

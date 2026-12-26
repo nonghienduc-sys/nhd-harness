@@ -1,3 +1,21 @@
+## 0.42.5 (26/12/2026)
+
+Phần mềm quản lý tự viết mà giao diện là một trang web đặt trong cửa sổ Windows (pywebview, WebView2) giờ dùng được như ứng dụng thường: lần nhìn đầu đã đủ nút, bấm trúng chỗ, bảng nghìn dòng đọc hết trong vài giây. Đo trên ứng dụng thử cùng kiểu: đọc bảng 1.000 dòng từ 53,6 giây xuống 5,5 giây, bấm một dòng ở bất kỳ đâu trong bảng khoảng 1,6 giây, điền tờ khai 12 ô dài hơn cửa sổ 2,5 giây.
+
+- Cú bấm, phím gõ và ngày tháng tới được trang nằm trong cửa sổ. Khung chứa trang tự khai là để chuột đi xuyên qua, nên trước đây cú bấm rơi vào cửa sổ ngoài: không có gì xảy ra mà cũng không ai báo lỗi.
+- Lần nhìn đầu chờ trang dựng xong cây giao diện. Chromium đưa chữ và ô ra trước, một phần tư giây sau mới có những khối bấm được và lời nhắc, nên trước đây AI tưởng cửa sổ thiếu nút. Khung trống hiện ra trước, trang tới sau cả giây thì cũng chờ.
+- Những thứ trang tự làm được gọi bằng tên. Ô chọn và công tắc là khối trơn thì điền như ô thật: w.fill({'Loại': 'Đặt cọc', 'Đã thu đủ': true}). Menu thả xuống được kể từng mục. Nút không tên trong từng dòng, từng thẻ: w.click('PT0002 > Xóa'), w.click('Ván HDF 12 ly > Chi tiết'). Ô nhập trong dòng: w.fill({'Bàn ăn 6 ghế > Số lượng': 3}). w.form() nói luôn cách gọi; không chắc nút ấy thuộc về dòng nào thì không bấm, chỉ kể những nút ở gần.
+- Hộp thoại của trang và hộp hỏi của trình duyệt (confirm, alert) là hộp thoại: chỉ phần trong hộp dùng được, bấm Lưu mà còn thiếu ô thì kể đúng câu trang vừa báo, hộp đóng thì nói một câu.
+- Trang dài hơn cửa sổ được đọc trọn ngay lần đầu, và mọi lệnh tự cuộn tới chỗ cần bấm, cần điền. Thứ trang đang giấu (ngăn nằm ngoài lề, phần đang gập) thì ghi (hidden) và không bị bấm nhầm qua chỗ của thứ khác.
+- Trang có hiệu ứng trượt, cuộn từ từ: Chromium chỉ báo chỗ đứng mới khi hiệu ứng xong, nên bấm ngay là trúng mục nằm cạnh. Nay cú bấm chờ đủ 0,6 giây kể từ thao tác trước. Chỗ ở xa được đưa vào khung nhìn bằng lệnh cuộn thẳng, 0,02 giây thay vì hơn 1 giây, và chữ ở đó được đọc lại trước khi bấm.
+- w.table() và w.click('chữ của dòng') trên bảng web dài dùng cả những dòng trang dựng sẵn ngoài khung nhìn, nhận ra từng dòng theo chỗ đứng của nó nên các dòng giống hệt nhau không bị lẫn; bảng xếp theo một cột thì nhảy vào giữa để tìm. Bảng đổi chiều cao dòng, bảng tải dần, bảng giữ lại dòng đang chọn đều qua: 2.900 bảng ngẫu nhiên, không lần nào thiếu dòng mà không nói.
+- w.table('Số phiếu') gọi một bảng bằng tên cột của nó. Không ghi tên thì kết quả kể thêm những bảng còn lại (also).
+- Nút "＋ Thêm phiếu", "Lưu ✓" gọi bằng chữ, khỏi chép ký hiệu trang trí. Chỉ áp dụng cho cửa sổ ứng dụng; trên Chrome cách khớp nhãn giữ nguyên.
+- Cửa sổ loại này đang thu nhỏ thì được mở ra trong suốt để đọc rồi thu nhỏ lại; trước đây nó đọc ra một cửa sổ trống.
+- Lệnh có sẵn (scripts.ten) gọi kèm max_calls từ 200 trở lên thì chạy được tới 1.000 thao tác. Sáng 26/12/2026 hai lượt hẹn bài video đặt đúng 200 nên bị cắt ngay sau khi đã bấm Lên lịch.
+- fs_delete_many không xóa được một mục thì nói tệp nào đang mở và chương trình nào đang giữ nó.
+- Harness không còn giữ mở những tệp .asar mà nó chỉ mới xem qua. Trước đây ứng dụng Electron nào nằm trong thư mục nó từng đọc thì không ai xóa hay cập nhật được cho tới khi Harness khởi động lại.
+
 ## 0.42.4 (26/12/2026)
 
 Việc đã làm được một lần thì lần sau chạy lại bằng một lệnh, danh sách dài trong ứng dụng được đọc đủ hoặc nói rõ là chưa đủ, và cửa sổ bị kẹt trên màn hình được tự gỡ. Đo với Antigravity trên bốn việc nhập liệu và nhắn tin trong ứng dụng thử, mỗi lần số liệu khác và một chat mới: tự viết mã từ đầu mất trung bình 68 giây một việc, gọi lệnh đã lưu mất 43 giây, tám trên tám lượt đúng.

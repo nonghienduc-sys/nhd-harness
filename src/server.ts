@@ -1,3 +1,4 @@
+import "./no-asar.js";
 import { DEFAULT_CODE_ONLY, codeOnlyActive, codeOnlyExposed } from "./code-only.js";
 import { readVideoQueue } from "./video-queue.js";
 import { findBrowserProfile, cachedProfileSettings } from "./browser-profiles.js";

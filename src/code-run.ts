@@ -370,7 +370,9 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
     const cancel = () => void finish({ ok: false, error: `Đã hủy. Lúc hủy: ${whereStuck()}.` });
     const widenForSavedScript = () => {
       if (options.background) return;
-      if (options.maxCalls === undefined) maxCalls = CODE_RUN_LIMITS.maxCalls.max;
+      // 0.42.5: người gọi đặt từ mức thường trở lên là để cho rộng, không phải để siết. Ngày 26/12/2026 hai lượt hẹn bài gọi với 200 theo lời dặn cũ,
+      // cần 202 và 242 lệnh, nên bị cắt ngay sau khi đã bấm Lên lịch.
+      if (options.maxCalls === undefined || maxCalls >= CODE_RUN_LIMITS.maxCalls.def) maxCalls = CODE_RUN_LIMITS.maxCalls.max;
       if (options.detachable || options.timeoutMs !== undefined || timeoutMs === CODE_RUN_LIMITS.savedScriptTimeoutMs) return;
       timeoutMs = CODE_RUN_LIMITS.savedScriptTimeoutMs;
       clearTimeout(wall);

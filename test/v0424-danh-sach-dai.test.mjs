@@ -87,8 +87,8 @@ test("rows says how many to read, and a total is given only when it is known", a
 test("form() says that a list goes on, so its visible rows are not taken for all of them", async () => {
   const read = async (options) => { const app = longList(options); return (await app.useApp("Kho")).form(); };
   assert.match(await read({ n: 300, native: true }), /Dòng 19\n {2}…\+280 rows, w\.table\(\{rows:300\}\) returns all/);
-  assert.match(await read({ n: 300, more: true }), /Dòng 19\n {2}…more rows, w\.table\(\{rows:200\}\) reads on/);
-  assert.match(await read({ n: 300, more: true, columns: ["Mã", "Khách"], text: (i) => ["DH" + i, "Nam"] }), /DH14 \| Nam\n {2}…more rows, w\.table\(\{rows:200\}\) reads on/);
+  assert.match(await read({ n: 300, more: true }), /Dòng 19\n {2}…more rows, w\.table\(\) reads on/);
+  assert.match(await read({ n: 300, more: true, columns: ["Mã", "Khách"], text: (i) => ["DH" + i, "Nam"] }), /DH14 \| Nam\n {2}…more rows, w\.table\(\) reads on/);
   assert.match(await read({ n: 90, native: true }), /Dòng 19\n {2}…\+70 rows, w\.table\(\) returns all/);
   assert.doesNotMatch(await read({ n: 12, native: true }), /rows, w\.table/);
 });

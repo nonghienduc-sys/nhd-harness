@@ -1,5 +1,7 @@
-// 0.42.4: đưa nhiều mục vào Thùng rác trong một lệnh, và báo đúng mục nào đã đi, mục nào còn.
+// 0.42.4: đưa nhiều mục vào Thùng rác trong một lệnh, và báo đúng mục nào đã đi, mục nào còn. 0.42.5: nêu tên tệp và chương trình đang giữ nó.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,4 +33,21 @@ test("Windows thật: cả nhóm vào Thùng rác, mục đang mở ở lại k�
   assert.deepEqual(ok, paths.filter(path => !existsSync(path)));
   assert.deepEqual(failed.map(f => f.path), paths.filter(path => existsSync(path)));
   assert.ok(ok.length >= 23, JSON.stringify(failed));
+});
+
+test("Windows thật: thư mục không đi được thì nói đúng tệp nào đang mở, chương trình nào mở", { skip: process.platform !== "win32" && "chỉ trên Windows" }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), "code-mode-")), folder = join(dir, "ứng dụng"), held = join(folder, "trong", "kho 1.dat"), free = join(dir, "tệp thường.txt");
+  mkdirSync(join(folder, "trong"), { recursive: true });
+  for (const path of [held, join(folder, "a.txt"), free]) writeFileSync(path, "1");
+  const script = `$f = [IO.File]::Open('${held}', 'Open', 'Read', 'Read'); [Console]::Out.WriteLine('mo'); [void][Console]::In.ReadLine(); $f.Close()`;
+  const holder = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+  t.after(() => { holder.kill(); rmSync(dir, { recursive: true, force: true }); });
+  await once(holder.stdout, "data");
+  const first = await moveToRecycleBin([folder, free]);
+  assert.deepEqual(first.ok, [free]);
+  assert.equal(first.failed[0].path, folder);
+  assert.match(first.failed[0].error, /^đang có chương trình mở \([^)]*PowerShell[^)]*\), mục đang mở là trong\\kho 1\.dat\. Nhờ người dùng đóng/i);
+  holder.stdin.end("\n");
+  await once(holder, "exit");
+  assert.deepEqual(await moveToRecycleBin([folder]), { ok: [folder], failed: [] });
 });

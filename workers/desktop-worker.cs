@@ -162,11 +162,11 @@ namespace NhdPc
     {
         void Scroll(int horizontalAmount, int verticalAmount);
         void SetScrollPercent(double horizontalPercent, double verticalPercent);
-        void s2();
+        double get_CurrentHorizontalScrollPercent();
         double get_CurrentVerticalScrollPercent();
-        void s4();
+        double get_CurrentHorizontalViewSize();
         double get_CurrentVerticalViewSize();
-        void s6();
+        int get_CurrentHorizontallyScrollable();
         int get_CurrentVerticallyScrollable();
     }
     [ComImport, Guid("B488300F-D015-4F19-9C29-BB595E3645EF"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -430,16 +430,18 @@ namespace NhdPc
         /** Cửa sổ chính cùng hộp thoại, danh sách thả xuống, menu của nó, từ trên xuống dưới. */
         public static List<Top> Group(IntPtr main)
         {
-            uint pid, thread = Win.GetWindowThreadProcessId(main, out pid); IntPtr root = Win.GetAncestor(main, 3); var list = new List<Top>();
-            foreach (var t in All())
+            uint pid, thread = Win.GetWindowThreadProcessId(main, out pid); IntPtr root = Win.GetAncestor(main, 3); var list = new List<Top>(); var all = All();
+            foreach (var t in all)
             {
                 if (t.h == main) { list.Add(t); continue; }
                 if (t.pid != pid && Win.GetAncestor(t.h, 3) != root || t.cls == "tooltips_class32" || t.cls == "IME" || t.cls == "SysShadow" || t.r.right <= t.r.left || t.r.bottom <= t.r.top) continue;
                 bool popup = t.thread == thread && t.title == "" && (Win.GetWindowLongW(t.h, -16) & unchecked((int)0x80000000)) != 0;
-                if (Win.GetAncestor(t.h, 3) == root || t.cls == "#32768" || t.cls == "ComboLBox" || popup || (t.cls == "#32770" && t.thread == thread && t.owner == IntPtr.Zero)) list.Add(t);
+                if (Win.GetAncestor(t.h, 3) == root || t.cls == "#32768" || t.cls == "ComboLBox" || popup || t.cls == "#32770" && t.owner == IntPtr.Zero && (t.thread == thread || Worker.Raised(main, t) || Alone(all, main, pid))) list.Add(t);
             }
             return list;
         }
+        /** Tiến trình chỉ có một cửa sổ chính: hộp hỏi nào của nó cũng là của cửa sổ ấy. */
+        static bool Alone(List<Top> all, IntPtr main, uint pid) { foreach (var t in all) if (t.pid == pid && t.h != main && t.cls != "#32770" && t.IsApp && t.Main) return false; return Win.Class(main) != "CabinetWClass"; }
         /** Cửa sổ trên cùng của ứng dụng ở điểm này: danh sách thả xuống, menu nằm đè lên cửa sổ chính là cửa sổ riêng. */
         public static Top At(IntPtr main, int x, int y)
         {
@@ -479,6 +481,13 @@ namespace NhdPc
             }
         }
         public static void Begin() { lock (last) if (thread == 0 && proc == null) { proc = delegate { }; var t = new Thread(Loop); t.IsBackground = true; t.Start(); } up.WaitOne(1000); }
+        /** Trang web nằm trong một cửa sổ thường (WebView2) do tiến trình khác vẽ, và sự kiện của nó cũng đến từ tiến trình ấy. */
+        static readonly Dictionary<uint, uint> page = new Dictionary<uint, uint>();
+        public static void Watch(IntPtr main, uint pid)
+        {
+            Watch(pid); uint inner; if (Top.ChildOf(main, "Chrome_WidgetWin_1", out inner) == IntPtr.Zero || inner == 0 || inner == pid) return;
+            lock (last) { if (page.Count > 200) page.Clear(); page[pid] = inner; } Watch(inner);
+        }
         public static void Watch(uint pid)
         {
             Begin(); lock (last) { if (hooks.ContainsKey(pid)) return; ask.Enqueue(pid); }
@@ -486,7 +495,10 @@ namespace NhdPc
             for (int i = 0; i < 20; i++) { lock (last) if (hooks.ContainsKey(pid)) return; Thread.Sleep(2); }
         }
         /** Bao nhiêu ms rồi tiến trình này không có sự kiện nào. */
-        public static double Quiet(uint pid) { lock (last) { long t; return last.TryGetValue(pid, out t) ? (Stopwatch.GetTimestamp() - t) * 1000.0 / Stopwatch.Frequency : 1e9; } }
+        public static double Quiet(uint pid)
+        {
+            lock (last) { long t, own; uint inner; last.TryGetValue(pid, out t); if (page.TryGetValue(pid, out inner) && last.TryGetValue(inner, out own)) t = Math.Max(t, own); return t != 0 ? (Stopwatch.GetTimestamp() - t) * 1000.0 / Stopwatch.Frequency : 1e9; }
+        }
         /** Chờ tới khi ứng dụng yên trong quiet ms, ít nhất min, nhiều nhất max. */
         public static void Settle(uint pid, int min, int quiet, int max)
         {
@@ -700,8 +712,8 @@ namespace NhdPc
             lock (on)
             {
                 Held h; on.TryGetValue(main, out h); if (h != null && h.lift != null && h.lift.Over) h.lift = null;
-                // Đang thu nhỏ thì Chromium gỡ khung chứa trang ra khỏi cửa sổ, nên khi đó nhận ra nó bằng lớp của chính cửa sổ.
-                if (Win.IsIconic(main) && (web || restore))
+                // Đang thu nhỏ thì Chromium gỡ khung chứa trang ra khỏi cửa sổ, nên khi đó nhận ra nó bằng lớp của chính cửa sổ. Trang nằm trong một cửa sổ thường (WebView2) thì vẫn nhận cú bấm mà không còn gì để đọc: cũng phải mở ra.
+                if (Win.IsIconic(main) && (web || restore || Win.Web(main)))
                 {
                     if (h == null) on[main] = h = new Held(); h.iconic = true; Loan.Opened(main);
                     // Người dùng thu nhỏ nó giữa chừng: trả lại hết rồi mượn lại từ đầu.
@@ -744,11 +756,13 @@ namespace NhdPc
     /** Một điều khiển đọc được từ UI Automation. */
     class Node
     {
-        public IElem e; public int i, parent = -1, type, toggle = -1, expand = -1; public string name = "", value, aid = "", cls = "", fw = "", help = "", label, text;
-        public RECT r; public IntPtr hwnd, host, top; public bool web, enabled, off, pwd, focus, ro = true, canInvoke, canValue, canToggle, canSelect, canExpand, canRange, canText, canScroll, selected, keep, part, rich, asleep, head, gone; public double range; public List<string> opts; public List<Node> cells;
+        public IElem e; public int i, parent = -1, pane = -1, type, toggle = -1, expand = -1; public string name = "", value, aid = "", cls = "", fw = "", help = "", label, text;
+        public RECT r; public IntPtr hwnd, host, top; public bool web, enabled, off, far, pwd, focus, ro = true, canInvoke, canValue, canToggle, canSelect, canExpand, canRange, canText, canScroll, canSide, selected, keep, part, rich, asleep, head, gone, modal, moved; public double range; public List<string> opts; public List<Node> cells;
         public int W { get { return r.right - r.left; } }
         public int H { get { return r.bottom - r.top; } }
         public bool Seen { get { return !off && W > 0 && H > 0; } }
+        /** Đang hiện, hay cuộn trang web là thấy. */
+        public bool OnPage { get { return Seen || far; } }
         /** Ô để điền hay chọn. */
         public bool Field { get { return !part && (rich || type == 50004 || type == 50003 || type == 50002 || type == 50013 || type == 50016 && (canRange || canValue) || type == 50015 || Date || (type == 50030 && !ro) || (canToggle && type != 50000 && type != 50007) || (canValue && !ro && !Item && !Box)); } }
         /** Danh sách, bảng, cây. */
@@ -766,12 +780,12 @@ namespace NhdPc
 
     static class Ui
     {
-        const int NAME = 30005, TYPE = 30003, AID = 30011, CLS = 30012, RECTP = 30001, ENABLED = 30010, OFF = 30022, PWD = 30019, FOCUS = 30008, HWND = 30020, FW = 30024, HELP = 30013, FOCUSABLE = 30009, ARIA = 30102, ROLE = 30101,
-            P_INVOKE = 30031, P_TOGGLE = 30041, TOGGLE = 30086, P_SELECT = 30036, SELECTED = 30079, P_EXPAND = 30028, EXPAND = 30070, P_VALUE = 30043, VALUE = 30045, RO = 30046, P_RANGE = 30033, RANGE = 30047, P_TEXT = 30040, P_SCROLL = 30034, ACTION = 30100;
-        static readonly int[] Props = { NAME, TYPE, AID, CLS, RECTP, ENABLED, OFF, PWD, FOCUS, HWND, FW, HELP, P_INVOKE, P_TOGGLE, TOGGLE, P_SELECT, SELECTED, P_EXPAND, EXPAND, P_VALUE, VALUE, RO, P_RANGE, RANGE, P_TEXT, P_SCROLL }, WebProps = { FOCUSABLE, ARIA, ROLE };
+        const int NAME = 30005, TYPE = 30003, AID = 30011, CLS = 30012, RECTP = 30001, ENABLED = 30010, OFF = 30022, PWD = 30019, FOCUS = 30008, HWND = 30020, FW = 30024, HELP = 30013, FOCUSABLE = 30009, ARIA = 30102, ROLE = 30101, MODAL = 30077,
+            P_INVOKE = 30031, P_TOGGLE = 30041, TOGGLE = 30086, P_SELECT = 30036, SELECTED = 30079, P_EXPAND = 30028, EXPAND = 30070, P_VALUE = 30043, VALUE = 30045, RO = 30046, P_RANGE = 30033, RANGE = 30047, P_TEXT = 30040, P_SCROLL = 30034, ACTION = 30100, UPDOWN = 30058, SIDEWAYS = 30057;
+        static readonly int[] Props = { NAME, TYPE, AID, CLS, RECTP, ENABLED, OFF, PWD, FOCUS, HWND, FW, HELP, P_INVOKE, P_TOGGLE, TOGGLE, P_SELECT, SELECTED, P_EXPAND, EXPAND, P_VALUE, VALUE, RO, P_RANGE, RANGE, P_TEXT, P_SCROLL }, WebProps = { FOCUSABLE, ARIA, ROLE, MODAL, UPDOWN, SIDEWAYS };
         static readonly IUia ui = Create();
         // Ứng dụng WPF trả lời từng thuộc tính của từng điều khiển, mỗi câu gần 0,1 ms: những câu chỉ dành cho trang web thì chỉ hỏi cửa sổ có trang web.
-        static readonly ICache tree = Cache(7, false), treeWeb = Cache(7, true), seenOnly = Cache(7, false), seenWeb = Cache(7, true), one = Cache(1, true), level = Cache(3, true);
+        static readonly ICache tree = Cache(7, false), treeWeb = Cache(7, true), seenOnly = Cache(7, false), seenWeb = Cache(7, true), one = Cache(1, true), level = Cache(3, true), bare = Bare();
         static ICache Whole(IntPtr top, bool seen) { bool web = Win.Web(top); return seen ? web ? seenWeb : seenOnly : web ? treeWeb : tree; }
         static readonly LinkedList<Snap> snaps = new LinkedList<Snap>(); static int nextId = (int)(DateTime.UtcNow.Ticks / 10000000 % 1000000) * 1000; // bộ điều khiển chạy lại thì mã cũ không trùng mã mới
         /** Loại cửa sổ vừa không trả lời kịp một lượt đọc cả cây, và lúc nào: trong một phút tới đọc nó từng tầng. Máy bận nhất thời cũng gây ra, nên không nhớ mãi. */
@@ -782,7 +796,9 @@ namespace NhdPc
         static Ui()
         {
             // Hỏi "có đang khuất không" trước: dòng khuất bị loại ngay sau một câu hỏi, nhanh gấp ba so với hỏi loại trước.
-            foreach (var c in new[] { seenOnly, seenWeb }) c.set_TreeFilter(ui.CreateAndCondition(ui.CreatePropertyCondition(OFF, false), ui.get_ControlViewCondition()));
+            // Khung cuộn của trang web thường là một khối trơn, UI Automation không coi là điều khiển: phải lấy thêm, không thì cuộn nhầm chỗ, và bảng chỉ dựng những dòng đang hiện thì đọc thiếu mà không ai biết.
+            var web = ui.CreateOrCondition(ui.get_ControlViewCondition(), ui.CreatePropertyCondition(P_SCROLL, true)); treeWeb.set_TreeFilter(web);
+            seenOnly.set_TreeFilter(ui.CreateAndCondition(ui.CreatePropertyCondition(OFF, false), ui.get_ControlViewCondition())); seenWeb.set_TreeFilter(ui.CreateAndCondition(ui.CreatePropertyCondition(OFF, false), web));
         }
 
         static IUia Create()
@@ -796,6 +812,8 @@ namespace NhdPc
             var c = ui.CreateCacheRequest(); foreach (int p in Props) c.AddProperty(p); if (web) foreach (int p in WebProps) c.AddProperty(p);
             c.set_TreeScope(scope); c.set_TreeFilter(ui.get_ControlViewCondition()); c.set_AutomationElementMode(1); return c;
         }
+        /** Chỉ lấy tên, và tìm cả những thứ mà Windows không coi là điều khiển. */
+        static ICache Bare() { var c = ui.CreateCacheRequest(); c.AddProperty(NAME); c.set_TreeScope(1); c.set_TreeFilter(ui.get_RawViewCondition()); c.set_AutomationElementMode(0); return c; }
         /** Điều khiển của trang web nằm trong một cửa sổ mà Win.Web không nhận ra thì hỏi thẳng nó. */
         static object Web(IElem e, int property) { try { return e.GetCachedPropertyValue(property); } catch (ArgumentException) { return e.GetCurrentPropertyValue(property); } }
         /** Hành động mặc định. UI Automation phải tự suy ra nó, một mình nó tốn một phần tư thời gian đọc cả cây của ứng dụng WPF: chỉ hỏi khi sắp bấm. */
@@ -842,7 +860,8 @@ namespace NhdPc
             if (n.canRange = B(e.GetCachedPropertyValue(P_RANGE))) { object v = e.GetCachedPropertyValue(RANGE); n.range = v is double ? (double)v : 0; }
             if (n.hwnd != IntPtr.Zero && n.Track) { n.canRange = true; n.range = Win.Send(n.hwnd, 0x400, 0, 0); return n; } // UI Automation đưa phần trăm chứ không phải số của thanh trượt
             if (n.canValue = B(e.GetCachedPropertyValue(P_VALUE))) { n.ro = B(e.GetCachedPropertyValue(RO)); if (!n.pwd) n.value = S(e.GetCachedPropertyValue(VALUE)); }
-            if (n.fw == "Chrome" && n.type == 50029) n.head = S(Web(e, ROLE)) == "columnheader";
+            if (n.fw == "Chrome" && n.canScroll) { n.canSide = B(Web(e, SIDEWAYS)); n.canScroll = B(Web(e, UPDOWN)); } // trang nào cũng nhận là cuộn được, kể cả khi mọi thứ đã nằm gọn trong khung
+            if (n.fw == "Chrome" && n.type == 50029) n.head = S(Web(e, ROLE)) == "columnheader"; if (n.fw == "Chrome" && (n.type == 50032 || n.type == 50033 || n.type == 50026)) n.modal = B(Web(e, MODAL));
             // Chỗ soạn tin trong ứng dụng web là một khối thường cho phép gõ, không phải ô nhập: Chromium chỉ nói điều đó trong thuộc tính ARIA.
             if (n.fw == "Chrome" && n.canText && (n.type == 50004 ? !(n.canValue && !n.ro) || !n.canValue : n.type != 50030 && n.type != 50020) && B(Web(e, FOCUSABLE))) { string a = S(Web(e, ARIA)); n.rich = a.Contains("multiline=true") && !a.Contains("readonly=true"); }
             // Zalo khóa chỗ soạn tin mỗi khi nó mất tiêu điểm: ở nền thì chỉ còn là một khối chữ. Nhận ra nó nhờ tên đặt trong mã trang; Act.Focus sẽ đánh thức nó trước khi gõ.
@@ -892,7 +911,33 @@ namespace NhdPc
             bool open = Win.IsWindowEnabled(main); var s = Read(main, full, most);
             if (Win.IsWindow(main) && Win.IsWindowEnabled(main) != open) s = Read(main, full, most);
             else if (s.nodes.Exists(delegate(Node n) { return !s.tops.Exists(delegate(Top t) { return t.h == n.top; }); })) s.tops = Top.Group(main);
-            return Keep(s);
+            return Keep(s.modal || !Win.Web(main) ? s : Ripen(main, s, full, most));
+        }
+        /** Lần cuối đọc trang web trong một cửa sổ, tính bằng giây; số âm khi lần ấy trang không có gì để đọc. */
+        static readonly Dictionary<IntPtr, long> read = new Dictionary<IntPtr, long>();
+        public static bool IsPlain(Node n) { return n.type == 50026 || n.type == 50025 || n.type == 50033 || n.type == 50020 || n.type == 50006; }
+        /** Khối thường mà bấm được, và lời nhắc: hai thứ Chromium đưa ra sau cùng. */
+        static int Extras(Snap s) { int k = 0; foreach (var n in s.nodes) if (n.fw == "Chrome" && n.keep && (n.canInvoke && IsPlain(n) || n.help != "" && n.help != n.name)) k++; return k; }
+        static int Shown(Snap s) { int k = 0; foreach (var n in s.nodes) if (n.fw == "Chrome" && n.type != 50030) k++; return k; }
+        /**
+         * Chromium chỉ dựng cây giao diện khi có ai hỏi. Hỏi lần đầu thì chưa có gì, rồi có chữ và ô, một phần tư giây sau nữa mới có những khối bấm được và lời nhắc (đo 26/12/2026: 223 rồi 276 điều khiển).
+         * Nửa phút không ai hỏi thì nó có thể bỏ cây ấy đi. Đọc vội là AI tưởng cửa sổ thiếu nút.
+         */
+        static Snap Ripen(IntPtr main, Snap s, bool full, int most)
+        {
+            long now = Stopwatch.GetTimestamp() / Stopwatch.Frequency, last; bool known; lock (read) known = read.TryGetValue(main, out last) && now - Math.Abs(last) < 25;
+            if (known ? Shown(s) == 0 && last > 0 : Extras(s) == 0)
+            {
+                uint pid; Win.GetWindowThreadProcessId(main, out pid); Toil toil = null;
+                for (var sw = Stopwatch.StartNew(); Win.IsWindow(main); )
+                {
+                    int shown = Shown(s), extras = Extras(s); Thread.Sleep(80); s = Read(main, full, most); bool same = Shown(s) == shown && Extras(s) == extras; if (same && extras > 0) break;
+                    if (sw.ElapsedMilliseconds > (shown > 0 ? 3000 : 4000)) break; if (!same || shown == 0 || sw.ElapsedMilliseconds < 450) continue;
+                    // Trang này có thể không có khối nào như vậy. Máy còn đang bận dựng thì chờ thêm.
+                    if (toil == null) { toil = new Toil(pid); continue; } if (toil.Share() < 0.5) break;
+                }
+            }
+            now = Stopwatch.GetTimestamp() / Stopwatch.Frequency; lock (read) { if (read.Count > 200) read.Clear(); read[main] = Shown(s) > 0 ? now : -now; } return s;
         }
         /** most: chỉ cần ngần ấy dòng đầu của mỗi danh sách, 0 là lấy hết. */
         static Snap Read(IntPtr main, bool full, int most)
@@ -905,6 +950,7 @@ namespace NhdPc
             var order = new List<Top>(s.tops); order.Sort(delegate(Top a, Top b) { return (b.h == main ? 1 : 0) - (a.h == main ? 1 : 0); });
             // Cửa sổ chính đang bị hộp thoại khóa thì chỉ hộp thoại dùng được: đọc mình nó, vừa nhanh vừa không chờ ứng dụng đang kẹt trong lệnh đã mở nó.
             if (!Win.IsWindowEnabled(main)) { var free = order.FindAll(delegate(Top t) { return t.h != main && t.enabled; }); if (free.Count > 0) { order = free; s.modal = true; } }
+            else if (Worker.Asking(main, s.tops) != IntPtr.Zero) { uint pid, thread = Win.GetWindowThreadProcessId(main, out pid); order = order.FindAll(delegate(Top t) { return t.h != main && t.enabled && (t.thread != thread || t.cls == "#32770"); }); s.modal = true; }
             foreach (var t in order)
             {
                 if (seen.Contains(t.h)) continue;
@@ -933,13 +979,13 @@ namespace NhdPc
             if (!part && s.ms > 1000 && s.nodes.Count > 300) lock (heavy) { if (heavy.Count > 100) heavy.Clear(); heavy.Add(main); }
             return s;
         }
-        /** Danh sách còn dòng phải cuộn mới thấy: ứng dụng có thể chưa tạo ra những dòng ấy, nên cây giao diện không hề nói tới chúng. */
-        public static bool More(Node n) { try { var s = Pattern<IScroll>(n, 10004); return s != null && s.get_CurrentVerticallyScrollable() != 0 && s.get_CurrentVerticalViewSize() < 99.9; } catch (COMException) { return false; } }
-        /** Riêng những dòng đang hiện của một danh sách: cuộn qua từng trang thì khỏi đọc lại cả cửa sổ. */
+        /** Phần trăm của danh sách đang nằm trong khung nhìn; 100 là thấy hết. Dòng phải cuộn mới thấy thì ứng dụng có thể chưa tạo ra, nên cây giao diện không hề nói tới chúng. */
+        public static double Part(Node n, out double at) { at = 0; try { var s = Pattern<IScroll>(n, 10004); if (s == null || s.get_CurrentVerticallyScrollable() == 0) return 100; at = s.get_CurrentVerticalScrollPercent(); return s.get_CurrentVerticalViewSize(); } catch (COMException) { return 100; } }
+        /** Riêng những dòng đang hiện của một danh sách: cuộn qua từng trang thì khỏi đọc lại cả cửa sổ. Trang web thì lấy cả những dòng nó đã dựng sẵn ngoài khung nhìn: mỗi lần cuộn đi được xa hơn nhiều. */
         public static Snap Part(IntPtr main, Node box)
         {
             var sw = Stopwatch.StartNew(); var s = new Snap(); s.main = main; s.tops = new List<Top>(); s.nodes = new List<Node>();
-            try { Flat(box.e.BuildUpdatedCache(Whole(box.top, true)), -1, box.host, box.top, s.nodes, new HashSet<IntPtr>()); } catch (COMException x) { if (!Act.Vanished(x)) throw; throw new Exception("STALE: danh sách này vừa được dựng lại."); }
+            try { Flat(box.e.BuildUpdatedCache(Whole(box.top, box.fw != "Chrome")), -1, box.host, box.top, s.nodes, new HashSet<IntPtr>()); } catch (COMException x) { if (!Act.Vanished(x)) throw; throw new Exception("STALE: danh sách này vừa được dựng lại."); }
             Refine(s.nodes); s.nodes[0].keep = true; s.ms = sw.ElapsedMilliseconds; return s;
         }
         static Snap Keep(Snap s) { lock (snaps) { s.id = ++nextId; snaps.AddFirst(s); while (snaps.Count > 12) snaps.RemoveLast(); } return s; }
@@ -965,6 +1011,7 @@ namespace NhdPc
         /** Dòng tên đúng như vậy trong một danh sách, kể cả khi nó chưa được tạo ra. */
         public static Node Realize(Node list, string name)
         {
+            if (list.fw == "Chrome") return null; // Chromium nhận là tìm được dòng theo tên, hỏi thì nó báo sai tham số
             var box = Pattern<IContainer>(list, 10019); if (box == null) return null;
             try
             {
@@ -973,6 +1020,18 @@ namespace NhdPc
                 var n = Make(e.BuildUpdatedCache(one)); n.top = list.top; n.host = list.host; return n;
             }
             catch (COMException) { return null; }
+        }
+        static readonly Regex embeds = new Regex("^(webview2loader|embeddedbrowserwebview|microsoft\\.web\\.webview2|libcef)", RegexOptions.IgnoreCase);
+        /** Cửa sổ thường mà bên trong là trang web (WebView2, CEF): khung trống hiện ra trước, trang tới sau cả giây. Nhận ra nhờ thư viện nhúng trình duyệt mà tiến trình đã nạp. Đã có gì để đọc rồi thì không chờ: Excel, Word cũng nạp thư viện ấy. */
+        public static void Inner(IntPtr h, uint pid, int ms)
+        {
+            var sw = Stopwatch.StartNew();
+            if (!Win.Web(h))
+            {
+                bool web = false; try { using (var p = Process.GetProcessById((int)pid)) foreach (ProcessModule m in p.Modules) if (embeds.IsMatch(m.ModuleName)) { web = true; break; } } catch (Exception) { } if (!web) return;
+                while (!Win.Web(h)) { if (sw.ElapsedMilliseconds > ms || !Win.IsWindow(h)) return; try { if (ui.ElementFromHandle(h).FindAllBuildCache(4, ui.get_ControlViewCondition(), one).get_Length() > 12) return; } catch (COMException) { } Thread.Sleep(60); }
+            }
+            Web(h, (int)Math.Max(1000, ms - sw.ElapsedMilliseconds));
         }
         /** Chờ trang web bên trong một ứng dụng Chromium dựng xong. */
         public static bool Web(IntPtr h, int ms)
@@ -986,23 +1045,25 @@ namespace NhdPc
         }
         public static bool IsTimeout(Exception x) { var c = x as COMException; return x is TimeoutException || c != null && (uint)c.ErrorCode == 0x80131505; }
 
+        /** Chỗ khuất của khung cuộn này có tọa độ chồng lên chỗ khác của cửa sổ: so chỗ đứng thì phải cùng một khung cuộn. */
+        static bool Along(Node a, Node b) { return a.pane == b.pane || !a.far && !b.far; }
         static bool Inside(Node a, Node b) { return a.r.left >= b.r.left - 2 && a.r.top >= b.r.top - 2 && a.r.right <= b.r.right + 2 && a.r.bottom <= b.r.bottom + 2; }
-        /** Chữ nằm bên trái, hoặc ngay trên một ô, không có ô khác chen giữa. */
-        static Node Beside(Node f, List<Node> texts, List<Node> fields)
+        /** Chữ nằm bên trái, hoặc ngay trên một ô, không có ô khác chen giữa. side: 1 chỉ nhận chữ bên trái, 2 chỉ nhận chữ ở trên, 0 cả hai. */
+        static Node Beside(Node f, List<Node> texts, List<Node> fields, int side = 0)
         {
             Node best = null; double least = 1e9;
             foreach (var t in texts)
             {
-                if (t.top != f.top) continue;
+                if (t.top != f.top || !Along(t, f)) continue;
                 if (f.fw == "Chrome" && f.type == 50004 && string.IsNullOrEmpty(f.value) && Inside(t, f)) return t; // lời nhắc vẽ đè lên ô đang trống
                 double score; int mid = (t.r.top + t.r.bottom) / 2;
-                if (t.r.right <= f.r.left + 6 && mid >= f.r.top - 4 && (mid <= f.r.bottom + 4) && f.r.left - t.r.right <= 420)
+                if (side != 2 && t.r.right <= f.r.left + 6 && mid >= f.r.top - 4 && (mid <= f.r.bottom + 4) && f.r.left - t.r.right <= 420)
                 {
                     score = f.r.left - t.r.right + (f.H > 60 ? Math.Abs(t.r.top - f.r.top) / 2.0 : 0); bool blocked = false;
-                    foreach (var o in fields) if (o != f && o.r.left >= t.r.right - 4 && o.r.right <= f.r.left + 4 && o.r.top < f.r.bottom && o.r.bottom > f.r.top) { blocked = true; break; }
+                    foreach (var o in fields) if (o != f && Along(o, f) && o.r.left >= t.r.right - 4 && o.r.right <= f.r.left + 4 && o.r.top < f.r.bottom && o.r.bottom > f.r.top) { blocked = true; break; }
                     if (blocked) continue;
                 }
-                else if (t.r.bottom <= f.r.top + 4 && f.r.top - t.r.bottom <= 26 && t.r.left < f.r.right && t.r.right > f.r.left && t.r.left >= f.r.left - 24) score = 30 + (f.r.top - t.r.bottom) + Math.Abs(t.r.left - f.r.left) / 4.0;
+                else if (side != 1 && t.r.bottom <= f.r.top + 4 && f.r.top - t.r.bottom <= 26 && t.r.left < f.r.right && t.r.right > f.r.left && t.r.left >= f.r.left - 24) score = 30 + (f.r.top - t.r.bottom) + Math.Abs(t.r.left - f.r.left) / 4.0;
                 else continue;
                 if (score < least) { least = score; best = t; }
             }
@@ -1038,10 +1099,56 @@ namespace NhdPc
                 if (holds[i] || n.Box || n.rich || n.type == 50004 || n.type == 50003 || n.type == 50030) holds[n.parent] = true;
             }
         }
+        /**
+         * Trang web tự làm ô chọn, công tắc bằng một khối thường: Windows chỉ biết là khối bấm được, không tên. Nhãn của nó là chữ đứng cạnh, như mắt người đọc.
+         * Các khối cùng cỡ xếp thành hàng ngang là nút, xếp thành cột mà không có chữ riêng bên trái là dòng của danh sách: không nhận chữ nào làm nhãn.
+         */
+        static Node Drawn(Node n, List<Node> all, List<Node> texts, List<Node> fields)
+        {
+            if (n.fw != "Chrome" || !n.canInvoke || !IsPlain(n) || n.type == 50020 || n.name != "" || n.help != "" || !n.OnPage || n.H < 14 || n.H > 90 || n.W < 16) return null;
+            int words = 0; for (int k = n.i + 1; k < all.Count && all[k].parent >= n.i; k++) { if (all[k].Press || all[k].Field) return null; if (all[k].type == 50020 && all[k].name != "" && ++words > 1) return null; }
+            bool stacked = false; foreach (var x in all) if (x != n && x.parent == n.parent && x.type == n.type && x.canInvoke && x.OnPage) { if (x.r.top == n.r.top && x.r.bottom == n.r.bottom) return null; if (x.r.left == n.r.left && x.r.right == n.r.right) stacked = true; }
+            return Beside(n, texts, fields, stacked ? 1 : 0);
+        }
+        /**
+         * Tên của khối thường trên trang web. Khối đang giữ tiêu điểm thì Chromium ghép hết chữ bên trong làm tên, thôi giữ thì tên lại mất: luôn coi là không tên.
+         * Nút "Bỏ" trong một ô của bảng: chữ ấy đã là tên của ô nên sẽ bị bỏ, và nút chỉ còn là một khối không ai biết là gì. Lấy chữ ấy làm tên nút.
+         */
+        static void Name(Node n, List<Node> all, Stopwatch asked)
+        {
+            if (n.fw != "Chrome" || !IsPlain(n) || n.type == 50020 || n.rich || n.name == "" && !n.canInvoke || n.name != "" && !n.focus) return;
+            var said = new StringBuilder(); Node only = null; int words = 0; bool more = false;
+            for (int k = n.i + 1; k < all.Count && all[k].parent >= n.i; k++) { if (all[k].Press || all[k].Field) more = true; if (all[k].name != "" && (k + 1 == all.Count || all[k + 1].parent != k)) { said.Append(' ').Append(all[k].name); only = all[k]; words++; } }
+            if (n.name != "" && Clean(said.ToString()) == n.name) n.name = ""; if (n.name != "" || n.help != "" || words > 1 || !n.canInvoke) return;
+            if (words == 0) { if (!more && n.W > 0 && n.H > 0 && asked.ElapsedMilliseconds < 120) { asked.Start(); n.name = Hidden(n); asked.Stop(); } return; }
+            for (var p = n.parent < 0 ? null : all[n.parent]; p != null && p.type != 50030; p = p.parent < 0 ? null : all[p.parent]) if (p.Item) { if (p.name == only.name) n.name = only.name; return; }
+        }
+        /** Chữ nằm trong một ô, một dòng của trang web thì Chromium không coi là điều khiển, vì tên của ô đã có nó. Hai nút "Sửa", "Xóa" chung một ô vì vậy đều không có chữ nào bên trong: hỏi thẳng từng nút. */
+        static string Hidden(Node n)
+        {
+            try { var hit = n.e.FindAllBuildCache(4, ui.CreatePropertyCondition(TYPE, 50020), bare); var b = new StringBuilder(); for (int k = 0, m = Math.Min(hit.get_Length(), 8); k < m; k++) b.Append(' ').Append(hit.GetElement(k).get_CachedName()); return Clean(b.ToString()); }
+            catch (COMException) { return ""; }
+        }
+        /**
+         * Trang web dài hơn cửa sổ: phần nằm trên hay dưới khung nhìn vẫn là của trang (far), mọi lệnh tự cuộn tới đó. Thứ trang đang giấu thì không: ngăn trượt ra ngoài mép trái hay
+         * mép phải, mục gập lại chỉ còn cao một hai điểm ảnh. pane: khung cuộn nhỏ nhất chứa nó.
+         */
+        static void Spread(List<Node> all)
+        {
+            foreach (var n in all)
+            {
+                if (n.fw != "Chrome" || n.parent < 0) continue; var up = all[n.parent]; n.pane = up.fw == "Chrome" && (up.canScroll || up.type == 50030) ? up.i : up.pane; if (!n.off || n.W <= 0 || n.H <= 0) continue;
+                for (var p = up; p != null && p.fw == "Chrome"; p = p.parent < 0 ? null : all[p.parent])
+                {
+                    if (p.W <= 0 && p.H <= 0) continue; if (p.H < 4) break; bool side = n.r.left >= p.r.right || n.r.right <= p.r.left; if (side && !p.canSide) break;
+                    if (side || p.canScroll && (n.r.top >= p.r.bottom - 2 || n.r.bottom <= p.r.top + 2)) { n.far = p.OnPage; break; }
+                }
+            }
+        }
         /** Bỏ phần không giúp gì (thanh cuộn, khung không tên, chữ lặp lại tên của nút chứa nó) và đặt nhãn cho ô không có tên. */
         static void Refine(List<Node> all)
         {
-            Frames(all); var texts = new List<Node>(); var fields = new List<Node>(); var said = new HashSet<string>(); var twin = new Dictionary<string, Node>();
+            var asked = new Stopwatch(); Spread(all); Frames(all); foreach (var n in all) if (n.Seen) Name(n, all, asked); foreach (var n in all) if (!n.Seen) Name(n, all, asked); var texts = new List<Node>(); var fields = new List<Node>(); var said = new HashSet<string>(); var twin = new Dictionary<string, Node>();
             foreach (var n in all)
             {
                 if (n.Date && !n.canValue) { n.value = n.name; n.name = ""; } if (n.Field) Nest(n, all);
@@ -1049,10 +1156,11 @@ namespace NhdPc
                 var up = n.parent < 0 ? null : all[n.parent]; if (n.type == 50016 && up != null && up.type == 50004 && up.fw == "Chrome") { up.web = true; if (up.cells == null) up.cells = new List<Node>(); up.cells.Add(n); }
                 // Danh sách của ô chọn đang đóng vẫn nằm trong cây: các mục của nó là lựa chọn của ô ấy, không phải thứ đang hiện trên cửa sổ.
                 if (n.type == 50007 && up != null) for (Node box = up, last = null; box != null && last == null; box = box.parent < 0 ? null : all[box.parent]) { if (box.type != 50003 && box.type != 50008) break; if (box.type == 50003) { last = box; if (box.expand == 1) break; n.gone = true; if (box.opts == null) box.opts = new List<string>(); if (n.name != "" && box.opts.Count < 60) box.opts.Add(n.name); if (n.selected && string.IsNullOrEmpty(box.value)) box.value = n.name; } }
-                if (n.type == 50020 && n.name != "" && n.Seen) for (int k = 0; k < 5 && up != null; k++, up = up.parent < 0 ? null : all[up.parent]) if (up.type == 50003) { if (!up.canValue && up.value == null) up.value = n.name; break; } else if (up.Item || up.Field) break;
+                if (n.type == 50020 && n.name != "" && n.OnPage) for (int k = 0; k < 5 && up != null; k++, up = up.parent < 0 ? null : all[up.parent]) if (up.type == 50003) { if (!up.canValue && up.value == null) up.value = n.name; break; } else if (up.Item || up.Field) break;
             }
-            foreach (var n in all) { if (n.type == 50020 && n.name != "" && n.Seen) { said.Add(n.name); if (letter.IsMatch(n.name) && !Within(n, all)) texts.Add(n); } else if (n.Field && n.Seen) fields.Add(n); }
+            foreach (var n in all) { if (n.type == 50020 && n.name != "" && n.OnPage) { said.Add(n.name); if (letter.IsMatch(n.name) && !Within(n, all)) texts.Add(n); } else if (n.Field && n.OnPage) fields.Add(n); }
             // Nhãn của ô trước, của bảng sau: chữ đã là nhãn của một ô thì không còn là tên của bảng nằm dưới nó.
+            var plain = texts.FindAll(delegate(Node t) { return t.fw != "Chrome" || t.canText; }); // bỏ các dòng đề mục của trang web
             var taken = new HashSet<Node>(); foreach (var f in fields) { var t = Beside(f, texts, fields); if (t != null) taken.Add(t); } var spare = texts.FindAll(delegate(Node t) { return !taken.Contains(t); });
             foreach (var n in all)
             {
@@ -1067,13 +1175,15 @@ namespace NhdPc
                     for (var p = up; p != null && !dup; p = p.parent < 0 ? null : all[p.parent]) { if (p.type == 50032 || p.type == 50030 || p.type == 50029 && Cells(all, p)) break; last = n.fw == "WPF" ? p.name.Replace("_", "") : p.name; if (p.Item || p.canSelect ? last == mine : last.Length >= mine.Length && (p.Press || p.Field || p.type == 50020) && last.Contains(mine)) dup = true; }
                     n.keep = !dup; continue;
                 }
-                n.keep = n.Field || n.Press || n.name != "" && n.type != 50033 && n.type != 50025 || n.type == 50036 || n.type == 50028 || n.type == 50008 || n.type == 50023 || n.type == 50032 || (n.canText && n.type == 50030);
+                n.keep = n.Field || n.Press || n.name != "" && n.type != 50033 && n.type != 50025 || n.type == 50036 || n.type == 50028 || n.type == 50008 || n.type == 50023 || n.type == 50032 || n.modal || n.canScroll && n.fw == "Chrome" || (n.canText && n.type == 50030);
                 if (n.keep && n.type == 50011 && n.Seen) { string key = n.name + "|" + n.r.left + "|" + n.r.top + "|" + n.W; Node was; if (twin.TryGetValue(key, out was) && was.top != n.top) was.keep = false; twin[key] = n; }
-                bool box = n.Box; if (!n.Field && !box || !n.Seen || n.label != null) continue;
+                bool box = n.Box; if (!n.Field && !box) { var by = Drawn(n, all, spare, fields); if (by != null) n.label = by.name; continue; } if (!n.OnPage || n.label != null) continue;
                 // WinForms và Win32 lấy tên ô theo thứ tự tạo điều khiển, có khi ra nhãn của ô khác: tin chữ đứng cạnh hơn.
                 bool native = n.Native, self = n.type == 50002 || n.type == 50013; if (box && native) n.name = ""; // danh sách, bảng thì tên lấy theo thứ tự ấy gần như luôn sai
-                if (self || n.name != "" && !(native && said.Contains(n.name))) continue;
-                var near = Beside(n, box ? spare : texts, fields); if (near != null && near.name != n.name) n.label = near.name; else if (n.name == "" && n.help != "") n.label = n.help;
+                // Ô trên trang web chỉ có lời nhắc vẽ mờ bên trong ("0", "09xx…") thì tên là chữ đứng cạnh; lời nhắc vẫn dùng để gọi ô được.
+                bool hint = n.fw == "Chrome" && n.type == 50004 && n.name != "" && n.name == n.help; if (self || n.name != "" && !hint && !(native && said.Contains(n.name))) continue;
+                // Bên trái bảng của trang web thường là một cột menu, không phải tên bảng.
+                var near = Beside(n, box ? spare : hint ? plain : texts, fields, box && n.fw == "Chrome" ? 2 : 0); if (near != null && near.name != n.name) n.label = near.name; else if (n.name == "" && n.help != "") n.label = n.help;
             }
         }
 
@@ -1093,7 +1203,7 @@ namespace NhdPc
             // Điều khiển đã mất: có khi BuildUpdatedCache báo ngay, có khi vẫn trả về một phần tử mà đọc thuộc tính nào cũng lỗi.
             Node x = null; try { x = Make(n.e.BuildUpdatedCache(one)); } catch (COMException) { if (n.rich) try { x = Heir(n); } catch (COMException) { } }
             if (x == null) throw new Exception("STALE: điều khiển này không còn trên cửa sổ.");
-            x.host = n.host; x.top = n.top; x.i = n.i; x.parent = n.parent; x.label = n.label; if (n.name == "" && x.Box && x.Native) x.name = ""; return x;
+            x.host = n.host; x.top = n.top; x.i = n.i; x.parent = n.parent; x.label = n.label; x.far = n.far && x.off; x.moved = n.moved; if (n.name == "" && x.Box && x.Native) x.name = ""; return x;
         }
         /** Trang web dựng lại khung soạn thành một khung khác: Zalo làm vậy mỗi lần xuống dòng. Khung thay nó có cùng mã (hay cùng kiểu) và nằm chồng lên chỗ cũ. */
         static Node Heir(Node n)
@@ -1168,13 +1278,19 @@ namespace NhdPc
         }
         public static bool Vanished(Exception x) { var c = x as COMException; uint code = c == null ? 0 : (uint)c.ErrorCode; return code == 0x80040201 || code == 0x800706BA || code == 0x800706BE || code == 0x80010108 || code == 0x80004005; }
 
-        static IntPtr Deepest(IntPtr top, int x, int y)
+        static IntPtr Down(IntPtr h, int x, int y, uint skip)
         {
-            IntPtr h = top;
-            for (int i = 0; i < 40; i++) { var p = new POINT(); p.x = x; p.y = y; Win.ScreenToClient(h, ref p); var c = Win.ChildWindowFromPointEx(h, p, 7); if (c == IntPtr.Zero || c == h) break; h = c; }
+            for (int i = 0; i < 40; i++) { var p = new POINT(); p.x = x; p.y = y; Win.ScreenToClient(h, ref p); var c = Win.ChildWindowFromPointEx(h, p, skip); if (c == IntPtr.Zero || c == h) break; h = c; }
             return h;
         }
-        static readonly Dictionary<IntPtr, long> pressed = new Dictionary<IntPtr, long>();
+        static bool IsPage(IntPtr h) { return Win.Class(h).StartsWith("Chrome_"); }
+        static IntPtr Deepest(IntPtr top, int x, int y)
+        {
+            IntPtr h = Down(top, x, y, 7); if (IsPage(h) || !Win.Web(h)) return h;
+            // Khung chứa trang web trong một cửa sổ thường (WebView2) khai là để chuột đi xuyên qua, nên vừa bị bỏ qua. Bấm vào cửa sổ ngoài thì trang không nhận được gì mà cũng không ai báo lỗi.
+            IntPtr page = Down(h, x, y, 3); if (Win.Class(page) == "Chrome_RenderWidgetHostHWND") page = Win.GetParent(page); return IsPage(page) ? page : h;
+        }
+        static readonly Dictionary<IntPtr, long> pressed = new Dictionary<IntPtr, long>(); static POINT tapped;
         /** WPF còn hỏi nút chuột có đang được giữ không: đặt trạng thái phím của luồng ấy đúng trong lúc nó xử lý cú nhấn. Gửi thẳng để chuột thật của người dùng không chen vào giữa. */
         static void Press(IntPtr top, IntPtr h, int at, uint down, uint up, uint dbl, int key, bool twice)
         {
@@ -1198,7 +1314,7 @@ namespace NhdPc
             Stage.Wake(top);
             IntPtr h = Deepest(top, x, y); var p = new POINT(); p.x = x; p.y = y; Win.ScreenToClient(h, ref p); int at = p.y << 16 | p.x & 0xffff;
             uint down = right ? 0x204u : 0x201u, up = right ? 0x205u : 0x202u, dbl = right ? 0x206u : 0x203u; int key = right ? 2 : 1;
-            if (IsWpf(top))
+            if (IsWpf(top) && !IsPage(h))
             {
                 for (int i = 0; i < 4; i++) using (var l = Lift.Under(top, x, y))
                     {
@@ -1207,19 +1323,71 @@ namespace NhdPc
                     }
                 throw new Exception("BUSY: ứng dụng này chỉ nhận cú bấm khi con trỏ thật đứng yên, mà người dùng đang dùng chuột. Chưa bấm gì, thử lại sau.");
             }
-            using (!IsForms(top) ? null : twice && AsksCursor(h) ? Lift.Under(top, x, y) : Lift.Aside(top, x, y))
+            // Trang web tự đếm: hai cú bấm vào cùng một chỗ trong nửa giây là bấm đúp, mà ở đây là hai lệnh riêng.
+            if (IsPage(h)) { long was, wait = 0; lock (pressed) if (pressed.TryGetValue(h, out was) && Math.Abs(tapped.x - x) < 6 && Math.Abs(tapped.y - y) < 6) wait = 560 - (Stopwatch.GetTimestamp() - was) * 1000 / Stopwatch.Frequency; if (wait > 0) Thread.Sleep((int)wait); }
+            using (!IsForms(top) || IsPage(h) ? null : twice && AsksCursor(h) ? Lift.Under(top, x, y) : Lift.Aside(top, x, y))
             {
                 Win.Post(h, 0x200, 0, at); Win.Post(h, down, key, at); Win.Post(h, up, 0, at);
                 if (twice) { Win.Post(h, dbl, key, at); Win.Post(h, up, 0, at); }
                 Win.Flush(h, twice ? 5 : 3);
             }
+            if (IsPage(h)) lock (pressed) { if (pressed.Count > 100) pressed.Clear(); pressed[h] = Stopwatch.GetTimestamp(); tapped.x = x; tapped.y = y; }
+        }
+        static RECT Cut(RECT a, RECT b) { a.left = Math.Max(a.left, b.left); a.top = Math.Max(a.top, b.top); a.right = Math.Min(a.right, b.right); a.bottom = Math.Min(a.bottom, b.bottom); return a; }
+        /** Điều khiển ấy lúc này. Trang vừa cuộn (moved) thì mọi chỗ đã đọc trước đó đều xê đi. */
+        static Node Now(Node a, bool moved) { if (moved) try { return Ui.Fresh(a); } catch (Exception) { } return a; }
+        /** Phần nhìn thấy được trên trang web. Dòng cuối của danh sách hay chỉ ló ra một nửa mà giữa dòng đã nằm dưới mép khung, dòng đầu thì khuất sau hàng tiêu đề bám ở đỉnh: bấm vào đó là trúng thứ khác. */
+        public static RECT Shown(Node n, Snap from)
+        {
+            var r = n.r; if (from == null || n.fw != "Chrome") return r;
+            for (int p = from.nodes[n.i].parent; p >= 0; p = from.nodes[p].parent)
+            {
+                var a = from.nodes[p]; if (a.fw == "Chrome" && (a.canScroll || a.type == 50030)) r = Cut(r, Now(a, n.moved).r); if (!a.Box || n.head) continue;
+                for (int k = p + 1; k < from.nodes.Count && from.nodes[k].parent >= p; k++) { if (!from.nodes[k].head) continue; var h = Now(from.nodes[k], n.moved); if (h.Seen && h.r.top <= r.top && h.r.bottom > r.top && h.r.left < r.right && h.r.right > r.left) r.top = h.r.bottom; }
+            }
+            return r;
+        }
+        /** Khung cuộn của trang web đi được tất cả bao nhiêu điểm ảnh. Chromium tính phần trăm theo phần khung đang nhìn thấy. */
+        public static double Range(Node n, IScroll roll, Snap from) { var see = Shown(n, from); double page = roll.get_CurrentVerticalViewSize(); return page > 0 && see.bottom > see.top ? (see.bottom - see.top) * (100 / page - 1) : 0; }
+        /** Cuộn khung của trang web tới đúng phần trăm ấy. */
+        public static void Roll(Node n, IScroll roll, double spot, Snap from) { double tall = Range(n, roll, from); Go(roll, Math.Max(0, Math.Min(100, spot)), tall > 0 ? 150 / tall : 0.1, false); }
+        /**
+         * Đặt thẳng chỗ cuộn rồi chờ trang báo đã tới nơi, lệch chưa quá near: trang làm việc này ở tiến trình khác, hỏi ngay thì vẫn ra chỗ cũ, và trang không phải vẽ gì thêm thì hai lần báo
+         * cách nhau tới nửa giây. Có trang tự hút về mép của mục gần nhất: đã nhích rồi đứng yên cũng là tới.
+         */
+        static void Go(IScroll roll, double to, double near, bool side)
+        {
+            Func<double> where = delegate { return side ? roll.get_CurrentHorizontalScrollPercent() : roll.get_CurrentVerticalScrollPercent(); };
+            double old = where(), now = old; roll.SetScrollPercent(side ? to : -1, side ? -1 : to); long since = 0;
+            for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < 1000; Thread.Sleep(4))
+            {
+                double at = where(); if (Math.Abs(at - to) <= near) return;
+                if (at != now) { now = at; since = sw.ElapsedMilliseconds; } else if (now != old && sw.ElapsedMilliseconds - since > 120) return;
+            }
+        }
+        static readonly Dictionary<IntPtr, long> acted = new Dictionary<IntPtr, long>();
+        /** Vừa làm một việc có thể khiến trang web trong cửa sổ này đổi. */
+        public static void Did(IntPtr main) { lock (acted) { if (acted.Count > 200) acted.Clear(); acted[main] = Stopwatch.GetTimestamp(); } }
+        /**
+         * Menu trượt xuống, hộp thoại trượt vào, một phần mở ra từ từ: Chromium đợi trượt xong mới kể chỗ đứng mới, chậm nhất chừng 600 ms sau lệnh trước (đo trên hiệu ứng 320 ms).
+         * Trước lúc ấy thì chỗ đọc được là chỗ cũ, bấm chuột vào đó là trúng thứ nằm cạnh.
+         */
+        static Node Calm(Node n, IntPtr main)
+        {
+            long at; if (n.fw != "Chrome") return n; lock (acted) if (!acted.TryGetValue(main, out at)) return n;
+            double left = 600 - (Stopwatch.GetTimestamp() - at) * 1000.0 / Stopwatch.Frequency; if (left <= 0) return n; Thread.Sleep((int)left + 1); return Ui.Fresh(n);
         }
         static void Mouse(Node n, IntPtr main, bool right, bool twice, Snap from)
         {
+            n = Calm(n, main);
             if (n.W <= 0 || n.H <= 0) throw new Exception("HIDDEN: điều khiển này không có chỗ trên cửa sổ để bấm.");
-            int x = (n.r.left + n.r.right) / 2, y = (n.r.top + n.r.bottom) / 2;
+            // Phần trang đang gập lại hay nằm ngoài lề vẫn có chỗ đứng, mà bấm vào chỗ ấy là trúng thứ khác đang hiện ở đó.
+            if (n.fw == "Chrome" && n.off) throw new Exception("HIDDEN: trang đang giấu chỗ này (phần gập lại hay thẻ khác). Mở phần chứa nó ra rồi bấm.");
+            var see = Shown(n, from); if (see.right - see.left < 4 || see.bottom - see.top < 4) { n = Bring(n, from); see = Shown(n, from); if (see.right - see.left < 4 || see.bottom - see.top < 4) see = n.r; }
+            int x = (see.left + see.right) / 2, y = (see.top + see.bottom) / 2;
             // Một dòng của cây, của danh sách rộng hết khung nhưng có khi chỉ phần chữ mới nhận cú bấm: bấm vào chữ.
-            if (n.Item && from != null) { var old = from.nodes[n.i]; foreach (var t in from.nodes) if (t.i > n.i && t.type == 50020 && t.name != "" && t.Seen) { int p = t.parent; while (p > n.i) p = from.nodes[p].parent; if (p == n.i && t.r.right <= old.r.right + 2) { x = n.r.left + (t.r.left + t.r.right) / 2 - old.r.left; y = n.r.top + (t.r.top + t.r.bottom) / 2 - old.r.top; } break; } }
+            if (n.Item && from != null) { var old = from.nodes[n.i]; foreach (var t in from.nodes) if (t.i > n.i && t.type == 50020 && t.name != "" && t.OnPage) { int p = t.parent; while (p > n.i) p = from.nodes[p].parent; if (p == n.i && t.r.right <= old.r.right + 2) { x = n.r.left + (t.r.left + t.r.right) / 2 - old.r.left; y = n.r.top + (t.r.top + t.r.bottom) / 2 - old.r.top; } break; } }
+            if (n.fw == "Chrome") { x = Math.Max(see.left + 1, Math.Min(see.right - 2, x)); y = Math.Max(see.top + 1, Math.Min(see.bottom - 2, y)); }
             // Menu còn mở có thể đang che chỗ này: gửi thẳng tới cửa sổ chứa điều khiển, đừng bấm trúng thứ nằm đè lên. Riêng mục menu thì chính nó nằm đè lên.
             IntPtr top = n.type != 50011 && n.top != IntPtr.Zero && Win.IsWindow(n.top) && Win.IsWindowVisible(n.top) ? n.top : Top.At(main, x, y).h;
             Mouse(top, x, y, right, twice);
@@ -1231,20 +1399,67 @@ namespace NhdPc
             Node m; lock (shown) { if (!shown.TryGetValue(main, out m)) return; shown.Remove(main); }
             try { var x = Ui.Pattern<IExpand>(m, 10005); if (x != null && x.get_CurrentExpandCollapseState() == 1) Run(main, delegate { x.Collapse(); }); } catch (Exception) { }
         }
-        static Node Reach(Node n)
+        /** Cuộn khung p để đoạn a..b, đang nằm ngoài phần nhìn thấy c..d của nó, vào giữa. Trả về false khi khỏi cuộn hay không cuộn thêm được. */
+        static bool Put(Node p, int a, int b, int c, int d, bool side)
         {
-            if (n.Seen) return n;
-            var s = Ui.Pattern<IScrollItem>(n, 10017); if (s != null) try { s.ScrollIntoView(); Thread.Sleep(40); n = Ui.Fresh(n); } catch (COMException) { }
+            if (d - c < 8 || a >= c && b <= d || a <= c && b >= d) return false; var roll = Ui.Pattern<IScroll>(p, 10004); if (roll == null) return false;
+            double page = side ? roll.get_CurrentHorizontalViewSize() : roll.get_CurrentVerticalViewSize(), at = side ? roll.get_CurrentHorizontalScrollPercent() : roll.get_CurrentVerticalScrollPercent(); if (!(page > 0 && page < 100) || at < 0) return false;
+            double tall = (d - c) * (100 / page - 1), to = Math.Max(0, Math.Min(100, at + 100 * (b - a > d - c ? a - c : (a + b - c - d) / 2.0) / tall)); if (Math.Abs(to - at) * tall < 100) return false;
+            Go(roll, to, 150 / tall, side); return true;
+        }
+        /**
+         * Đưa điều khiển của trang web vào khung nhìn bằng cách đặt thẳng từng khung cuộn chứa nó, khung ngoài trước. Lệnh cuộn sẵn có của UI Automation thì ở trang cuộn mượt mất hơn một giây
+         * mới tới nơi, giữa chừng chỗ đứng cứ xê đi; đặt thẳng thì tới ngay.
+         */
+        static Node Slide(Node n, Snap from)
+        {
+            var ups = new List<Node>(); for (int p = from.nodes[n.i].parent; p >= 0; p = from.nodes[p].parent) { var a = from.nodes[p]; if (a.fw == "Chrome" && (a.canScroll || a.canSide)) ups.Insert(0, a); }
+            for (int k = 0, turn = 0; k < ups.Count && turn < 12; k++, turn++)
+            {
+                var p = Now(ups[k], true); p.moved = true; var see = Shown(p, from); n = Ui.Fresh(n); var r = n.r;
+                // Còn nằm ngoài khung cuộn bên trong thì đưa cả khung ấy vào trước.
+                if (k + 1 < ups.Count) { var into = Now(ups[k + 1], true).r; if (r.top >= into.bottom || r.bottom <= into.top || r.left >= into.right || r.right <= into.left) r = into; }
+                bool a = p.canScroll && Put(p, r.top, r.bottom, see.top, see.bottom, false), b = p.canSide && Put(p, r.left, r.right, see.left, see.right, true);
+                // Khung trong vừa cuộn thì chỗ của điều khiển đã khác: xem lại từ khung ngoài cùng.
+                if ((a || b) && k > 0) k = -1;
+            }
+            n = Ui.Fresh(n); n.moved = true; return n;
+        }
+        /** Cuộn cho điều khiển này hiện ra. Trang web mà không tự đặt được chỗ cuộn thì nhờ lệnh sẵn có, rồi chờ nó đứng yên: trang cuộn mượt cứ nửa giây mới kể lại chỗ đứng một lần. */
+        public static Node Bring(Node n, Snap from = null)
+        {
+            try
+            {
+                if (n.fw == "Chrome" && from != null) { n = Slide(n, from); if (n.Seen) return n; }
+                var s = Ui.Pattern<IScrollItem>(n, 10017); if (s == null) return n; bool far = n.far;
+                s.ScrollIntoView(); Thread.Sleep(40); n = Ui.Fresh(n); n.moved = true; if (n.fw != "Chrome") return n;
+                for (int i = 0, still = 0; i < 100 && still < (n.Seen ? 28 : far ? 40 : 5); i++) { Thread.Sleep(20); var now = Ui.Fresh(n); still = now.r.top == n.r.top && now.r.left == n.r.left ? still + 1 : 0; n = now; }
+            }
+            catch (COMException) { }
+            return n;
+        }
+        /** Danh sách trên trang web dùng lại khối cũ cho dòng mới: cuộn tới nơi thì khối này có khi đã mang dòng khác. So dòng chữ đầu tiên bên trong nó. */
+        static void Same(Node n, Snap from)
+        {
+            foreach (var t in from.nodes)
+            {
+                if (t.i < n.i) continue; int p = t.i; while (p > n.i) p = from.nodes[p].parent; if (p != n.i) return; if (t.type != 50020 || t.name == "") continue;
+                string now = Ui.Fresh(t).name; if (now != t.name) throw new Exception("STALE: trang vừa đặt \"" + (now.Length > 60 ? now.Substring(0, 60) : now) + "\" vào chỗ này."); return;
+            }
+        }
+        static Node Reach(Node n, IntPtr main, Snap from)
+        {
+            if (n.Seen) return n; n = Calm(n, main); if (n.Seen) return n; n = Bring(n, from); if (n.fw == "Chrome" && n.Seen && !n.Field && from != null) Same(n, from);
             // Menu vừa bung mà ứng dụng đang bận: mục đã có nhưng chưa vẽ ra.
             for (int i = 0; i < 60 && n.type == 50011 && !n.Seen; i++) { Thread.Sleep(25); n = Ui.Fresh(n); }
             return n;
         }
 
-        /** Khối này là một mục: chỉ có một dòng chữ, hoặc cạnh nó còn những khối bấm được cùng cỡ. */
-        static bool One(Node a, Snap s)
+        /** Khối này là một mục: chỉ có một dòng chữ. Nhiều dòng thì không biết trang xem khối là một thẻ hay là cả một menu, bấm chuột đúng vào dòng chữ thì trường hợp nào cũng đúng. Chữ nằm ngoài khung của khối thì thuộc ngăn mà khối ấy vừa thả xuống, không phải là khối ấy. */
+        static bool One(Node a, Node n, Snap s)
         {
-            if (a.type != 50026 && a.type != 50025 && a.type != 50033) return true; int text = 0; foreach (var x in s.nodes) if (x.i > a.i && x.type == 50020 && x.name != "") { int p = x.parent; while (p > a.i) p = s.nodes[p].parent; if (p != a.i) break; text++; } if (text <= 1) return true;
-            foreach (var x in s.nodes) if (x != a && x.parent == a.parent && x.type == a.type && x.canInvoke && (x.r.left == a.r.left && x.r.right == a.r.right || x.r.top == a.r.top && x.r.bottom == a.r.bottom)) return true; return false;
+            int cx = (n.r.left + n.r.right) / 2, cy = (n.r.top + n.r.bottom) / 2; if (cx < a.r.left || cx >= a.r.right || cy < a.r.top || cy >= a.r.bottom) return false;
+            if (a.type != 50026 && a.type != 50025 && a.type != 50033) return true; int text = 0; foreach (var x in s.nodes) if (x.i > a.i && x.type == 50020 && x.name != "") { int p = x.parent; while (p > a.i) p = s.nodes[p].parent; if (p != a.i) break; if (++text > 1) return false; } return true;
         }
         /** Bấm vào chữ nằm trong một dòng, một nút của WPF hay UWP: bấm chính dòng ấy, nút ấy. */
         static string Around(Node n, Snap s, IntPtr main)
@@ -1254,7 +1469,7 @@ namespace NhdPc
                 var a = s.nodes[p]; if (a.type == 50032 || a.type == 50030 || a.type == 50008 || a.type == 50028 || a.type == 50023 || a.type == 50036 || a.type == 50003) return null;
                 if (!a.canSelect && !a.canInvoke && !a.canToggle) continue;
                 // Trang web hay gắn lệnh bấm vào khối bao nhiều mục rồi xem người dùng bấm trúng mục nào: khối như vậy thì phải bấm đúng vào dòng chữ.
-                if (n.fw == "Chrome" && !One(a, s)) return null; a = Ui.Fresh(a); if (!a.enabled) throw new Exception("DISABLED: điều khiển này đang bị khóa.");
+                if (n.fw == "Chrome" && !One(a, s.nodes[n.i], s)) return null; a = Ui.Fresh(a); if (!a.enabled) throw new Exception("DISABLED: điều khiển này đang bị khóa.");
                 if (a.canSelect) try { Ui.Pattern<ISelItem>(a, 10010).Select(); return "select"; } catch (COMException) { continue; }
                 return Click(a, "", main);
             }
@@ -1263,7 +1478,7 @@ namespace NhdPc
 
         public static string Click(Node n, string how, IntPtr main, Snap from = null)
         {
-            n = Reach(n); if (how == "" && from != null && !n.Press && !n.Field && !n.Native) { string done = Around(n, from, main); if (done != null) return done; }
+            n = Reach(n, main, from); if (how == "" && from != null && !n.Press && !n.Field && !n.Native) { string done = Around(n, from, main); if (done != null) return done; }
             if (how == "open" || how == "shut") { if (!n.canExpand) throw new Exception("NOTOPEN: mục này không mở ra được."); if (n.expand != (how == "open" ? 1 : 0)) Run(main, delegate { var x = Ui.Pattern<IExpand>(n, 10005); if (how == "open") x.Expand(); else x.Collapse(); });
                 // Trang web gắn lệnh mở vào cú bấm thật thì yêu cầu mở của UI Automation không có tác dụng.
                 if (n.fw == "Chrome" && n.expand != (how == "open" ? 1 : 0)) { bool did = false; for (int i = 0; i < 12 && !did; i++) { Thread.Sleep(20); try { did = Ui.Fresh(n).expand == (how == "open" ? 1 : 0); } catch (Exception) { did = true; } } if (!did) Mouse(n, main, false, false, from); }
@@ -1272,7 +1487,7 @@ namespace NhdPc
             // WinForms và Win32 nhận yêu cầu mở menu, không báo lỗi mà cũng không mở gì.
             if (how == "right") { if (!n.Native) try { n.e.ShowContextMenu(); return "menu"; } catch (COMException) { } Mouse(n, main, true, false, from); return "mouse"; }
             // Với điều khiển Win32, Invoke và lệnh mặc định có khi không làm gì, có khi tự di con trỏ thật tới đó mà bấm: luôn gửi thông điệp.
-            if (how == "double") { if (n.Item && n.canInvoke && !n.Native) { Run(main, delegate { Ui.Pattern<IInvoke>(n, 10000).Invoke(); }); return "invoke"; } Mouse(n, main, false, true, from); return "mouse"; }
+            if (how == "double") { if (n.Item && n.canInvoke && !n.Native && n.fw != "Chrome") { Run(main, delegate { Ui.Pattern<IInvoke>(n, 10000).Invoke(); }); return "invoke"; } Mouse(n, main, false, true, from); return "mouse"; }
             // WinForms và Win32 chạy lệnh Invoke ngay trong lượt gọi: hộp thoại mở ra là mọi lượt đọc sau đều kẹt. Gửi thông điệp thì giống cú bấm thật.
             if (n.Native)
             {
@@ -1286,7 +1501,8 @@ namespace NhdPc
             if (n.canToggle) { Run(main, delegate { Ui.Pattern<IToggle>(n, 10015).Toggle(); }); return "toggle"; }
             if (n.canExpand) { Run(main, delegate { var x = Ui.Pattern<IExpand>(n, 10005); if (n.expand == 0) x.Expand(); else x.Collapse(); }); return "expand"; }
             if (n.canSelect) { Run(main, delegate { Ui.Pattern<ISelItem>(n, 10010).Select(); }); return "select"; }
-            if (!n.Native && Ui.Action(n) != "") { Run(main, delegate { Ui.Pattern<ILegacy>(n, 10018).DoDefaultAction(); }); return "default"; }
+            // Trên trang web, chỗ không tự nhận cú bấm (một mục của danh sách thả xuống, một dòng chữ trong menu) thì lệnh mặc định là bấm vào khối chứa nó: trang xem người dùng bấm trúng mục nào nên chẳng chọn gì. Bấm chuột đúng vào chỗ ấy.
+            if (!n.Native && (n.fw != "Chrome" || !n.Seen) && Ui.Action(n) != "") { Run(main, delegate { Ui.Pattern<ILegacy>(n, 10018).DoDefaultAction(); }); return "default"; }
             Mouse(n, main, false, false, from); return "mouse";
         }
 
@@ -1615,10 +1831,10 @@ namespace NhdPc
             for (int i = 0; i < a.Count; i++) if (a[i] != b[b.Count - a.Count + i]) return false; return true;
         }
 
-        public static string Set(Node n, string value, IntPtr main)
+        public static string Set(Node n, string value, IntPtr main, Snap from = null)
         {
             if (n.pwd) throw new Exception("CREDENTIAL_BLOCKED: ô mật khẩu chỉ người dùng tự nhập.");
-            n = Reach(n); string cls = n.hwnd == IntPtr.Zero ? "" : Win.Class(n.hwnd);
+            n = Reach(n, main, from); string cls = n.hwnd == IntPtr.Zero ? "" : Win.Class(n.hwnd);
             if (n.canToggle || n.type == 50013)
             {
                 bool on = Regex.IsMatch(Fold(value), "^(true|on|checked|yes|1|bat|co)$"); if (!on && !Regex.IsMatch(Fold(value), "^(false|off|unchecked|no|0|tat|khong)$")) throw new Exception("SWITCH: đây là ô bật tắt, chỉ nhận true hoặc false.");
@@ -2404,7 +2620,7 @@ namespace NhdPc
                             if (!run.Patient(ms)) throw new Exception("OPEN: đã chạy \"" + file + "\" nhưng sau " + sw.ElapsedMilliseconds / 1000 + " giây chưa thấy cửa sổ nào chắc chắn là của nó" + (run.Over ? "." : ", nó vẫn đang chạy.") + run.Maybe(before)); Thread.Sleep(30); found = run.Find(before, hold.came, out old);
                         }
                         // Trang của Chromium chưa dựng xong mà đã bị che thì nó dừng luôn: giữ cho nó nghĩ mình đang hiện tới khi có trang.
-                        Pulse.Watch(found.pid); if (found.cls.StartsWith("Chrome_WidgetWin") && !old) { hold.Check(); using (Lift.Show(found.h)) Ui.Web(found.h, 6000); } else Pulse.Settle(found.pid, 120, 200, 2500);
+                        Pulse.Watch(found.h, found.pid); if (found.cls.StartsWith("Chrome_WidgetWin") && !old) { hold.Check(); using (Lift.Show(found.h)) Ui.Web(found.h, 6000); } else { Pulse.Settle(found.pid, 120, 200, 2500); if (!old) Ui.Inner(found.h, found.pid, 6000); }
                     }
                 }
                 finally { run.Ended(found); if (x.process != IntPtr.Zero) Win.CloseHandle(x.process); }
@@ -2486,13 +2702,18 @@ namespace NhdPc
         {
             var d = new Dictionary<string, object> { { "i", n.i }, { "t", n.head ? "headeritem" : TypeName(n.type) } }; if (parent >= 0) d["p"] = parent;
             if (n.name != "") d["n"] = n.name.Length > 600 ? n.name.Substring(0, 600) : n.name; if (n.name.Length > 600) d["nl"] = n.name.Length;
-            if (n.label != null) d["l"] = n.label; if (n.help != "" && n.help != n.name && !n.help.StartsWith("DataGridView")) d["help"] = n.help.Length > 160 ? n.help.Substring(0, 160) : n.help; if (n.aid != "" && !(n.aid[0] >= '0' && n.aid[0] <= '9')) d["id"] = n.aid; else if (n.aid.Length > 0 && n.aid.Length < 6) d["id"] = n.aid;
+            if (n.label != null) d["l"] = n.label; if (n.modal && n.Seen) d["modal"] = true; if (n.label != null && !n.Field && !n.Box && n.cls != "") d["cls"] = n.cls.Length > 80 ? n.cls.Substring(0, 80) : n.cls; if (n.help != "" && n.help != n.name && !n.help.StartsWith("DataGridView")) d["help"] = n.help.Length > 160 ? n.help.Substring(0, 160) : n.help; if (n.aid != "" && !(n.aid[0] >= '0' && n.aid[0] <= '9')) d["id"] = n.aid; else if (n.aid.Length > 0 && n.aid.Length < 6) d["id"] = n.aid;
             if ((n.canValue || n.Date || n.rich || n.type == 50003) && !n.pwd && !string.IsNullOrEmpty(n.value)) { d["v"] = n.value.Length > 1000 ? n.value.Substring(0, 1000) : n.value; if (n.value.Length > 1000) d["vl"] = n.value.Length; }
             if (n.canRange && !(n.canValue && !string.IsNullOrEmpty(n.value))) d["v"] = n.range;
-            if (n.Date) d["date"] = Act.Iso(n); else if (n.cls == "DatePicker") d["date"] = Act.Iso(n).Split(' ')[0]; else if (n.web) d["date"] = Act.WebIso(n.cells); if (n.type == 50003 && n.Seen) { var o = n.hwnd != IntPtr.Zero ? Act.Few(n.hwnd, 60) : null; if (o == null && n.opts != null && n.opts.Count < 60) o = n.opts; if (o != null) d["opts"] = o; }
+            if (n.Date) d["date"] = Act.Iso(n); else if (n.cls == "DatePicker") d["date"] = Act.Iso(n).Split(' ')[0]; else if (n.web) d["date"] = Act.WebIso(n.cells); if (n.type == 50003 && n.OnPage) { var o = n.hwnd != IntPtr.Zero ? Act.Few(n.hwnd, 60) : null; if (o == null && n.opts != null && n.opts.Count < 60) o = n.opts; if (o != null) d["opts"] = o; }
             string can = (n.canInvoke ? "i" : "") + (n.canToggle ? "t" : "") + (n.canSelect ? "s" : "") + (n.canExpand ? "e" : "") + (n.canValue && !n.ro ? "v" : "") + (n.canRange ? "r" : "") + (n.canText ? "x" : "") + (n.canScroll ? "c" : ""); if (can != "") d["can"] = can;
             if (n.canToggle) d["on"] = n.toggle == 1; else if (n.type == 50013) d["on"] = n.selected; else if (n.selected) d["sel"] = true; if (n.canExpand) d["open"] = n.expand == 1;
-            if (n.rich) d["rich"] = true; if (!n.enabled) d["dis"] = true; if (n.off) d["off"] = true; if (n.pwd) d["pwd"] = true; if (n.focus) d["foc"] = true; if (n.Box && n.Native) { d["all"] = true; long rows = n.type == 50023 || n.hwnd == IntPtr.Zero ? 0 : Win.Count(n.hwnd); if (rows > 0) d["count"] = rows; } else if (n.Box && n.canScroll && n.Seen && Ui.More(n)) d["more"] = true; if (n.Field) d["f"] = true; if (n.Press) d["b"] = true;
+            if (n.rich) d["rich"] = true; if (!n.enabled) d["dis"] = true; if (n.off) d["off"] = true; if (n.far) d["far"] = true; if (n.pwd) d["pwd"] = true; if (n.focus) d["foc"] = true; if (n.Box && n.Native) { d["all"] = true; long rows = n.type == 50023 || n.hwnd == IntPtr.Zero ? 0 : Win.Count(n.hwnd); if (rows > 0) d["count"] = rows; } else if (n.canScroll && (n.Box ? n.OnPage : n.Seen && n.fw == "Chrome"))
+            {
+                // pg: phần đang hiện chiếm bao nhiêu phần trăm của tất cả, at: đang ở phần trăm nào. Khung nằm ngoài khung nhìn của trang thì Chromium không tính được.
+                double at = 0, part = n.far ? 0 : Ui.Part(n, out at); if (part < 99.9) { if (n.Box) d["more"] = true; if (part > 0) { d["pg"] = Math.Round(part, 6); if (n.fw == "Chrome") d["at"] = Math.Round(at, 6); } }
+            }
+            if (n.Field) d["f"] = true; if (n.Press) d["b"] = true;
             d["r"] = new[] { n.r.left, n.r.top, n.W, n.H }; if (n.fw == "Chrome") d["web"] = true; if (n.top != IntPtr.Zero) d["w"] = n.top.ToInt64(); return d;
         }
         /**
@@ -2524,10 +2745,11 @@ namespace NhdPc
         }
         static Dictionary<string, object> View(Snap s)
         {
-            var list = new List<object>(); var near = new int[s.nodes.Count];
-            foreach (var n in s.nodes) { int up = n.parent < 0 ? -1 : s.nodes[n.parent].keep ? n.parent : near[n.parent]; near[n.i] = up; if (n.keep) list.Add(View(n, up)); }
+            // ups: khung chứa của từng điều khiển, kể cả những khung không tên đã bỏ khỏi danh sách. Cần nó mới biết một nút thuộc dòng nào, khối nào.
+            var list = new List<object>(); var near = new int[s.nodes.Count]; var ups = new int[s.nodes.Count];
+            foreach (var n in s.nodes) { int up = n.parent < 0 ? -1 : s.nodes[n.parent].keep ? n.parent : near[n.parent]; near[n.i] = up; ups[n.i] = n.parent; if (n.keep) list.Add(View(n, up)); }
             var tops = new List<object>(); foreach (var t in s.tops) tops.Add(new Dictionary<string, object> { { "w", t.h.ToInt64() }, { "title", t.title }, { "cls", t.cls }, { "enabled", t.enabled }, { "main", t.h == s.main } });
-            var main = new Top(s.main); return new Dictionary<string, object> { { "id", s.id }, { "w", s.main.ToInt64() }, { "title", main.title }, { "app", main.App }, { "tops", tops }, { "nodes", list }, { "total", s.nodes.Count }, { "blank", Blank(s) }, { "cut", s.cut }, { "modal", s.modal }, { "ms", s.ms } };
+            var main = new Top(s.main); return new Dictionary<string, object> { { "id", s.id }, { "w", s.main.ToInt64() }, { "title", main.title }, { "app", main.App }, { "tops", tops }, { "nodes", list }, { "ups", ups }, { "total", s.nodes.Count }, { "blank", Blank(s) }, { "cut", s.cut }, { "modal", s.modal }, { "ms", s.ms } };
         }
 
         /** Người dùng đang gõ, đang bấm trong chính cửa sổ này thì đợi họ xong, không giành. */
@@ -2544,7 +2766,7 @@ namespace NhdPc
             foreach (object w in want)
             {
                 var d = w as Dictionary<string, object>; string t = d == null ? Ui.Clean(w.ToString()) : null; Regex re = d == null ? null : new Regex(Str(d, "re"), Str(d, "flags").Contains("i") ? RegexOptions.IgnoreCase : RegexOptions.None);
-                foreach (var n in s.nodes) { if (n.off && !n.Field) continue; foreach (string x in new[] { n.name, n.value }) if (!string.IsNullOrEmpty(x) && (re != null ? re.IsMatch(x) : (x == n.name ? x : Ui.Clean(x)).Normalize().Contains(t.Normalize()))) return true; }
+                foreach (var n in s.nodes) { if (n.off && !n.far && !n.Field) continue; foreach (string x in new[] { n.name, n.value }) if (!string.IsNullOrEmpty(x) && (re != null ? re.IsMatch(x) : (x == n.name ? x : Ui.Clean(x)).Normalize().Contains(t.Normalize()))) return true; }
             }
             return false;
         }
@@ -2558,7 +2780,22 @@ namespace NhdPc
             public static string First(string title) { return Regex.Split(title ?? "", @"\s+-\s+")[0].Trim(); }
             public static bool Within(long since, int seconds) { return (Stopwatch.GetTimestamp() - since) / Stopwatch.Frequency < seconds; }
         }
-        static readonly Dictionary<IntPtr, Past> before = new Dictionary<IntPtr, Past>();
+        static readonly Dictionary<IntPtr, Past> before = new Dictionary<IntPtr, Past>(); static readonly Dictionary<IntPtr, IntPtr> raised = new Dictionary<IntPtr, IntPtr>();
+        /**
+         * Hộp hỏi không thuộc cửa sổ nào mà hiện ra ngay sau một lệnh làm trên cửa sổ này: phần mềm viết bằng Python hay gọi hộp hỏi của Windows từ một luồng riêng, nên cửa sổ chính không bị khóa.
+         * Nó đang chờ trả lời thì ứng dụng cũng đang chờ. File Explorer thì không kể: hộp Properties của nó là do người dùng mở.
+         */
+        internal static bool Raised(IntPtr main, Top t)
+        {
+            if (t.cls != "#32770" || t.owner != IntPtr.Zero) return false;
+            lock (before)
+            {
+                IntPtr by; if (raised.TryGetValue(t.h, out by)) return by == main; Past p; if (!before.TryGetValue(main, out p) || p.pid != t.pid || p.cls == "CabinetWClass" || p.had.Contains(t.h) || !Past.Within(p.at, 20)) return false;
+                if (raised.Count > 200) raised.Clear(); raised[t.h] = main; return true;
+            }
+        }
+        /** Hộp hỏi đang chờ trả lời như vậy, không có thì 0. */
+        internal static IntPtr Asking(IntPtr main, List<Top> tops) { foreach (var t in tops) if (t.h != main && t.enabled && Raised(main, t)) return t.h; return IntPtr.Zero; }
         static Past Mark(IntPtr main, uint pid, HashSet<IntPtr> now)
         {
             var self = new Top(main); var p = new Past { pid = pid, cls = self.cls, name = Past.First(self.title), reading = self.title.Contains("Protected View"), had = new HashSet<IntPtr>(now) };
@@ -2618,7 +2855,7 @@ namespace NhdPc
         {
             if (op == "look")
             {
-                Pulse.Watch(pid); if (Yes(q, "restore")) Start.Restore(main); Rest(pid, Int(q, "rest", 0), Int(q, "calm", 0), Win.Class(main).StartsWith("Chrome_WidgetWin_")); if (Str(q, "find") != "") return View(Ui.Search(main, Str(q, "find"))); object u; var want = q.TryGetValue("until", out u) && u != null ? new List<object>((IEnumerable<object>)u) : null; int ms = Int(q, "ms", 0); bool gone = Yes(q, "gone");
+                Pulse.Watch(main, pid); if (Yes(q, "restore")) Start.Restore(main); Rest(pid, Int(q, "rest", 0), Int(q, "calm", 0), Win.Web(main)); if (Str(q, "find") != "") return View(Ui.Search(main, Str(q, "find"))); object u; var want = q.TryGetValue("until", out u) && u != null ? new List<object>((IEnumerable<object>)u) : null; int ms = Int(q, "ms", 0); bool gone = Yes(q, "gone");
                 for (var sw = Stopwatch.StartNew(); ; )
                 {
                     var s = Ui.Look(main, Yes(q, "full"), Int(q, "max", 0)); if (!Win.IsWindow(main)) throw new Exception("GONE: cửa sổ này đã đóng."); if (want == null) return View(s); bool hit = Match(s, want) != gone;
@@ -2643,7 +2880,7 @@ namespace NhdPc
         const string Locked = "DISABLED: một hộp thoại đang mở và khóa cửa sổ này. Đọc lại cửa sổ để thấy hộp thoại.";
         static Dictionary<string, object> Change(string op, Dictionary<string, object> q, IntPtr main, uint pid)
         {
-            Pulse.Watch(pid); Yield(main, Int(q, "yield_ms", 15000)); IntPtr root = Win.GetAncestor(main, 3);
+            Pulse.Watch(main, pid); Yield(main, Int(q, "yield_ms", 15000)); IntPtr root = Win.GetAncestor(main, 3);
             using (var hold = new Hold(delegate(IntPtr h) { uint p; Win.GetWindowThreadProcessId(h, out p); return p == pid || Win.GetAncestor(h, 3) == root; })) { var r = Change(op, q, main, pid, hold); if (!hold.Same) r["front"] = false; return r; }
         }
         static Dictionary<string, object> Change(string op, Dictionary<string, object> q, IntPtr main, uint pid, Hold hold)
@@ -2653,7 +2890,7 @@ namespace NhdPc
             {
                 bool own; lock (Start.Mine) own = Start.Mine.Contains(main) || Int(q, "pid", -1) == (int)pid; if (!own && !Yes(q, "own")) throw new Exception("USER_WINDOW: cửa sổ này mở từ trước, có thể người dùng đang dùng. Chỉ đóng khi họ bảo.");
                 // Lệnh đóng gửi tới cửa sổ đang bị hộp thoại khóa vẫn được nhận: ứng dụng sẽ hỏi lưu chồng thêm một lần nữa.
-                if (!Win.IsWindowEnabled(main)) throw new Exception(Locked);
+                if (!Win.IsWindowEnabled(main) || Active(main) != main) throw new Exception(Locked);
                 Win.Post(main, 0x10, 0, 0); for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < Int(q, "ms", 2500) && Win.IsWindow(main) && Win.IsWindowVisible(main) && Win.IsWindowEnabled(main); ) Thread.Sleep(25);
                 bool shut = !Win.IsWindow(main) || !Win.IsWindowVisible(main); r["closed"] = shut; if (!shut) After(r, main); return r;
             }
@@ -2662,7 +2899,7 @@ namespace NhdPc
             {
                 var old = Ui.Find(Int(q, "id", 0), Int(q, "i", -1), out from); n = Ui.Fresh(old);
                 // Danh sách vừa đổi thì cùng một chỗ có thể đã là dòng khác: tên, loại (và nội dung, với một dòng) phải còn y như lúc đọc.
-                if (n.type != old.type || n.name != old.name && !(n.Field && old.label != null) && !(n.canValue && n.Field) && !(n.rich && (n.name == "" || old.name == "")) || !n.Field && (n.value ?? "") != (old.value ?? "")) throw new Exception("STALE: chỗ này nay là \"" + (n.name.Length > 60 ? n.name.Substring(0, 60) : n.name) + "\", không còn là điều khiển đã đọc.");
+                if (n.type != old.type || n.name != old.name && !(n.Field && old.label != null) && !((n.name == "" || old.name == "") && Ui.IsPlain(n) && n.type != 50020 && n.fw == "Chrome") && !(n.canValue && n.Field) && !(n.rich && (n.name == "" || old.name == "")) || !n.Field && (n.value ?? "") != (old.value ?? "")) throw new Exception("STALE: chỗ này nay là \"" + (n.name.Length > 60 ? n.name.Substring(0, 60) : n.name) + "\", không còn là điều khiển đã đọc.");
                 if (op == "set" && n.type == 50030 && n.canValue && (n.value ?? "") != (old.value ?? "")) throw new Exception("STALE: nội dung ở đây đã khác lúc đọc, có thể người dùng vừa sửa hoặc chuyển sang tài liệu khác. Chưa ghi gì, đọc lại rồi làm tiếp.");
                 if (n.pwd) throw new Exception("CREDENTIAL_BLOCKED: ô mật khẩu chỉ người dùng tự nhập.");
                 if (!n.enabled) throw new Exception("DISABLED: điều khiển này đang bị khóa.");
@@ -2670,7 +2907,7 @@ namespace NhdPc
             }
             if ((n == null || n.type != 50011) && !Yes(q, "inside")) Act.Shut(main);
             string value = Str(q, "value"); var had = new HashSet<IntPtr>(); foreach (var t in Top.All()) if (t.pid == pid && t.IsApp) had.Add(t.h); // Word dựng sẵn một khung chưa có tên: chưa tính là đã có
-            var past = Mark(main, pid, had); var toil = op != "set" && (n != null ? n.fw == "Chrome" : Win.Class(Active(main)).StartsWith("Chrome_WidgetWin_")) ? new Toil(pid) : null; IScroll roll = null; bool asks = false;
+            var past = Mark(main, pid, had); var toil = op != "set" && (n != null ? n.fw == "Chrome" : Win.Web(Active(main))) ? new Toil(pid) : null; IScroll roll = null; bool asks = false;
             if (op == "click") r["how"] = n != null ? Act.Click(n, Str(q, "how"), main, from) : Point(q, main);
             else if (op == "set")
             {
@@ -2678,7 +2915,7 @@ namespace NhdPc
                 object was = null;
                 for (int tries = 1; ; tries++)
                 {
-                    string how = Act.Set(n, value, main); r["how"] = how; Pulse.Settle(pid, 5, 15, 250); string want = n.fw == "Chrome" && how == "date" ? Act.Plain(value) : value; r["now"] = Act.Settled(n, want, pid);
+                    string how = Act.Set(n, value, main, from); r["how"] = how; Pulse.Settle(pid, 5, 15, 250); string want = n.fw == "Chrome" && how == "date" ? Act.Plain(value) : value; r["now"] = Act.Settled(n, want, pid);
                     // Người dùng vừa thu nhỏ cửa sổ giữa chừng: trang web ngừng nhận chữ, mở lại (trong suốt) rồi gõ lại từ đầu.
                     bool small = n.fw == "Chrome" && Win.IsIconic(main) && !Act.Full(r["now"], want), lost = Act.Lost(n, how, want, r["now"]);
                     // Gõ lại mà vẫn hụt y như lần trước thì không phải do rơi chữ, gõ thêm cũng vậy.
@@ -2696,15 +2933,24 @@ namespace NhdPc
             else if (op == "scroll")
             {
                 roll = n == null ? null : Ui.Pattern<IScroll>(n, 10004); if (roll != null && roll.get_CurrentVerticallyScrollable() == 0) roll = null; int dy = Int(q, "dy", 0); object to;
+                // inside: đưa chính khung này vào khung nhìn của trang, chưa cuộn gì bên trong nó.
+                if (n != null && Yes(q, "inside")) Act.Bring(n, from);
                 // to: tới thẳng chỗ ấy, tính bằng phần trăm quãng cuộn. Số âm: chỉ hỏi đang ở đâu.
-                if (q.TryGetValue("to", out to) && to != null) { double spot = Convert.ToDouble(to, CultureInfo.InvariantCulture); asks = roll == null || spot < 0; if (!asks) roll.SetScrollPercent(-1, Math.Min(100, spot)); }
+                else if (q.TryGetValue("to", out to) && to != null) { double spot = Convert.ToDouble(to, CultureInfo.InvariantCulture); asks = roll == null || spot < 0; if (!asks && n.fw == "Chrome") Act.Roll(n, roll, spot, from); else if (!asks) roll.SetScrollPercent(-1, Math.Min(100, spot)); }
+                // Trang web cuộn từng khung nhìn một, lệnh sau tới sớm thì rơi mất: tính ra phần trăm rồi tới thẳng chỗ cách đây đúng ngần ấy điểm ảnh.
+                else if (roll != null && n.fw == "Chrome") { double tall = Act.Range(n, roll, from); Act.Roll(n, roll, roll.get_CurrentVerticalScrollPercent() + (tall > 0 ? 100 * dy / tall : dy < 0 ? -100 : 100), from); }
                 else if (roll != null) for (int i = 0; i < Math.Max(1, Math.Abs(dy) / 400); i++) roll.Scroll(2, dy < 0 ? 0 : 3);
                 else { RECT b; if (n != null) b = n.r; else Win.GetWindowRect(main, out b); int x = Int(q, "x", (b.left + b.right) / 2), y = Int(q, "y", (b.top + b.bottom) / 2); Act.Wheel(n != null ? n.top : Top.At(main, x, y).h, x, y, -dy); }
             }
             else throw new Exception("OP: không biết lệnh " + op + ".");
+            if (op != "scroll") Act.Did(main);
+            if (asks && op == "scroll") Rest(pid, Int(q, "ms", 0), 0, n != null && n.fw == "Chrome");
             if ((!asks || q.ContainsKey("box")) && Int(q, "settle", 1) != 0)
             {
-                int most = Int(q, "settle_ms", 1200); var sw = Stopwatch.StartNew(); Pulse.Settle(pid, op == "set" ? 5 : 40, op == "set" ? 20 : 70, most);
+                // Danh sách trên trang web nói đúng chỗ từng dòng nên bên gọi tự biết nó đã dựng xong chưa: khỏi chờ lâu ở mỗi trang.
+                bool paging = roll != null && n.fw == "Chrome" && q.ContainsKey("box"), brisk = op == "set" || paging;
+                // Trang web gộp mọi thứ đổi sau một lệnh lại, chừng 200 ms mới kể một lần: nhìn sớm hơn thì chưa thấy gì.
+                int most = Int(q, "settle_ms", 1200); var sw = Stopwatch.StartNew(); Pulse.Settle(pid, brisk ? 5 : Math.Min(most, toil != null && op != "scroll" ? 215 : 40), brisk ? 20 : 70, paging ? 300 : most);
                 // Trang web đang chạy hết sức thì chưa kịp báo gì: đợi thêm, kẻo AI tưởng cú bấm không ăn mà bấm lần nữa.
                 if (toil != null) while (sw.ElapsedMilliseconds < most && toil.Share() > 0.7) Pulse.Settle(pid, 50, 50, (int)Math.Max(50, most - sw.ElapsedMilliseconds));
             }
@@ -2712,7 +2958,7 @@ namespace NhdPc
             if (roll != null) try { r["percent"] = roll.get_CurrentVerticalScrollPercent(); r["page"] = roll.get_CurrentVerticalViewSize(); } catch (COMException) { }
             if (roll != null && q.ContainsKey("box")) r["part"] = View(Ui.Part(main, Ui.Find(Int(q, "id", 0), Int(q, "box", -1), out from)));
             if (op == "click" && n != null && n.type == 50011 && Str(q, "how") == "") try { Act.Shut(main); } catch (COMException x) { if (!Act.Vanished(x)) throw; }
-            var born = new List<object>(); IntPtr root = Win.GetAncestor(main, 3); var self = new Top(main); foreach (var t in Top.All()) if (t.pid == pid && t.IsApp && !had.Contains(t.h) && Win.GetAncestor(t.h, 3) != root && (t.cls != "ApplicationFrameWindow" || t.Own == self.Own)) { born.Add(new Dictionary<string, object> { { "w", t.h.ToInt64() }, { "title", t.title }, { "app", t.App }, { "pid", t.pid } }); lock (Start.Mine) Start.Mine.Add(t.h); if (!past.Paper) lock (before) past.told.Add(t.h); }
+            var born = new List<object>(); IntPtr root = Win.GetAncestor(main, 3); var self = new Top(main); var mine = new HashSet<IntPtr>(); foreach (var t in Top.Group(main)) mine.Add(t.h); foreach (var t in Top.All()) if (t.pid == pid && t.IsApp && !had.Contains(t.h) && !mine.Contains(t.h) && Win.GetAncestor(t.h, 3) != root && (t.cls != "ApplicationFrameWindow" || t.Own == self.Own)) { born.Add(new Dictionary<string, object> { { "w", t.h.ToInt64() }, { "title", t.title }, { "app", t.App }, { "pid", t.pid } }); lock (Start.Mine) Start.Mine.Add(t.h); if (!past.Paper) lock (before) past.told.Add(t.h); }
             if (born.Count > 0) r["opened"] = born;
             if (Yes(q, "after")) After(r, main);
             return r;
@@ -2725,7 +2971,7 @@ namespace NhdPc
             r["gone"] = true;
         }
         /** Hộp thoại đang mở thì phím và menu thuộc về nó. */
-        static IntPtr Active(IntPtr main) { if (Win.IsWindowEnabled(main)) return main; IntPtr p = Win.GetWindow(main, 6); return p != IntPtr.Zero && p != main && Win.IsWindowVisible(p) ? p : main; }
+        static IntPtr Active(IntPtr main) { IntPtr p; if (Win.IsWindowEnabled(main)) { p = Asking(main, Top.Group(main)); return p != IntPtr.Zero ? p : main; } p = Win.GetWindow(main, 6); return p != IntPtr.Zero && p != main && Win.IsWindowVisible(p) ? p : main; }
         static string Point(Dictionary<string, object> q, IntPtr main)
         {
             int x = Int(q, "x", int.MinValue), y = Int(q, "y", int.MinValue); if (x == int.MinValue || y == int.MinValue) throw new Exception("WINDOW: thiếu điều khiển hoặc tọa độ.");

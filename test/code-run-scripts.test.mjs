@@ -77,3 +77,11 @@ test("a saved script gets the wider call limit, an explicit limit still holds", 
     { checkTool: async () => null, callTool: async () => ({}), readScript: name => readSavedScript(dir, name) });
   assert.match(r.error, /Vượt trần 5 lệnh/);
 });
+
+test("0.42.5: a saved script called with an old generous limit is not cut off half way", async t => {
+  const { dir } = await store(t, { "hen_bai.js": "for (let i = 0; i < 241; i++) await tools.doc({}); await tools.bam({}); return 'đã ghi sổ'" });
+  const deps = { checkTool: async () => null, callTool: async () => ({}), readScript: name => readSavedScript(dir, name) };
+  assert.equal((await runCodeScript({ code: "return await scripts.hen_bai()", timeoutMs: 20_000, maxCalls: 200 }, deps)).value, "đã ghi sổ");
+  const own = await runCodeScript({ code: "for (let i = 0; i < 241; i++) await tools.doc({}); return 1", timeoutMs: 20_000, maxCalls: 200 }, deps);
+  assert.match(own.error, /Vượt trần 200 lệnh/, "script AI tự viết thì trần vẫn đúng như đã đặt");
+});

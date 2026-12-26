@@ -137,8 +137,40 @@ public static class RecycleBin
         long limit = Room(Path.GetPathRoot(path));
         return limit < 0 ? "ổ này không có Thùng rác, xóa ở đây là mất hẳn nên chưa xóa" : limit < long.MaxValue && Larger(path, limit) ? "lớn hơn Thùng rác, xóa là mất hẳn nên chưa xóa" : null;
     }
-    static string Reason(int code)
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint mode, uint flags, IntPtr template);
+    /** Xin quyền xóa rồi trả lại ngay. Windows từ chối vì có chương trình khác đang mở thì chính mục này giữ chân cả nhóm. */
+    static bool Busy(string path) { using (var h = CreateFileW(path, 0x10000, 7, IntPtr.Zero, 3, 0x2200000, IntPtr.Zero)) return h.IsInvalid && Marshal.GetLastWin32Error() == 32; }
+    static string FirstBusy(string path)
     {
+        if (Busy(path)) return path; if (!Directory.Exists(path)) return null;
+        var clock = System.Diagnostics.Stopwatch.StartNew(); var dirs = new Stack<string>(); dirs.Push(path);
+        while (dirs.Count > 0 && clock.ElapsedMilliseconds < 3000) try
+        {
+            foreach (var x in new DirectoryInfo(dirs.Pop()).EnumerateFileSystemInfos()) { if (Busy(x.FullName)) return x.FullName; if ((x.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory) dirs.Push(x.FullName); }
+        }
+        catch (UnauthorizedAccessException) { } catch (IOException) { }
+        return null;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct Program { public int id; public System.Runtime.InteropServices.ComTypes.FILETIME since; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string name; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string service; public int type; public uint status, session; public int restarts; }
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmStartSession(out uint session, int flags, StringBuilder key);
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmRegisterResources(uint session, uint files, string[] paths, uint apps, IntPtr app, uint services, IntPtr service);
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmGetList(uint session, out uint needed, ref uint count, [In, Out] Program[] programs, ref uint reasons);
+    [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint session);
+    /** Những chương trình đang mở một tệp, theo Windows. Thư mục thì Windows không cho hỏi. */
+    static string Users(string file)
+    {
+        uint session, needed, count = 32, reasons = 0; var programs = new Program[32]; var names = new List<string>();
+        if (Directory.Exists(file) || RmStartSession(out session, 0, new StringBuilder(64)) != 0) return "";
+        try { if (RmRegisterResources(session, 1, new[] { file }, 0, IntPtr.Zero, 0, IntPtr.Zero) == 0 && RmGetList(session, out needed, ref count, programs, ref reasons) == 0) for (int n = 0; n < count; n++) if (!names.Contains(programs[n].name)) names.Add(programs[n].name); }
+        finally { RmEndSession(session); }
+        return string.Join(", ", names);
+    }
+    static int asked;
+    static string Reason(string path, int code)
+    {
+        string busy = asked++ < 20 ? FirstBusy(path) : null, users = busy == null ? "" : Users(busy);
+        if (busy != null) return "đang có chương trình mở" + (users == "" ? "" : " (" + users + ")") + (busy == path ? "" : ", mục đang mở là " + busy.Substring(path.Length).TrimStart('\\')) + ". Nhờ người dùng đóng chương trình ấy, đừng tự tắt";
         return code == 32 || code == 33 ? "đang có chương trình mở" : code == 5 || code == 0x78 ? "không có quyền xóa" : code == 0x7C ? "bên trong có tệp đang mở, hoặc đường dẫn quá dài" : code == 2 || code == 3 || code == 206 ? "đường dẫn quá dài hoặc không hợp lệ" : "Windows không chuyển được, mã " + code;
     }
     /** Từng cặp đường dẫn, lý do của những mục còn ở lại. */
@@ -150,7 +182,7 @@ public static class RecycleBin
             // Windows đi lần lượt và dừng ở mục hỏng đầu tiên: ghi lý do của mục ấy rồi đi tiếp với những mục sau nó.
             for (var some = going.GetRange(n, Math.Min(200, going.Count - n)); some.Count > 0; some.RemoveAt(0))
             {
-                int code = Move(some); some = some.FindAll(There); if (some.Count == 0) break; left.Add(some[0]); left.Add(Reason(code));
+                int code = Move(some); some = some.FindAll(There); if (some.Count == 0) break; left.Add(some[0]); left.Add(Reason(some[0], code));
             }
         return left.ToArray();
     }

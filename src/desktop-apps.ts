@@ -27,7 +27,7 @@ const HEAL_AFTER_MS = 5_000;
 /** Một điều khiển trên cửa sổ, theo cách viết gọn của bộ điều khiển: t loại, n tên, l nhãn đứng cạnh, v giá trị, r chỗ đứng. */
 export type AppNode = {
   i: number; t: string; p?: number; n?: string; l?: string; v?: string; help?: string; id?: string; w?: number;
-  f?: boolean; b?: boolean; on?: boolean; off?: boolean; dis?: boolean; pwd?: boolean; rich?: boolean; web?: boolean; r: [number, number, number, number];
+  f?: boolean; b?: boolean; on?: boolean; off?: boolean; far?: boolean; dis?: boolean; pwd?: boolean; rich?: boolean; web?: boolean; r: [number, number, number, number];
 };
 export type AppLook = { id: number; w: number; title: string; app: string; tops: Array<{ w: number; title: string; cls: string; main: boolean }>; nodes: AppNode[];
   /** Những khung ứng dụng tự vẽ, cây giao diện không kể gì bên trong: [x, y, rộng, cao] trên màn hình. */ blank?: AppNode["r"][] };
@@ -78,6 +78,8 @@ const SCRIPT_STORE = /windowsterminal|powershell|python|ubuntu|debian|kali|suse|
 
 /** 1148 là ô tên tệp của hộp Open, 1001 của hộp Save As, trên mọi thứ tiếng của Windows. */
 const isFileField = (node: AppNode) => Boolean(node.f) && !node.off && (/^(?:1148|1001)$/.test(node.id ?? "") || /^(?:file name|ten tep|ten tap tin)/.test(fold(node.l || node.n)));
+/** Đang hiện, hay cuộn trang web là thấy (far): trang vẫn nhận phím cho nó. Thứ trang đang giấu thì không. */
+const isThere = (node: AppNode) => !node.off || Boolean(node.far);
 const isTall = (node: AppNode) => Boolean(node.rich) || node.t === "document" || (node.t === "edit" && node.r[3] > 60);
 const holds = ([x, y, width, height]: AppNode["r"], px: number, py: number) => px >= x && px < x + width && py >= y && py < y + height;
 
@@ -301,7 +303,7 @@ export class DesktopAppService {
       for (const name of (input.value ?? "").split(">")) this.assertControl({ role: "menuitem", name: clean(name) });
     } else {
       if (node) this.assertField(node);
-      if (look.nodes.some((n) => n.pwd && !n.off) && (input.op === "type" || (input.value ?? "").split(" ").some((key) => key.length === 1))) throw new Error("CREDENTIAL_BLOCKED: cửa sổ đang có ô mật khẩu nên không gõ tự do được. Điền ô khác bằng w.fill, còn mật khẩu người dùng tự nhập.");
+      if (look.nodes.some((n) => n.pwd && isThere(n)) && (input.op === "type" || (input.value ?? "").split(" ").some((key) => key.length === 1))) throw new Error("CREDENTIAL_BLOCKED: cửa sổ đang có ô mật khẩu nên không gõ tự do được. Điền ô khác bằng w.fill, còn mật khẩu người dùng tự nhập.");
       const box = fileBox(look), enters = input.op === "type" ? /[\r\n]/.test(input.value ?? "") : /(?:^|[+\s])(?:ENTER|RETURN|SPACE)(?:\s|$)/i.test(input.value ?? "");
       if (box && input.op === "type") throw new Error("hộp chọn tệp đang mở: dùng w.choose('D:/…/tên tệp').");
       if (box && enters) await this.assertFile(win, box.v ?? "", box.id !== "1001");
@@ -366,7 +368,7 @@ export class DesktopAppService {
   private assertNoPaymentButton(look: AppLook, composing: boolean) {
     for (const node of look.nodes) {
       if (composing && node.w === look.w) continue;
-      const pay = /button$/.test(node.t) && !node.off && !node.dis && paymentControlMatch(clean(node.n || node.help));
+      const pay = /button$/.test(node.t) && isThere(node) && !node.dis && paymentControlMatch(clean(node.n || node.help));
       if (pay) throw new Error(paymentBlockedMessage(pay));
     }
   }
