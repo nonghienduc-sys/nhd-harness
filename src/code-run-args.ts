@@ -82,6 +82,16 @@ const LIMIT_LIKE = /^(max|min|limit|timeout|wait|top_k|hours|dpi|context)(_|$)|_
 
 const plain = (name: string) => name.replace(/[_-]/g, "").toLowerCase();
 
+/**
+ * "selectorId→selector_id" chỉ khác cách viết: coc_coc_inspect trả {selectorId}, AI chép y tên đó vào coc_coc_click.
+ * Đổi kiểu này luôn đúng ý, nên không ghi vào nhật ký; nhật ký chỉ giữ các lần đổi sang tên khác hẳn (content→text).
+ * Anh Đức thấy dòng này lặp lại nhiều lần trong cửa sổ nhật ký (28/12/2026).
+ */
+export const isRespelling = (rename: string) => {
+  const [from, to] = rename.split("→");
+  return to !== undefined && plain(from) === plain(to);
+};
+
 const schemas = new WeakMap<object, Schema | null>();
 /** JSON Schema của một công cụ đã đăng ký; null khi không đọc được. */
 export function toolArgSchema(input: unknown): Schema | null {

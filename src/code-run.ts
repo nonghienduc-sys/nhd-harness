@@ -12,7 +12,7 @@ import { assertPaymentTool } from "./payment-policy.js";
 // 4. Trần thời gian, trần số lệnh, trần số lệnh song song, trần độ dài kết quả.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { repairToolArgs } from "./code-run-args.js";
+import { isRespelling, repairToolArgs } from "./code-run-args.js";
 import { HELPERS_BOOTSTRAP, installedChromeMajors, valueShape } from "./code-run-helpers.js";
 import { SANDBOX_EXTRAS_BOOTSTRAP } from "./code-run-sandbox.js";
 import { resolveNodeRunner } from "./sbce-verify.js";
@@ -391,6 +391,7 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
       child.send({ type: "reply", payload }, () => {});
       return payload.length;
     };
+    const toldRenames = new Set<string>();
     /** Mỗi lời báo về tham số chỉ nói một lần trong một lượt chạy. */
     const told = new Set<string>();
     const tell = (note: string) => {
@@ -415,7 +416,10 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
       try {
         // Sửa trước cổng thanh toán, để cổng xét đúng tham số sẽ chạy.
         const { args, renamed, notes } = repairToolArgs(name, asked, deps.toolSchema?.(name));
-        if (renamed.length) emit({ type: "log", text: `Sửa tham số ${name}: ${renamed.join(", ")}` });
+        // Chỉ khác cách viết (selectorId→selector_id) thì im lặng; đổi sang tên khác hẳn thì báo một lần mỗi lượt chạy.
+        const loud = renamed.filter(r => !isRespelling(r) && !toldRenames.has(`${name}:${r}`));
+        loud.forEach(r => toldRenames.add(`${name}:${r}`));
+        if (loud.length) emit({ type: "log", text: `Sửa tham số ${name}: ${loud.join(", ")}` });
         notes.forEach(tell);
         assertPaymentTool(name, args);
         const broken = brokenPath(args);

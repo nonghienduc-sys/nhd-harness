@@ -1,3 +1,10 @@
+## 0.42.10 (28/12/2026)
+
+Cửa sổ nhật ký của Harness hiện đi hiện lại dòng "Sửa tham số coc_coc_click: selectorId→selector_id". Dòng này không báo lỗi: coc_coc_inspect trả mỗi ô với tên `selectorId`, AI chép y tên ấy vào coc_coc_click, còn coc_coc_click nhận `selector_id`, nên Harness tự đổi rồi bấm đúng. Mỗi cú bấm trong vòng lặp lại ghi thêm một dòng.
+
+- Đổi tên chỉ khác cách viết (selectorId→selector_id, tabId→tab_id) vẫn làm như cũ nhưng không ghi nhật ký nữa.
+- Đổi sang tên khác hẳn (content→text) vẫn ghi, nhưng mỗi kiểu chỉ một lần trong một lượt code_run.
+
 ## 0.42.9 (27/12/2026)
 
 Đo lại các lệnh có sẵn trên Zalo thật sau khi 0.42.8 chạy thì lộ ra một chỗ hỏng có từ trước: Zalo đang bị cửa sổ khác che thì cuộn theo tọa độ không có tác dụng, mà cũng không ai báo.
