@@ -1,3 +1,12 @@
+## 0.42.9 (27/12/2026)
+
+Đo lại các lệnh có sẵn trên Zalo thật sau khi 0.42.8 chạy thì lộ ra một chỗ hỏng có từ trước: Zalo đang bị cửa sổ khác che thì cuộn theo tọa độ không có tác dụng, mà cũng không ai báo.
+
+- Cuộn theo tọa độ (`w.scroll(dy, {at: {x, y}})`, `desktop_act` scroll) nay chạy cả khi ứng dụng Chromium, hay trang web đặt trong cửa sổ, đang bị che hoặc đang thu nhỏ. Chromium hỏi Windows cửa sổ nào nằm ở chỗ ấy rồi mới nhận nấc lăn chuột; thấy cửa sổ của ứng dụng khác thì nó vứt nấc lăn đi, nên AI tưởng danh sách đã tới cuối. Bộ điều khiển nay tìm khung cuộn nằm dưới điểm ấy và đặt thẳng chỗ cuộn của nó, đúng số điểm ảnh, rồi trả phần trăm đã tới (percent).
+- Khung bên trong đã hết đường thì khung bao nó chạy, như khi lăn chuột thật.
+- Chỗ chỉ nghe nấc lăn mà không có khung cuộn, như bản đồ hay bảng vẽ: chờ chuột của người dùng nằm yên, đưa cửa sổ lên trên ở dạng trong suốt trong chốc lát để trang nhận nấc lăn, rồi trả về chỗ cũ. Không làm được thì báo lỗi HIDDEN thay vì im lặng.
+- Màn hình phóng 125% hay 150%: chỉ thanh cuộn của trang dài ra, ngắn lại sau cú bấm thì không còn bị kể là có một chỗ vừa được vẽ khác đi (a spot at x, y). Trước đây phần trừ ra cho thanh cuộn tính theo cỡ 100%, nên một nửa thanh cuộn lọt ra ngoài.
+
 ## 0.42.8 (27/12/2026)
 
 Người dùng nhờ mở Zalo: AI báo đã mở mà trên màn hình không thấy gì, rồi mỗi lệnh trên Zalo đứng chờ hơn 2 giây. Cả hai chỗ ấy đã sửa.

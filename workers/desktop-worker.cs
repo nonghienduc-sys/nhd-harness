@@ -719,6 +719,19 @@ namespace NhdPc
         public static bool Here(IntPtr top) { lock (live) foreach (var x in live) if (x.h == top && x.move == 0) return true; return false; }
         /** Chromium bị che ngay lúc mở thì không dựng trang: cho nó nghĩ mình đang hiện. Cú bấm của người dùng vẫn đi xuyên qua. */
         public static Lift Show(IntPtr top) { return Can(top) ? new Lift(top, true, 0, 0) : null; }
+        /** Cửa sổ đang nâng để chuột đi xuyên qua, nên Windows không kể nó khi được hỏi cửa sổ nào nằm ở một chỗ. Có việc cần được kể tới thì bỏ kiểu ấy trong chốc lát. */
+        class Firm : IDisposable
+        {
+            readonly IntPtr h; public Firm(IntPtr top) { h = top; Set(false); }
+            void Set(bool through) { int ex = Win.GetWindowLongW(h, -20); Win.SetWindowLongW(h, -20, through ? ex | 0x20 : ex & ~0x20); }
+            public void Dispose() { lock (live) if (live.Exists(delegate(Lift x) { return x.h == h; })) Set(true); }
+        }
+        /** Để cửa sổ nằm trên cùng, trong suốt, mà chuột chạm được. Một cú bấm thật lúc này sẽ rơi vào nó nên chờ chuột của người dùng nằm yên đã. Không mượn được cửa sổ thì null. */
+        public static IDisposable Solid(IntPtr top)
+        {
+            bool up; lock (live) up = live.Exists(delegate(Lift x) { return x.h == top; }); if (!up && !Can(top)) return null;
+            Rest(600, 10000); if (up) return new Firm(top); return new Lift(top, false, 0, 0);
+        }
         /** Cửa sổ đang thu nhỏ: làm trong suốt trước rồi mới mở ra, kẻo nó hiện lên màn hình người dùng trong chốc lát. */
         public static Lift Open(IntPtr top)
         {
@@ -1082,11 +1095,13 @@ namespace NhdPc
             Func<int, bool> moved = delegate(int i) { return then[2 * i] != now[2 * i]; }, other = delegate(int i) { return now[2 * i] != t.tiles[2 * i]; }, plain = delegate(int i) { return Sight.Far(t.tiles[2 * i + 1], now[2 * i + 1]); };
             var fields = new List<RECT>(); if (t.held.right > t.held.left) fields.Add(t.held); foreach (var n in s.nodes) if (n.focus && n.Field) fields.Add(n.r);
             var bars = s.nodes.FindAll(delegate(Node n) { return n.Seen && n.fw == "Chrome" && (n.canScroll || n.canSide || pages.Contains(n)); }); var open = new bool[now.Length / 2]; int blink = 0, left = 0;
+            // Thanh cuộn rộng 17 điểm ảnh ở cỡ chữ 100% của Windows, ở cỡ 150% là 26: lấy theo cỡ thật kẻo nửa thanh cuộn lọt ra ngoài và bị kể là một chỗ vừa đổi.
+            uint dpi, tall; if (Win.GetDpiForMonitor(Win.MonitorFromWindow(main, 2), 0, out dpi, out tall) != 0 || dpi == 0) dpi = 96; int bar = 17 * (int)dpi / 96 + Sight.Fine / 2 + 1;
             Func<int, int> X = delegate(int i) { return at.left + i % cols * Sight.Fine + Sight.Fine / 2; }, Y = delegate(int i) { return at.top + i / cols * Sight.Fine + Sight.Fine / 2; };
             for (k = 0; k < open.Length; k++)
             {
                 if (!other(k) && !moved(k)) continue; int x = X(k), y = Y(k); if (!pages.Exists(delegate(Node n) { return In(n.r, x, y, 0); })) continue; if (fields.Exists(delegate(RECT f) { return In(f, x, y, 10); })) { blink++; continue; }
-                if (bars.Exists(delegate(Node n) { return In(n.r, x, y, 0) && (x >= n.r.right - 18 || y >= n.r.bottom - 18); })) vague = true; else open[k] = true;
+                if (bars.Exists(delegate(Node n) { return In(n.r, x, y, 0) && (x >= n.r.right - bar || y >= n.r.bottom - bar); })) vague = true; else open[k] = true;
             }
             var parts = Sight.Groups(open, cols); bool live = parts.RemoveAll(delegate(List<int> part) { return part.Exists(delegate(int i) { return moved(i); }); }) > 0; if (parts.RemoveAll(delegate(List<int> part) { return !part.Exists(delegate(int i) { return plain(i); }); }) > 0) vague = true; foreach (var part in parts) left += part.Count;
             if (left == 0) return live ? new Dictionary<string, object> { { "moving", true } } : vague || blink > 8 * fields.Count ? null : new Dictionary<string, object> { { "same", true } };
@@ -2222,9 +2237,34 @@ namespace NhdPc
             return Win.GetGUIThreadInfo(th, ref g) && g.focus != IntPtr.Zero && Win.GetAncestor(g.focus, 2) == Win.GetAncestor(h, 2) ? g.focus : h;
         }
 
+        /**
+         * Trang web ở điểm này không nhận nấc lăn chuột. Chromium hỏi Windows cửa sổ nào đang nằm ở đó: là của ứng dụng khác thì nó vứt nấc lăn đi, có khi còn chuyển sang chính cửa sổ kia
+         * (RerouteMouseWheel, ui/base/win/mouse_wheel_util.cc). Cửa sổ đang nâng trong suốt cũng vậy, vì chuột đi xuyên qua nó.
+         */
+        public static bool Buried(IntPtr top, int x, int y) { var p = new POINT(); p.x = x; p.y = y; return Win.Class(Deepest(top, x, y)).StartsWith("Chrome_") && Win.GetAncestor(Win.WindowFromPoint(p), 2) != Win.GetAncestor(top, 2); }
+        /**
+         * Khung của trang web sẽ chạy nếu lăn chuột ở điểm ấy: đi từ thứ nằm trên cùng ở đó ra ngoài, khung đã hết đường theo hướng này thì nhường khung bao nó. Không có khung nào thì null.
+         * Khung bé bằng một dòng chữ, hay chỉ thừa vài điểm ảnh, là khung để cắt chữ: lăn chuột thật cũng không cuộn nó.
+         */
+        public static Node Roller(IntPtr main, int x, int y, int dy, out Snap from)
+        {
+            Node top = null, end = null; from = Ui.Look(main);
+            foreach (var n in from.nodes) { if (n.pane < 0 || !n.Seen || x < n.r.left || x >= n.r.right || y < n.r.top || y >= n.r.bottom) continue; var r = Shown(n, from); if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) top = n; }
+            for (var n = top; n != null; n = n.parent < 0 ? null : from.nodes[n.parent])
+            {
+                var roll = n.canScroll && n.fw == "Chrome" && n.H >= 60 ? Ui.Pattern<IScroll>(n, 10004) : null; if (roll == null || Range(n, roll, from) < 24) continue;
+                double spot = roll.get_CurrentVerticalScrollPercent(); if (dy < 0 ? spot > 0.05 : spot < 99.95) return n; if (end == null) end = n;
+            }
+            return end;
+        }
         public static void Wheel(IntPtr top, int x, int y, int delta)
         {
-            IntPtr h = Deepest(top, x, y); int at = y << 16 | x & 0xffff; int left = delta; while (left != 0) { int d = Math.Max(-120, Math.Min(120, left)); Win.Post(h, 0x20A, d << 16, at); left -= d; } Win.Flush(h, 1 + Math.Abs(delta) / 120);
+            // Bản đồ, bảng vẽ: chỗ này chỉ nghe nấc lăn chứ không có khung nào để cuộn thẳng. Cho cửa sổ nằm trên cùng, trong suốt, vừa đủ để trang nhận.
+            using (Buried(top, x, y) ? Lift.Solid(Win.GetAncestor(top, 2)) : null)
+            {
+                if (Buried(top, x, y)) throw new Exception("HIDDEN: chỗ này đang bị cửa sổ khác che nên trang không nhận nấc lăn chuột. Chưa cuộn gì. Thử phím PAGEDOWN, hoặc nút phóng to, thu nhỏ của trang.");
+                IntPtr h = Deepest(top, x, y); int at = y << 16 | x & 0xffff; int left = delta; while (left != 0) { int d = Math.Max(-120, Math.Min(120, left)); Win.Post(h, 0x20A, d << 16, at); left -= d; } Win.Flush(h, 1 + Math.Abs(delta) / 120);
+            }
         }
 
         // ---- Thanh menu cổ điển: gọi thẳng lệnh, menu không bung ra ----
@@ -3284,7 +3324,12 @@ namespace NhdPc
             else if (op == "menu") { var path = value.Split('>'); for (int i = 0; i < path.Length; i++) path[i] = path[i].Trim(); bool done = Act.Menu(Active(main), path); r["done"] = done; if (!done) return r; }
             else if (op == "scroll")
             {
-                roll = n == null ? null : Ui.Pattern<IScroll>(n, 10004); if (roll != null && roll.get_CurrentVerticallyScrollable() == 0) roll = null; int dy = Int(q, "dy", 0); object to;
+                int dy = Int(q, "dy", 0), x = 0, y = 0; object to; IntPtr top = IntPtr.Zero; roll = n == null ? null : Ui.Pattern<IScroll>(n, 10004); if (roll != null && roll.get_CurrentVerticallyScrollable() == 0) roll = null;
+                if (roll == null && !Yes(q, "inside") && (!q.TryGetValue("to", out to) || to == null))
+                {
+                    RECT b; if (n != null) b = n.r; else Win.GetWindowRect(main, out b); x = Int(q, "x", (b.left + b.right) / 2); y = Int(q, "y", (b.top + b.bottom) / 2); top = n != null ? n.top : Top.At(main, x, y).h;
+                    if (Act.Buried(top, x, y)) { Snap now; var box = Act.Roller(main, x, y, dy, out now); if (box != null) { n = box; from = now; roll = Ui.Pattern<IScroll>(n, 10004); } }
+                }
                 // inside: đưa chính khung này vào khung nhìn của trang, chưa cuộn gì bên trong nó.
                 if (n != null && Yes(q, "inside")) Act.Bring(n, from);
                 // to: tới thẳng chỗ ấy, tính bằng phần trăm quãng cuộn. Số âm: chỉ hỏi đang ở đâu.
@@ -3292,7 +3337,7 @@ namespace NhdPc
                 // Trang web cuộn từng khung nhìn một, lệnh sau tới sớm thì rơi mất: tính ra phần trăm rồi tới thẳng chỗ cách đây đúng ngần ấy điểm ảnh.
                 else if (roll != null && n.fw == "Chrome") { double tall = Act.Range(n, roll, from); Act.Roll(n, roll, roll.get_CurrentVerticalScrollPercent() + (tall > 0 ? 100 * dy / tall : dy < 0 ? -100 : 100), from); }
                 else if (roll != null) for (int i = 0; i < Math.Max(1, Math.Abs(dy) / 400); i++) roll.Scroll(2, dy < 0 ? 0 : 3);
-                else { RECT b; if (n != null) b = n.r; else Win.GetWindowRect(main, out b); int x = Int(q, "x", (b.left + b.right) / 2), y = Int(q, "y", (b.top + b.bottom) / 2); Act.Wheel(n != null ? n.top : Top.At(main, x, y).h, x, y, -dy); }
+                else Act.Wheel(top, x, y, -dy);
             }
             else throw new Exception("OP: không biết lệnh " + op + ".");
             if (op != "scroll") Act.Did(main);
