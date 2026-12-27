@@ -1,4 +1,4 @@
-# Dùng ứng dụng Windows trong code_run (0.42.7)
+# Dùng ứng dụng Windows trong code_run (0.42.8)
 
 Computer use kiểu cổ điển chụp màn hình, gửi ảnh cho AI, AI nghĩ, bấm một cái, rồi chụp lại. Phần lớn thời gian là AI nghĩ, và mỗi cú bấm tốn một lượt đọc lại cả cuộc trò chuyện. Ở đây cửa sổ được đọc thành chữ (nhãn, giá trị ô, nút, bảng, menu), nên AI viết cả việc trong một script; mỗi lệnh tự kiểm rồi trả về những gì vừa đổi. Chỗ ứng dụng tự vẽ thì chữ được đọc từ hình ngay trên máy, không gửi ảnh cho AI.
 
@@ -12,7 +12,7 @@ await w.click("Tệp > Lưu ra tệp..."); await w.choose("D:/x/don.txt");
 await w.table();                                          // { columns, rows, total }: 200 dòng đầu, w.table({ rows: 3000 }) lấy nhiều hơn
 ```
 
-`help('openApp')` liệt kê các lệnh còn lại (`keys`, `type`, `read`, `waitText`, `waitGone`, `scroll`, `shot`, `close`).
+`help('openApp')` liệt kê các lệnh còn lại (`keys`, `type`, `read`, `waitText`, `waitGone`, `scroll`, `shot`, `show`, `close`).
 
 `w.fill`, `w.click` và `w.keys` tự chờ cửa sổ yên rồi mới trả về, nên không cần `wait()` hay `w.form()` sau mỗi lệnh: cả việc nằm trong một script, cuối script trả về bằng chứng (`w.table()`, `changes`). Nhiều cửa sổ cùng khớp thì `useApp` lấy cái mà chính việc này mở sau cùng; trùng tên hẳn thì chọn bằng mã: `apps()` rồi `useApp(id)`. Phần mềm vừa được mở bằng một lệnh thì cửa sổ chưa có ngay: `useApp('tiêu đề', {ms: 15000})` chờ nó.
 
@@ -79,11 +79,19 @@ await d.read(); await d.edit([{ old: "khách hàng", new: "chị Mai" }]); // đ
 
 Không dùng chuột, bàn phím thật và không giành cửa sổ đang dùng. Cửa sổ mở ra nằm sau cửa sổ của người dùng; ứng dụng tự nhảy lên trước thì bị đưa về sau ngay. Người dùng đang gõ trong chính cửa sổ đó thì lệnh chờ, quá lâu thì báo `USER_ACTIVE`.
 
+Người dùng bảo mở cho họ xem ("mở Zalo lên") thì gọi `w.show()`: cửa sổ ra trước mọi cửa sổ thường, đang thu nhỏ thì mở ra, còn chỗ họ đang gõ vẫn giữ nguyên. Nó đếm 64 điểm của cửa sổ xem người dùng thấy bao nhiêu rồi mới trả `{shown: true}`; bị một cửa sổ luôn nằm trên cùng che, nằm ngoài màn hình hay ở màn hình ảo khác thì trả thêm `seen` và `why`.
+
 Vài ứng dụng chỉ nhận cú bấm khi chỗ bấm không bị che (nhãn, ảnh, nút trong ô bảng của WinForms, nhiều chỗ của WPF): cửa sổ được làm gần trong suốt, đưa tạm lên trong tích tắc, bấm xong trả về chỗ cũ.
 
-Ứng dụng làm bằng trang web (Electron, WebView2) ngừng dựng trang khi bị che hay thu nhỏ. Trong lúc làm việc, cửa sổ ấy được làm trong suốt, đặt trên cùng, chuột đi xuyên qua và không nhận tiêu điểm; ba giây sau lệnh cuối thì trả về chỗ cũ, vốn thu nhỏ thì thu nhỏ lại. Ứng dụng thường đang thu nhỏ thì được mở ra ở dưới cùng và thu nhỏ lại sau một phút không dùng. Người dùng tự mở cửa sổ đó giữa chừng thì nó hiện ngay và để yên.
+Ứng dụng Electron (Zalo, Discord, Figma) bị che kín vẫn dựng trang như thường, nên được đọc và bấm ngay ở chỗ nó đang nằm. Bộ điều khiển nhận ra chúng nhờ tệp khởi động V8 cạnh tệp chạy (`v8_context_snapshot.bin`, chữ `-electron` sau số đời).
 
-Hình dạng cũ được ghi ngay trên cửa sổ (thuộc tính `NhdEx`, `NhdAt`, `NhdSmall`, `NhdAwake`) kèm mã tiến trình đang mượn, và có một tệp `nhd-cua-so-<mã>.txt` trong thư mục tạm. Bộ điều khiển bị tắt ngang thì bộ chạy sau đọc lại các dấu ấy và trả cửa sổ về đúng như cũ, trong khoảng một giây. Thiếu bước này, một cửa sổ có thể kẹt lại trong suốt: bấm vào thanh tác vụ mà không thấy gì.
+Thu nhỏ thì trang ngừng dựng, hoặc chỗ đứng của các nút không còn đúng. Trong lúc làm việc, cửa sổ ấy được mở ra ở dạng trong suốt, đặt trên cùng, chuột đi xuyên qua và không nhận tiêu điểm; ba giây sau lệnh cuối thì thu nhỏ lại như cũ. Ứng dụng Chromium khác, như loại làm bằng CEF, có thể ngừng dựng trang cả khi bị che: cũng được nâng lên theo cách ấy rồi trả về chỗ cũ. Ứng dụng thường đang thu nhỏ thì được mở ra ở dưới cùng và thu nhỏ lại sau một phút không dùng. Người dùng tự mở cửa sổ đó giữa chừng thì nó hiện ngay và để yên.
+
+Mở ra rồi còn phải biết trang đã sẵn sàng chưa. Dấu hiệu thường dùng là cửa sổ con `Chrome_RenderWidgetHostHWND` hiện lại. Zalo tắt chế độ tiết kiệm khi chạy nền (`backgroundThrottling: false`), và với loại ấy cửa sổ con đã ẩn một lần là không bao giờ hiện lại dù trang vẫn chạy: chờ nó thì mỗi lệnh mất thêm 2,4 giây. Phân biệt bằng một điều nhìn thấy được: đang thu nhỏ mà cửa sổ con ấy vẫn còn trong cửa sổ thì trang chưa hề ngủ, khỏi chờ. Ứng dụng lạ nào đã một lần chờ hết mức mà không thấy thì từ sau chỉ chờ chừng 0,2 giây. Electron đời 43 thì Windows vẫn đọc được trang khi cửa sổ con ấy ẩn; đời 37 trở về trước thì không, nên bộ điều khiển cho nó hiện lại, đúng như ở một cửa sổ vừa mở.
+
+Cửa sổ mang một độ mờ chung (`SetLayeredWindowAttributes`) cũng mượn được, xong thì trả đúng số cũ. Zalo mang kiểu ấy từ lần đầu hiện lại từ khay hay sau khi máy mở khóa: mỗi lần hiện ra nó để độ mờ 0 rồi 0,1 giây sau đặt lại 255. Đúng lúc đang mượn mà ứng dụng làm vậy thì cửa sổ sẽ lóe ra trước mặt người dùng, còn trả lại số 0 thì nó biến mất hẳn. Vì vậy trong lúc mượn, một luồng riêng xem lại độ mờ khoảng 60 lần mỗi giây, giữ cửa sổ trong suốt và nhớ số sau cùng ứng dụng muốn để trả. Cửa sổ tự vẽ độ trong suốt cho từng điểm (`UpdateLayeredWindow`) thì không mượn được: đọc cái đang có, không đứng chờ.
+
+Hình dạng cũ được ghi ngay trên cửa sổ (thuộc tính `NhdEx`, `NhdAt`, `NhdFade`, `NhdSmall`, `NhdAwake`) kèm mã tiến trình đang mượn, và có một tệp `nhd-cua-so-<mã>.txt` trong thư mục tạm. Bộ điều khiển bị tắt ngang thì bộ chạy sau đọc lại các dấu ấy và trả cửa sổ về đúng như cũ, trong khoảng một giây. Thiếu bước này, một cửa sổ có thể kẹt lại trong suốt: bấm vào thanh tác vụ mà không thấy gì.
 
 Ứng dụng làm bằng trang web cũng cần biết mình đang có tiêu điểm thì mới nhận chữ: có ứng dụng nhắn tin khóa hẳn chỗ soạn khi mất tiêu điểm. Trước khi gõ, bộ điều khiển báo cho riêng cửa sổ đó là nó đang có tiêu điểm; 3 giây sau lệnh cuối thì báo thôi. Bỏ bước báo thôi là ứng dụng cứ tưởng người dùng đang nhìn vào nó, tin mới đến sẽ bị tính là đã xem và không hiện thông báo.
 

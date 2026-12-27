@@ -38,7 +38,7 @@ export type LookInput = {
   find?: string; full?: boolean; rest?: number; calm?: number; restore?: boolean; grid?: number; crop?: number[]; boxes?: number[][]; closer?: boolean;
 };
 export type ActInput = {
-  op: "open" | "click" | "set" | "keys" | "type" | "menu" | "scroll" | "close" | "cells" | "select" | "edit"; w?: number; id?: number; i?: number; value?: string; how?: string; x?: number; y?: number; label?: string;
+  op: "open" | "click" | "set" | "keys" | "type" | "menu" | "scroll" | "close" | "cells" | "select" | "edit" | "show"; w?: number; id?: number; i?: number; value?: string; how?: string; x?: number; y?: number; label?: string;
   dy?: number; /** Cuộn tới thẳng chỗ ấy, phần trăm quãng cuộn; số âm: chỉ hỏi đang ở đâu. */ to?: number; /** Cuộn xong thì đọc riêng danh sách này. */ box?: number; after?: boolean; /** close, click: người dùng bảo đóng cửa sổ của họ. open: luôn thêm một cửa sổ riêng. */ own?: boolean; replace?: boolean; file?: string; args?: string; ms?: number;
   /** Nút nằm trong ngăn vừa bung ra: đừng đóng ngăn ấy trước khi bấm. */ inside?: boolean;
   /** Excel: {địa chỉ ô: giá trị hay khối ô}. */ cells?: Record<string, unknown>; /** Word: những đoạn chữ cần thay. */ edits?: Array<{ old: string; new: string; all?: boolean }>;
@@ -244,7 +244,7 @@ export class DesktopAppService {
     } catch (error) { log("blocked", node); throw error; }
     try {
       const { label: _label, replace: _replace, ...rest } = input, own = this.opened.get(win.w);
-      if (own && input.op !== "scroll") own.plan = undefined;
+      if (own && input.op !== "scroll" && input.op !== "show") own.plan = undefined;
       const done = await this.ask<{ look?: AppLook; closed?: boolean; gone?: boolean }>({ ...rest, ...(input.op === "close" && this.isMine(win) ? { pid: win.pid } : {}) }, input.ms);
       if (input.op === "set" || input.op === "type") this.remember(win.w, input.value ?? "");
       if (node && (input.op === "set" || input.op === "click")) { if (isTall(node)) this.composing.add(win.w); else if (node.f) this.composing.delete(win.w); }
@@ -273,6 +273,7 @@ export class DesktopAppService {
   }
 
   private async assertSafe(win: AppWindow, input: ActInput): Promise<AppNode | undefined> {
+    if (input.op === "show") return undefined; // chỉ đưa cửa sổ ra trước, không đụng tới gì bên trong
     if (READ_ONLY.test(win.app)) throw new Error(`${win.app} chỉ được đọc. Chưa làm gì.`);
     if (input.op === "scroll") return undefined;
     if (input.op === "close") {

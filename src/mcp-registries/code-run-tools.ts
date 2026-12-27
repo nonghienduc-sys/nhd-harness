@@ -56,13 +56,13 @@ office_read({path}) docx {text,tables}, xlsx {sheets:[{name,rows}]}, rows[0][1] 
 pdf_document({action:'read',path}) {pages:[{page,text}],scannedPages?}
 web_search({query}) {results:[{title,url,snippet}]}; web_read({url}) {title,text}
 User's Chrome: withTab(url, t => t.read()) = page text; const t = await openTab(url); t.form() = fields, buttons; t.fill({'Label':value}) checks itself; t.upload(path in Downloads|Videos: copy there first); t.click('Button',{waitText}); t.close()
-Windows apps, the same in the background: const w = await openApp('name or file',{args}) or useApp('title'); w.form(); w.click('File > Save'); w.table()
+Windows apps, behind the user's windows: const w = await openApp('name or file',{args}) or useApp('title'); w.form(); w.click('File > Save'); w.table(); w.show() if they want to see it
 Others: await help('name'); wait(ms), retry(read,args), last() = a lost answer.`;
 /** Claude Code cắt mô tả ở 2.048 ký tự, Antigravity nhận trọn. Đo 25/12/2026: 3 trên 5 việc nó hỏi help('openApp') trước rồi mới mở ứng dụng. Đưa sẵn cách dùng tốn khoảng 120 token, đỡ được cả một lượt AI. */
 const APPS_IN_FULL = `
 w: form() = the window as text, drawn text too; fill({'Label':value}) takes text, dates, list items, true/false, reads all back, throws on a problem; click('Text',{confirm:'words of the question'}) presses once, answers that question, returns {changes, dialog?}; keys('CTRL+S'); shot() only to judge looks. Excel already open: table('Sheet') = all of it, fill({B2:3,D5:'=SUM(D2:D4)'}); Word: read(), edit([{old,new}]). So no help() first: script 1 = brain_start and openApp, return w.form(); script 2 = every step, return the proof.`;
 /** Claude Code cắt mô tả ở 2.048 ký tự; test giữ cả câu dưới mức đó khi danh sách này đầy. Máy khách nhận trọn mô tả thì được thấy đủ tên. */
-const SAVED_CHARS = 200, SAVED_CHARS_IN_FULL = 900;
+const SAVED_CHARS = 168, SAVED_CHARS_IN_FULL = 900;
 // Đo 26/12/2026 với Antigravity: thấy tên script rồi mà lượt đầu vẫn mở ứng dụng, thế là 6 trên 8 lượt nó làm tiếp bằng tay.
 const USE_IN_FULL = " One of them fits the job: script 1 = brain_start and scripts.list('its name'), script 2 calls it with the new values.";
 const KEEP_IN_FULL = " A job that comes back with other values: once a script did it, keep that script without retyping it: scripts.save('ten_viec', {ghi_chu:'does what, returns what', tham_so:{khach:'Công ty A', lap_dat:true}}); tham_so = the values written in it that change next time.";

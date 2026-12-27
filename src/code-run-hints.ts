@@ -1,15 +1,18 @@
 // 0.41.0: một câu mách khi script vừa chạy cho thấy có cách rẻ hơn. Mỗi câu nói một lần cho một chat: nói lại là tốn token.
 import type { CodeRunResult } from "./code-run.js";
+import { fold } from "./brain-kit.js";
 import { mediaFolderNames } from "./media-folders.js";
 
 type Input = { code: string; lang?: string };
 type Rule = { id: string; text: string | (() => string); when: (input: Input, run: CodeRunResult, chat: Chat) => boolean };
-type Chat = { at: number; told: Set<string>; single: number };
+type Chat = { at: number; told: Set<string>; single: number; /** Lời nhờ gần nhất có ý muốn nhìn thấy cửa sổ. */ look?: boolean };
 
 const chats = new Map<string, Chat>();
 const MAX_CHATS = 500, IDLE_MS = 2 * 60 * 60 * 1000;
 
 const APP_SCRIPT = /\b(?:openApp|useApp)\(/;
+/** "mở Zalo lên", "mở tệp báo giá ra cho anh xem", hay cả câu nhờ chỉ là mở một thứ. */
+const wantsToSee = (asked: string) => /\b(?:mo|bat) (?:\S+ ){1,8}(?:len|ra)\b|\bcho (?:toi|anh|chi|em|minh) (?:xem|thay)\b/.test(asked) || /\bmo\b/.test(asked) && asked.split(" ").length <= 8;
 const RULES: Rule[] = [
   // Đo 26/12/2026: cmd /c start mở một phần mềm có cửa sổ, lệnh đứng chờ hết 120 giây rồi phần mềm bị tắt theo. Start-Process thì trả về ngay.
   { id: "start", when: ({ code }, run) => /\bcmd(?:\.exe)?\s+\/[cs]\s+"?start\b/i.test(code) && run.calls.some(({ name, ms }) => name === "terminal_execute" && ms >= 20_000),
@@ -22,6 +25,9 @@ const RULES: Rule[] = [
   // Đo 24/12/2026: thấy biểu mẫu xong, AI mất một lượt in mã nguồn của t.fill, t.upload ra đọc, một lượt vì ảnh nằm sai thư mục, và viết
   // hơn nửa script để tự kiểm những thứ t.fill đã kiểm.
   // Đo 25/12/2026: cứ sau mỗi cú bấm AI lại wait() rồi w.form(), và dừng ở mỗi hộp thoại để hỏi lại: 4 lượt cho việc một script làm được.
+  // Ngày 25 và 27/12/2026 người dùng bảo mở Zalo lên, AI báo đã mở, và cả hai lần họ phải hỏi sao không thấy đâu.
+  { id: "see", when: ({ code }, _run, chat) => Boolean(chat.look) && APP_SCRIPT.test(code) && !/\.show\(/.test(code),
+    text: "The user asked to have it opened, and openApp and useApp keep the window behind theirs: call w.show() before you say it is open. It puts the window in front without taking the keyboard, and returns {shown}." },
   { id: "win", when: ({ code }) => APP_SCRIPT.test(code) && (!/\.(?:fill|click|keys|type)\(/.test(code) || /\.(?:fill|click|keys|type)\([^\n]*\n\s*(?:await\s+)?(?:wait|sleep)\(/.test(code)),
     text: "w.fill reads every field back and throws if one did not take its value. w.click and w.keys wait until the window settles and return {changes, dialog?}: no wait() or w.form() after them. Answer a question in the same script: w.click('Delete',{confirm:'words the question must contain'}) also presses its Yes or OK; no match returns {dialog}. So one script can fill, click, confirm and return the proof, e.g. w.table()." },
   { id: "form", when: ({ code }, run) => !APP_SCRIPT.test(code) && /\.form\(/.test(code) && !/\.(fill|upload|click)\(/.test(code) && JSON.stringify([run.value, run.logs]).includes("Fields:\\n"),
@@ -61,7 +67,8 @@ export function tipOnce(key: string, id: string, text: string, now = Date.now())
 }
 
 export function hintFor(key: string, input: Input, run: CodeRunResult, now = Date.now()): string | null {
-  const chat = chatOf(key, now);
+  const chat = chatOf(key, now), asked = /\byeu_cau\s*:\s*(["'`])([\s\S]*?)\1/.exec(input.code);
+  if (asked) chat.look = wantsToSee(fold(asked[2]));
   // Một script Python dài cũng chỉ là một lệnh python_run, nên chỉ đếm script ngắn.
   // Chờ việc nền thì một lượt một lệnh là đúng cách: không tính, cũng không xóa số đã đếm.
   if (run.callCount !== 1 || run.calls[0]?.name !== "code_job_wait") chat.single = run.callCount === 1 && input.code.length < 500 ? chat.single + 1 : 0;

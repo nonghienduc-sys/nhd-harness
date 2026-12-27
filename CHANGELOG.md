@@ -1,3 +1,14 @@
+## 0.42.8 (27/12/2026)
+
+Người dùng nhờ mở Zalo: AI báo đã mở mà trên màn hình không thấy gì, rồi mỗi lệnh trên Zalo đứng chờ hơn 2 giây. Cả hai chỗ ấy đã sửa.
+
+- w.show() đưa cửa sổ ra trước cho người dùng xem. Nó chỉ trả `{shown: true}` khi họ thật sự nhìn thấy cửa sổ, còn bị che hay nằm ngoài màn hình thì nói vì sao. Chỗ họ đang gõ giữ nguyên, và các lệnh khác vẫn chạy ngầm phía sau như trước.
+- Zalo bị cửa sổ khác che thì mỗi lệnh nhanh hơn khoảng 2 giây. Ứng dụng Electron như Zalo, Discord, Figma bị che kín vẫn dựng trang như thường, nên nay được đọc và bấm ngay ở chỗ nó đang nằm. Trước đây bộ điều khiển nâng cửa sổ lên rồi chờ khung chứa trang hiện lại, mà ở Zalo khung ấy đã ẩn một lần thì không bao giờ hiện lại nữa.
+- Zalo đang thu nhỏ cũng không còn phải chờ dấu hiệu ấy.
+- Ứng dụng cùng kiểu mà làm bằng Electron đời 37 trở về trước thì sau một lần thu nhỏ, cửa sổ thành ra trống trơn trong mắt bộ điều khiển. Nay đọc được.
+- Cửa sổ mang một độ mờ chung, như Zalo sau lần đầu hiện lại từ khay, được mở ra ở dạng trong suốt rồi trả lại đúng độ mờ cũ. Ứng dụng tự đổi độ mờ giữa chừng thì cửa sổ không lóe lên trước mặt người dùng và cũng không biến mất sau đó.
+- Mở Harness lúc máy bận không còn chạy thêm một bộ giám sát đường hầm thứ hai rồi ghi nhầm là đường hầm không khởi động được.
+
 ## 0.42.7 (26/12/2026)
 
 Trang tự viết thường chỉ đổi màu nền, gắn thêm một tên lớp, hay vẽ một dấu tích cho mục vừa được chọn. Cây giao diện của Windows không kể những điều đó, nên AI bấm đúng một xã trong tờ khai mà chỉ thấy "không có gì đổi", rồi mất thêm 13 lượt để chụp ảnh và bấm lại (Antigravity, đo cùng ngày). Nay bộ điều khiển đọc được màu nền, tên lớp, những thứ vẽ cạnh chữ, và so hình của cửa sổ trước với sau cú bấm.

@@ -8,19 +8,20 @@ import { drawnText } from "./drawn-text.js";
 
 /** Cách dùng từng lệnh của `w`: cho help('openApp'), help('w.fill') và String(w.fill). */
 export const APP_DOCS: Record<string, string> = {
-  form: "w.form(query?) returns the window, or its open dialog, as text: fields with values, buttons, tabs, menus, tables, lists, other text, text drawn as a picture",
+  form: "w.form(query?) returns the window, or its open dialog, as text: fields with values, buttons, tabs, menus, tables, lists, other text, drawn text too",
   read: "w.read(maxChars=20000) returns all text, documents in full",
-  fill: "w.fill({'Label':value,...}) as t.fill: text, numbers, dates 25/12/2026, dropdowns (item text), switches (true/false); reads all back and throws on the first problem. A document or message box that holds text you did not write needs {replace:true}. Excel cells are labels too: {'B2':3,'D5':'=SUM(D2:D4)','A7':[[row],[row]]}; was = old content",
-  edit: "w.edit([{old,new,all?}]) replaces text in a Word document, keeps its format; old must occur exactly once, or all:true",
+  fill: "w.fill({'Label':value,...}) as t.fill: text, numbers, dates 25/12/2026, dropdowns (item text), switches (true/false); reads all back, throws on the first problem. A document or message box that holds text you did not write needs {replace:true}. Excel cells are labels too: {'B2':3,'D5':'=SUM(D2:D4)','A7':[[row],[row]]}; was = old content",
+  edit: "w.edit([{old,new,all?}]) replaces text in a Word document, keeps its format; old must occur once, or all:true",
   click: "w.click('Text',{waitText?,ms?,double?,right?,confirm?}) clicks a button, tab, link, row or item once and returns {clicked, changes: new lines in the window, dialog?}. confirm:'words' also presses Yes/OK of the question that follows, if it contains those words, else returns that dialog. Menus, trees and the button of one row by path: 'File > Save As', 'text in the row > Edit'. On a picture from w.shot(): w.click({x,y},{label:'what is there'})",
   keys: "w.keys('CTRL+S') or 'DOWN DOWN ENTER' goes to this window only: {changes, dialog?, saved?}; takes confirm too",
-  type: "w.type('text') types where the cursor is; for a field use w.fill",
-  waitText: "w.waitText(text, ms=15000) returns the window text once it holds that text, else throws; w.waitGone(text, ms) the opposite",
+  type: "w.type('text') types at the cursor; fields: w.fill",
+  waitText: "w.waitText(text, ms=15000) returns the window text once it holds it, else throws; w.waitGone(text, ms) the opposite",
   table: "w.table(name?,{rows=200}) returns {columns, rows:[{column:value}], total, incomplete?} of a whole table, list or sheet",
-  scroll: "w.scroll(dy=800,{at:'text inside the list' or {x,y} on the last w.shot()}) scrolls; hidden rows need no scrolling, w.click finds them",
-  shot: "w.shot({grid?,crop:[x,y,w,h]?}) pictures the window even when covered, with code_run images:true; only for shapes and layout: w.form() reads the text and w.click('text') finds it, also inside drawings",
+  scroll: "w.scroll(dy=800,{at:'text in the list' or {x,y} on the last w.shot()}); rows out of view need none, w.click finds them",
+  shot: "w.shot({grid?,crop:[x,y,w,h]?}) pictures the window, with code_run images:true; only for shapes and layout: w.form() reads the text and w.click('text') finds it, in drawings too",
+  show: "w.show() puts it in front on the user's screen, when they ask to see it; returns {shown}",
   choose: "w.choose('D:/x/a.pdf') fills the open Open/Save dialog and confirms; {replace:true} overwrites",
-  close: "w.close({discard?}) closes a window that openApp opened; discard:true answers Don't save. {asked:true} only when the user asked to close their own window",
+  close: "w.close({discard?}) closes a window that openApp opened; discard:true answers Don't save. {asked:true} only when the user asked to close theirs",
 };
 
 /** Chạy trong vm context của code_run. makeForms là FORM_BOOTSTRAP, nhận một callTool và wait riêng cho từng cửa sổ. sleep(ms): chỉ dùng để chờ một cửa sổ hiện ra. */
@@ -1095,6 +1096,13 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms, sleep) => {
     };
     const shot = async ({ grid = 0, crop, max = 1280 } = {}) => { await calm(); const r = await callTool("desktop_look", { op: "shot", w: win.w, max, grid: grid === true ? 100 : Number(grid) || 0, ...(crop ? { crop } : {}) }); picture = r; const seen = inRows(await sights(await fresh())).slice(0, 60).map((row) => row.map((run) => { const { x, y } = middle(run); return phrase(run) + " @" + Math.round((x - r.left) * r.scale) + "," + Math.round((y - r.top) * r.scale); }).join(" | ")); return { width: r.width, height: r.height, ...(seen.length ? { text: seen.join("\n"), tip: "w.click('words in the picture') finds and presses them, also where this reading is off: no need to open the image" } : {}) }; };
 
+    /** Mọi lệnh khác chạy ngầm sau các cửa sổ của người dùng. Họ bảo mở cho họ xem thì phải đưa ra trước, kẻo AI nói đã mở mà họ không thấy gì. */
+    const show = async () => {
+      const { seen, away, off = 0 } = await act({ op: "show" });
+      const why = away ? "cửa sổ nằm ở màn hình ảo khác: nhờ người dùng bấm biểu tượng của nó trên thanh tác vụ" : off >= 100 - seen - 10 ? "phần còn lại nằm ngoài màn hình" : "một cửa sổ luôn nằm trên cùng đang che nó";
+      return { shown: seen >= 50, ...(seen < 90 ? { seen: seen + "%", why } : {}) };
+    };
+
     /** Hộp chọn tệp của Windows đang mở: điền đường dẫn vào ô tên tệp rồi bấm nút chính. */
     const choose = async (path, { replace = false } = {}) => {
       const file = String(path).replace(/\//g, "\\"), name = fold(file.split("\\").pop());
@@ -1150,7 +1158,7 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms, sleep) => {
       if (busy) throw new Error("w." + name + " được gọi khi w." + busy + " chưa xong. Viết await trước từng lệnh của w.");
       busy = name; try { return await run(...args); } catch (e) { throw say(blockedBy(byRow(e))); } finally { busy = ""; }
     };
-    const all = { form, read, fill, edit, click: agreeing(click), keys: agreeing(keys), type, waitText, waitGone, table, scroll, shot, choose, close };
+    const all = { form, read, fill, edit, click: agreeing(click), keys: agreeing(keys), type, waitText, waitGone, table, scroll, shot, show, choose, close };
     for (const [name, run] of Object.entries(all)) { w[name] = only(name, run); const doc = DOCS[name]; if (doc) Object.defineProperty(w[name], "toString", { value: () => doc }); }
     w.upload = () => { throw new Error("w không có upload. Bấm nút mở hộp chọn tệp, rồi w.choose('D:/…')."); };
     return w;

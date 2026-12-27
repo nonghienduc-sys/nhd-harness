@@ -274,7 +274,7 @@ export const HELPER_DOCS: Record<string, string> = {
     + Object.values(TAB_DOCS).join(". ") + ". Same label twice: 'Label#2'; no label: '#3' from t.form(). Raw ids: t.tabId, t.browser.",
   openTab: "const t = await openTab(url, {browser?, waitText?, waitMs?}) is withTab without the closing: the tab stays for your next script, useTab(tabId). Call t.close() when the job is done. Methods of t: help('withTab').",
   useTab: "useTab(tabId, browser?) gives the t object of withTab for a tab that is already open; it does not close it. Methods of t: help('withTab').",
-  openApp: "const w = await openApp('Calculator' | 'D:/a.docx' | 'D:/x/app.exe', {args?, waitText?, ms?}) opens a Windows app or document behind the user's windows; the user's mouse and keyboard are never used. "
+  openApp: "const w = await openApp('Calculator' | 'D:/a.docx' | 'D:/x/app.exe', {args?, waitText?, ms?}) opens a Windows app or document behind the user's windows, never using their mouse or keyboard. "
     + Object.values(APP_DOCS).join(". ") + ". Browsers, AI apps, terminals and password managers are refused.",
   useApp: "const w = await useApp('words of the window title, or the app name', {ms?}) takes a window that is already open; ms: wait that long for one that is still starting. It is the user's: w.close() is refused. Methods of w: help('openApp').",
   apps: "await apps() lists the open windows: [{title, app, minimized?, front?}]. Then useApp('title').",

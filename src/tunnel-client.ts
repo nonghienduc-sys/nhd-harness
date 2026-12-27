@@ -120,11 +120,12 @@ export class TunnelSupervisorClient {
   private async ensureSupervisor(takeOver = false) {
     if (this.ensurePromise) return this.ensurePromise;
     this.ensurePromise = (async () => {
+      const readOnly = () => this.lockedOut && this.cache.desiredRunning && !takeOver;
+      const attached = () => this.store.audit("tunnel_supervisor", "attached", { supervisorPid: this.cache.supervisor?.pid ?? null, controlPort: this.controlPort, ...(readOnly() ? { readOnly: true } : {}) });
       if (await this.reachable()) return;
-      if (this.lockedOut && this.cache.desiredRunning && !takeOver) {
-        this.store.audit("tunnel_supervisor", "attached", { supervisorPid: this.cache.supervisor?.pid ?? null, controlPort: this.controlPort, readOnly: true });
-        return;
-      }
+      // v0.42.8: lúc mở app máy bận, câu hỏi đầu có khi quá 0,7 giây. Tệp trạng thái vừa được ghi thì supervisor còn sống: hỏi lại, đừng mở thêm một cái rồi báo hỏng.
+      for (let again = 0; again < 5 && !this.lockedOut && this.supervisorPid() !== null; again += 1) if (await this.reachable()) return;
+      if (readOnly()) return attached();
       if (this.lockedOut) this.stopLockedSupervisor("replace_to_start");
       const script = resolve(process.cwd(), "dist", "tunnel-supervisor.js");
       if (!existsSync(script)) throw new Error(`Tunnel supervisor runtime is missing: ${script}`);
@@ -144,10 +145,7 @@ export class TunnelSupervisorClient {
       child.unref();
       for (let attempt = 0; attempt < 120; attempt += 1) {
         await sleep(125);
-        if (await this.reachable()) {
-          this.store.audit("tunnel_supervisor", "attached", { supervisorPid: this.cache.supervisor?.pid ?? null, controlPort: this.controlPort });
-          return;
-        }
+        if (await this.reachable() || readOnly()) return attached();
       }
       throw new Error("Tunnel supervisor did not become ready within 15 seconds.");
     })().finally(() => { this.ensurePromise = null; });
