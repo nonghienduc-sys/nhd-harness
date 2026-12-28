@@ -84,7 +84,7 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms, sleep) => {
   };
   const control = (v, n, labels) => {
     if (/^System\./.test(n.id || "") && (treeOf(v).by.get(n.p) || {}).t === "item") return null; // các cột của một tệp trong File Explorer
-    const c = { selectorId: v.id + ":" + n.i, disabled: !!n.dis, frame: n.w, bounds: { x: n.r[0], y: n.r[1], width: n.r[2], height: n.r[3] }, name: clean(n.l || n.n || n.help), text: "", value: "", tag: "", type: "", role: "" };
+    const c = { selector_id: v.id + ":" + n.i, disabled: !!n.dis, frame: n.w, bounds: { x: n.r[0], y: n.r[1], width: n.r[2], height: n.r[3] }, name: clean(n.l || n.n || n.help), text: "", value: "", tag: "", type: "", role: "" };
     Object.defineProperty(c, "node", { value: n, enumerable: false }); const as = (more) => Object.assign(c, more);
     // Ô chọn, công tắc do trang web tự làm bằng một khối thường: tên là chữ đứng cạnh, giá trị là chữ bên trong, còn công tắc thì chỉ tên lớp nói đang bật hay tắt.
     const made = madeAs(v, n); if (made) return as({ made, ...(made === "select" ? { role: "combobox", type: "custom-select", value: inner(v, n), text: inner(v, n), note: "drawn by the page" } : { role: "switch", value: ON.test(n.cls || "") ? "checked" : "unchecked", note: "drawn by the page" + (n.cls ? ', class "' + short(n.cls, 40) + '"' : "") }) });
@@ -554,7 +554,7 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms, sleep) => {
       throw new Error("Lệnh này không dùng được với ứng dụng Windows.");
     });
     /** Phần dùng chung chờ tới 4 giây nếu không thấy ô hay nút nào; ở cửa sổ thì có chờ cũng không có thêm. */
-    const some = (all) => all.some((c) => c.node.f || c.tag === "button") ? all : [...all, { selectorId: "", node: {}, tag: "button", name: "" }];
+    const some = (all) => all.some((c) => c.node.f || c.tag === "button") ? all : [...all, { selector_id: "", node: {}, tag: "button", name: "" }];
     /** Chữ trong những khung ứng dụng tự vẽ, đọc ngay trên máy: lần đầu 0,3 đến 0,8 giây, sau đó chỉ đọc lại phần hình đã đổi. Máy không có bộ nhận chữ thì coi như không thấy gì. */
     const sights = async (v, closer = false) => {
       const kept = closer ? "closer" : "sights"; if (v[kept]) return v[kept]; let list = [], sum = 0;
@@ -826,7 +826,7 @@ export const APP_BOOTSTRAP = String.raw`((callTool, makeForms, sleep) => {
       const yes = controlsOf(front(cur)).filter((c) => c.tag === "button" && shows(c.node) && !c.disabled && (d ? d.buttons : asks).includes(c.name) && YES.test(fold(c.name)));
       if (!d && !yes.length) return out;
       if (!fits || yes.length !== 1) return { ...out, confirmed: false };
-      await press({ op: "click", ...node(yes[0].selectorId) });
+      await press({ op: "click", ...node(yes[0].selector_id) });
       return outcome({ ...(out.clicked ? { clicked: out.clicked } : { keys: out.keys }), confirmed: short(asks.filter((s) => s !== yes[0].name).join(": "), 200) });
     };
     const keys = async (value, { waitText: want, ms } = {}) => { await fresh(); const { saved } = await press({ op: "keys", value: String(value) }); if (want) await waitText(want, ms); return outcome({ keys: String(value), ...(saved === undefined ? {} : { saved }) }); };

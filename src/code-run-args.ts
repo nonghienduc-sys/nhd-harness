@@ -19,6 +19,18 @@ export type ArgRepair = {
 type Props = Record<string, any>;
 type Schema = { properties?: Props; required?: string[]; additionalProperties?: unknown };
 
+/**
+ * Kết quả gọi nó bằng tên này, tham số lại mang tên khác, mà không gộp tên được: dòng của coc_coc_browsers có cả browserId (mã) lẫn browser
+ * (chrome hay coccoc). Bài thử v04211-khop-ten soát hai bảng này với tên thật.
+ */
+export const RETURNED_AS: Record<string, string> = { browser_id: "browser" };
+/**
+ * Danh sách trả {id} còn lệnh nhận tên đầy đủ: terminal_session trả id, terminal_session_execute nhận session_id.
+ * Chỉ các tham số ở đây nhận `id`, và chỉ khi công cụ không có tham số id của riêng nó.
+ */
+export const OWN_ID: ReadonlySet<string> = new Set(["session_id", "run_id", "job_id", "plan_id", "decision_id", "handoff_id", "lock_id", "reservation_id", "image_id", "source_id",
+  "window_id", "candidate_id", "entry_id", "review_id", "quy_trinh_id", "snapshot_id", "document_id", "edit_session_id", "artifact_id", "video_id", "lease_id"]);
+
 /** Mỗi nhóm là một nghĩa. Chỉ dùng khi công cụ có đúng một tên trong nhóm. */
 const SYNONYMS = [
   ["text", "content", "value"],
@@ -39,6 +51,7 @@ const ALIASES: Record<string, Record<string, string>> = {
   luat_trich: { van_ban: "so_hieu" },
   luat_tim: { truy_van: "query" },
   dia_danh: { query: "ten" },
+  task_plan: { key: "phase_key" },
 };
 
 const VALUE_ALIASES: Record<string, Record<string, Record<string, unknown>>> = {
@@ -48,11 +61,11 @@ const VALUE_ALIASES: Record<string, Record<string, Record<string, unknown>>> = {
 
 /** Khóa thừa nhưng không làm sai kết quả, nên không cần báo. */
 const HARMLESS: Record<string, RegExp> = {
-  coc_coc_click: /^(tab_?id|browser)$/i,
-  coc_coc_fill: /^(tab_?id|browser)$/i,
-  coc_coc_edit_text: /^(tab_?id|browser)$/i,
-  coc_coc_upload_file: /^browser$/,
-  coc_coc_save_image: /^browser$/,
+  coc_coc_click: /^(tab_?id|browser(_?id)?)$/i,
+  coc_coc_fill: /^(tab_?id|browser(_?id)?)$/i,
+  coc_coc_edit_text: /^(tab_?id|browser(_?id)?)$/i,
+  coc_coc_upload_file: /^browser(_?id)?$/i,
+  coc_coc_save_image: /^browser(_?id)?$/i,
   pdf_pages_view: /^images$/,
   pdf_document: /^images$/,
   fs_apply_write: /^(overwrite|encoding)$/,
@@ -148,6 +161,44 @@ function coerce(value: unknown, p: any): unknown {
   return value;
 }
 
+const alternatives = (s: any): any[] => !s || typeof s !== "object" ? [] : [s, ...[...(s.anyOf ?? []), ...(s.oneOf ?? []), ...(s.allOf ?? [])].flatMap(alternatives)];
+
+/** Khóa ở tầng trong ({condition:{selectorId}}, {steps:[{timeoutMs}]}): chỉ đổi cách viết, và chỉ khi có đúng một tên khớp. Không đổi gì thì trả chính `value`. */
+function respellInside(value: unknown, schema: any, depth = 0): unknown {
+  if (!value || typeof value !== "object" || depth > 8) return value;
+  const kinds = alternatives(schema);
+  if (Array.isArray(value)) {
+    const items = kinds.flatMap(k => k.items && typeof k.items === "object" ? [k.items] : []);
+    if (!items.length) return value;
+    const list = value.map(v => respellInside(v, { anyOf: items }, depth + 1));
+    return list.some((v, i) => v !== value[i]) ? list : value;
+  }
+  const props: Record<string, any[]> = {};
+  for (const k of kinds) for (const [name, p] of Object.entries(k.properties ?? {})) (Object.hasOwn(props, name) ? props[name] : props[name] = []).push(p);
+  const names = Object.keys(props);
+  if (!names.length) return value;
+  // Bảng tự do (tên cột, tên ô trong mẫu) thì khóa nào cũng là của người gọi.
+  const free = kinds.some(k => k.additionalProperties);
+  let changed = false;
+  const out = Object.entries(value).map(([key, v]) => {
+    const same = Object.hasOwn(props, key) || free ? [] : names.filter(n => plain(n) === plain(key));
+    const name = same.length === 1 && !Object.hasOwn(value, same[0]) ? same[0] : key;
+    const inner = Object.hasOwn(props, name) ? respellInside(v, { anyOf: props[name] }, depth + 1) : v;
+    if (name !== key || inner !== v) changed = true;
+    return [name, inner];
+  });
+  return changed ? Object.fromEntries(out) : value;
+}
+
+/**
+ * Lệnh gọi thẳng, không qua code_run: chỉ đổi cách viết. AI chép {selectorId} từ một kết quả thì lệnh nào cũng nhận, ứng dụng nào cũng vậy.
+ * Trả chính `args` khi không có gì để đổi.
+ */
+export function respellToolArgs(args: unknown, schema: unknown): unknown {
+  const known = args && typeof args === "object" && !Array.isArray(args) ? toolArgSchema(schema) : null;
+  return known ? respellInside(args, known) : args;
+}
+
 /** `schema` là inputSchema của công cụ đã đăng ký (zod hoặc JSON Schema). Không sửa `args` gốc. */
 export function repairToolArgs(tool: string, args: Record<string, unknown>, schema: unknown): ArgRepair {
   const known = toolArgSchema(schema);
@@ -168,7 +219,9 @@ export function repairToolArgs(tool: string, args: Record<string, unknown>, sche
     const sameName = only(Object.keys(props).filter(p => plain(p) === plain(name)));
     const alias = Object.entries(ALIASES[tool] ?? {}).find(([from]) => plain(from) === plain(name))?.[1];
     const group = SYNONYMS.find(names => names.some(n => plain(n) === plain(name)));
-    const target = [sameName, alias, group && only(group)].find(free);
+    const returned = Object.entries(RETURNED_AS).find(([from]) => plain(from) === plain(name))?.[1];
+    const entity = name === "id" ? only(Object.keys(props).filter(p => OWN_ID.has(p))) : undefined;
+    const target = [sameName, alias, returned, group && only(group), entity].find(free);
     if (target) { out[target] = value; renamed.push(`${name}→${target}`); continue; }
     const seconds = timeoutSeconds(name, value);
     const timeName = seconds === null ? undefined : only(["timeout_ms", "timeout_s", "timeout_seconds"]) ?? only(["max_s", "max_seconds", "wait_s"]);
@@ -185,7 +238,7 @@ export function repairToolArgs(tool: string, args: Record<string, unknown>, sche
 
   for (const [name, raw] of Object.entries(out)) {
     const p = props[name];
-    let value = VALUE_ALIASES[tool]?.[name]?.[String(raw)] ?? coerce(raw, p);
+    let value = VALUE_ALIASES[tool]?.[name]?.[String(raw)] ?? respellInside(coerce(raw, p), p);
     if (isNumber(p) && typeof value === "number" && LIMIT_LIKE.test(name)) {
       const lo = p.minimum ?? -Infinity, hi = p.maximum ?? Infinity, held = Math.min(hi, Math.max(lo, value));
       if (held !== value) { notes.push(`${tool}: ${name}=${value} ngoài khoảng ${lo}..${hi}, đã dùng ${held}.`); value = held; }

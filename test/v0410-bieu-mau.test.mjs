@@ -9,6 +9,8 @@ import { runCodeScript } from "../dist/code-run.js";
 import { compactToolHelp, describeTools } from "../dist/code-run-helpers.js";
 import { explainFolder, mediaFolderNames, mediaFolders } from "../dist/media-folders.js";
 
+/** Máy chủ thật đổi tên trường cho khớp tham số trước khi trả vào script (src/param-names.ts). */
+const NAMES = new Map([["selectorId", "selector_id"], ["tabId", "tab_id"]]);
 const out = value => ({ structuredContent: value, content: [] });
 const error = text => ({ isError: true, content: [{ type: "text", text }] });
 
@@ -31,7 +33,7 @@ function page(list, { onClick, onChange, onLeave, fail, upload, url = "http://th
     coc_coc_click: a => { const c = find(a.selector_id); if (c.value === "checked" || c.value === "unchecked") c.value = c.value === "checked" ? "unchecked" : "checked"; return onClick?.(state, c) ?? { clicked: true }; },
     coc_coc_upload_file: a => upload(a),
   };
-  state.deps = { checkTool: async () => null, callTool: async (name, args) => { state.calls.push({ name, args }); const r = fail?.(state, name, args) ?? reply[name](args); return r.isError ? r : out(r); } };
+  state.deps = { checkTool: async () => null, paramNames: () => NAMES, callTool: async (name, args) => { state.calls.push({ name, args }); const r = fail?.(state, name, args) ?? reply[name](args); return r.isError ? r : out(r); } };
   state.wrote = () => state.calls.filter(c => !["coc_coc_tab", "coc_coc_inspect"].includes(c.name) && c.args.action !== "press");
   return state;
 }

@@ -2009,7 +2009,7 @@ export class CocCocBridgeService {
       return tab;
     }
     const tab = this.chooseTab(true, browser);
-    if (!tab) throw new Error("bridge_missing: Trình duyệt này chưa có tab web nào mở. Mở tab trước bằng withTab(url, ...) hoặc coc_coc_tab({action:'open', url, agentWindow:true}) (mở ngầm trong cửa sổ làm việc), rồi làm tiếp.");
+    if (!tab) throw new Error("bridge_missing: Trình duyệt này chưa có tab web nào mở. Mở tab trước bằng withTab(url, ...) hoặc coc_coc_tab({action:'open', url, agent_window:true}) (mở ngầm trong cửa sổ làm việc), rồi làm tiếp.");
     return tab;
   }
 

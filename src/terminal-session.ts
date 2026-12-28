@@ -124,7 +124,7 @@ export class TerminalSessionManager {
     const session = this.requireSession(id);
     if (session.state === "busy") throw new TerminalSessionError("BUSY", "Terminal session already has an active step.");
     if (session.state !== "open" && session.state !== "failed") throw new TerminalSessionError("NOT_OPEN", `Terminal session is ${session.state}.`);
-    if (!/^[a-f0-9]{64}$/i.test(commandHash)) throw new Error("commandHash must be a SHA-256 hex string.");
+    if (!/^[a-f0-9]{64}$/i.test(commandHash)) throw new Error("command_hash must be a SHA-256 hex string.");
     const now = this.now();
     const sequence = session.sequence + 1;
     session.sequence = sequence;

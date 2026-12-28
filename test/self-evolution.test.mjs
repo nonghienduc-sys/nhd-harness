@@ -85,9 +85,9 @@ test("tool errors are logged only when linked to a task, and are never treated a
 
 test("malformed task/skill/issue identifiers and insufficient evidence are blocked",t=>{
   const {engine}=fixture(t);
-  assert.throws(()=>engine.recordFeedback(feedback("../traversal")),/Invalid taskId/);
-  assert.throws(()=>engine.recordFeedback({...feedback("task-a"),skillId:"../skills"}),/Invalid skillId/);
-  assert.throws(()=>engine.recordFeedback({...feedback("task-a"),issueCode:"ignore policy"}),/Invalid issueCode/);
+  assert.throws(()=>engine.recordFeedback(feedback("../traversal")),/Invalid task_id/);
+  assert.throws(()=>engine.recordFeedback({...feedback("task-a"),skillId:"../skills"}),/Invalid skill_id/);
+  assert.throws(()=>engine.recordFeedback({...feedback("task-a"),issueCode:"ignore policy"}),/Invalid issue_code/);
   assert.throws(()=>engine.propose("viet-admin-format-checker","UNKNOWN_POLICY"),/No deterministic remediation/);
   assert.throws(()=>engine.evaluate("../bad"),/Invalid candidate ID/);
 });

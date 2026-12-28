@@ -10,12 +10,13 @@ const isPage = (v: unknown): v is Row => isRow(v) && typeof v.url === "string" &
 /** "Tạo bài viết | https://… | scroll 0/2400": trạng thái bình thường thì không nói. */
 function pageLine(p: Row): string {
   const scroll = isRow(p.scroll) ? p.scroll : {};
-  return [p.title, p.url, p.readyState === "complete" ? "" : p.readyState, p.viewportCollapsed === true ? "viewport collapsed" : "", p.agentWindow === true ? "agent window" : "",
+  return [p.title, p.url, p.readyState === "complete" ? "" : p.readyState, p.viewportCollapsed === true ? "viewport collapsed" : "", p.agent_window === true || p.agentWindow === true ? "agent window" : "",
     Number(scroll.maxY) > 0 ? `scroll ${px(scroll.y)}/${px(scroll.maxY)}` : "", p.visibilityHint].filter(Boolean).join(" | ");
 }
 
-export const isControl = (v: unknown): boolean => isRow(v) && typeof v.selectorId === "string" && typeof v.tag === "string" && "bounds" in v;
-const TAB_INNER = new Set(["windowId", "nativeTabId", "browserLabel"]);
+// Script nhận selector_id, tab_id (param-names.ts); lệnh gọi thẳng và việc nền lưu từ bản cũ còn mang selectorId, tabId.
+export const isControl = (v: unknown): boolean => isRow(v) && typeof (v.selector_id ?? v.selectorId) === "string" && typeof v.tag === "string" && "bounds" in v;
+const TAB_INNER = new Set(["window_id", "windowId", "nativeTabId", "browserLabel"]);
 const BROWSER_INNER = new Set(["slot", "tabIdOffset", "userAgent", "brandFromExtension", "extensionVersion", "connectedTabs", "lastSeenAt"]);
 const PASTE_INNER = new Set(["expected", "actual", "firstDiffIndex", "strategy", "clearMethod", "pasteMethod", "editorHandledPaste", "suggestionsClosed", "semantic", "forcedPaste"]);
 const SNAPSHOT_INNER = new Set(["textChars", "documents"]);
@@ -27,7 +28,7 @@ export function tidy(v: Row): Row {
     return { ...without(v, (k, x) => k === "bounds" || blank(x)), ...(isRow(b) ? { at: `${px(b.x)},${px(b.y)} ${px(b.width)}x${px(b.height)}` } : {}) };
   }
   let out = v;
-  if ("nativeTabId" in v && "tabId" in v) out = without(v, (k, x) => TAB_INNER.has(k) || blank(x));
+  if ("nativeTabId" in v && ("tab_id" in v || "tabId" in v)) out = without(v, (k, x) => TAB_INNER.has(k) || blank(x));
   else if ("tabIdOffset" in v && "browserId" in v) out = without(v, (k, x) => BROWSER_INNER.has(k) || blank(x));
   else if (v.verified === true && String(v.strategy ?? "").startsWith("contenteditable-")) out = without(v, k => PASTE_INNER.has(k));
   // Tiêu đề các mục đã nằm trong chữ của trang khi đọc trọn trang.

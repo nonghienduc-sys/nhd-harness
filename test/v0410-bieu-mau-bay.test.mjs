@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { runCodeScript } from "../dist/code-run.js";
 
+/** Máy chủ thật đổi tên trường cho khớp tham số trước khi trả vào script (src/param-names.ts). */
+const NAMES = new Map([["selectorId", "selector_id"], ["tabId", "tab_id"]]);
 const error = text => ({ isError: true, content: [{ type: "text", text }] });
 const box = (x, y, width = 200, height = 30) => ({ x, y, width, height });
 const button = (name, more) => ({ tag: "button", type: "submit", name: "", text: name, ...more });
@@ -35,7 +37,7 @@ function page(list, { cut = 500, keep = (_, text) => text, onClick, fail, text =
       c.value = o[0]; state.onFill?.(c); return { ok: true, value: o[0], selectedText: o[1] };
     },
   };
-  state.deps = { checkTool: async () => null, callTool: async (name, args) => { const r = fail?.(state, name, args) ?? reply[name](args); return r.isError ? r : { structuredContent: r, content: [] }; } };
+  state.deps = { checkTool: async () => null, paramNames: () => NAMES, callTool: async (name, args) => { const r = fail?.(state, name, args) ?? reply[name](args); return r.isError ? r : { structuredContent: r, content: [] }; } };
   return state;
 }
 const on = (state, body) => runCodeScript({ code: `const t = await openTab('http://thu.vn/a', {browser:'b1'}); ${body}`, timeoutMs: 20_000 }, state.deps);

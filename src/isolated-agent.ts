@@ -199,7 +199,7 @@ export class IsolatedAgentService {
     return result;
   }
   async browserClick(selectorIdInput: string, taskRunId?: string) {
-    const selectorId = bounded(selectorIdInput, 256, "selectorId");
+    const selectorId = bounded(selectorIdInput, 256, "selector_id");
     const cached = this.selector(selectorId);
     const risk = this.assessBrowserClick(cached.meta);
     this.requireAuthorization(risk, taskRunId);
@@ -209,7 +209,7 @@ export class IsolatedAgentService {
     return { result, risk };
   }
   async browserFill(selectorIdInput: string, textInput: string) {
-    const selectorId = bounded(selectorIdInput, 256, "selectorId");
+    const selectorId = bounded(selectorIdInput, 256, "selector_id");
     const text = String(textInput ?? "").slice(0, 2_000);
     const cached = this.selector(selectorId);
     const description = `${cached.meta.type} ${cached.meta.name} ${cached.meta.text}`;
@@ -246,8 +246,8 @@ export class IsolatedAgentService {
   }
 
   async desktopInspect(windowIdInput: string, query = "", limit = 300) {
-    const windowId = bounded(windowIdInput, 128, "windowId");
-    if (!/^\d+$/.test(windowId)) throw new Error("windowId must be a numeric Sandbox HWND.");
+    const windowId = bounded(windowIdInput, 128, "window_id");
+    if (!/^\d+$/.test(windowId)) throw new Error("window_id must be a numeric Sandbox HWND.");
     const boundedLimit = Math.max(20, Math.min(Math.floor(limit), 1000));
     const q = String(query ?? "").trim().slice(0, 500);
     let raw: Record<string, unknown>;
@@ -306,12 +306,12 @@ export class IsolatedAgentService {
     let risk: IsolatedRisk = { level: input.action === "click_point" ? "high" : "moderate", category: "isolated_gui_action", reason: "GUI mutation occurs only inside the isolated desktop." };
     if (SENSITIVE_ACTION.test(description)) risk = { level: "high", category: "sensitive_gui_action", reason: "The isolated GUI action may have a sensitive external side effect." };
     this.requireAuthorization(risk, input.taskRunId);
-    const windowId = input.windowId ? bounded(input.windowId, 128, "windowId") : "";
-    if (!windowId || !/^\d+$/.test(windowId)) throw new Error("A numeric Sandbox windowId is required for isolated desktop actions.");
+    const windowId = input.windowId ? bounded(input.windowId, 128, "window_id") : "";
+    if (!windowId || !/^\d+$/.test(windowId)) throw new Error("A numeric Sandbox window_id is required for isolated desktop actions.");
     if (input.action === "click_point") throw new Error("Normalized coordinate clicks are disabled in the WinApp UI backend; inspect the window and use an accessible selector instead.");
     let result: unknown;
     if (input.action === "invoke") {
-      const selectorId = bounded(input.selectorId, 256, "selectorId");
+      const selectorId = bounded(input.selectorId, 256, "selector_id");
       const meta = this.desktopSelector(windowId, selectorId);
       assertPaymentAction(`${meta.controlType} ${meta.name} ${meta.automationId} ${meta.className}`);
       const access = resolveAccessMode(this.accessModeSettings());
@@ -319,7 +319,7 @@ export class IsolatedAgentService {
       result = await this.runWinAppUi(["invoke", selectorId, "-w", windowId], 15_000);
       this.desktopSelectorCache.clear();
     } else if (input.action === "set_text") {
-      const selectorId = bounded(input.selectorId, 256, "selectorId");
+      const selectorId = bounded(input.selectorId, 256, "selector_id");
       const meta = this.desktopSelector(windowId, selectorId);
       const descriptor = `${meta.controlType} ${meta.name} ${meta.automationId} ${meta.className}`;
       assertPaymentAction(descriptor);

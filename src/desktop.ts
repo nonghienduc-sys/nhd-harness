@@ -163,7 +163,7 @@ export class DesktopService {
     if (!open && !input.taskRunId) throw new Error("Host desktop mutation requires a running durable task and task_run_id.");
     if (!open && !this.taskAuthorizations?.allows(input.taskRunId!, "moderate")) throw new Error("Host desktop mutation requires an active moderate-or-higher task authorization.");
     if (input.action === "click_point" || input.action === "double_click_point" || input.action === "scroll") {
-      if (!input.windowId || !/^[0-9]+$/.test(input.windowId)) throw new Error("A valid windowId is required for visual navigation.");
+      if (!input.windowId || !/^[0-9]+$/.test(input.windowId)) throw new Error("A valid window_id is required for visual navigation.");
       // A Flutter reader exposes an opaque pane. This is NOT permission to click arbitrary host desktop coordinates.
       const app = await this.resolveAppScope(input.windowId);
       if (app !== "NEU Reader") throw new Error("Host coordinate clicks remain blocked outside the verified NEU Reader window; other apps still require inspected selectors.");
@@ -181,13 +181,13 @@ export class DesktopService {
       return {...body,app,category:"safe_reader_navigation"};
     }
     if (input.action === "activate" || input.action === "press_key") {
-      if (!input.windowId || !/^\d+$/.test(input.windowId)) throw new Error("A valid windowId is required for this desktop action.");
+      if (!input.windowId || !/^\d+$/.test(input.windowId)) throw new Error("A valid window_id is required for this desktop action.");
       const body = await this.request("/ui/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: input.action, windowId: input.windowId, key: input.key }) }, 45_000);
       this.store.audit("desktop_action", "success", { action: input.action, windowId: input.windowId, taskRunId: input.taskRunId, risk: "moderate", category: "safe_navigation" });
       return body;
     }
     if (input.action !== "invoke" && input.action !== "set_text") throw new Error("Unsupported host desktop action.");
-    if (!input.selectorId) throw new Error("A short-lived selectorId is required for this desktop action.");
+    if (!input.selectorId) throw new Error("A short-lived selector_id is required for this desktop action.");
     const control = this.controls.get(input.selectorId);
     if (!control) throw new Error("Desktop selector is unknown to the authorization layer. Inspect the window again before acting.");
     const windowId = String(control.windowId || input.windowId || "");

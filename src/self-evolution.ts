@@ -51,9 +51,9 @@ const CODE_RE = /^[A-Z][A-Z0-9_]{2,63}$/;
 const MAX_EVENTS = 50_000;
 
 function validateFeedback(input: EvolutionFeedback) {
-  if (!input.taskId || input.taskId.length > 256 || !/^[a-zA-Z0-9._:-]+$/.test(input.taskId)) throw new Error("Invalid taskId.");
-  if (!ID_RE.test(input.skillId)) throw new Error("Invalid skillId.");
-  if (!CODE_RE.test(input.issueCode)) throw new Error("Invalid issueCode.");
+  if (!input.taskId || input.taskId.length > 256 || !/^[a-zA-Z0-9._:-]+$/.test(input.taskId)) throw new Error("Invalid task_id.");
+  if (!ID_RE.test(input.skillId)) throw new Error("Invalid skill_id.");
+  if (!CODE_RE.test(input.issueCode)) throw new Error("Invalid issue_code.");
   if (!["failure", "success"].includes(input.outcome)) throw new Error("Invalid outcome.");
   if (!["user_correction", "verified_qa", "tool_failure"].includes(input.source)) throw new Error("Invalid feedback source.");
   if (typeof input.verified !== "boolean") throw new Error("verified must be boolean.");

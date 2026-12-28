@@ -195,9 +195,9 @@ export class ExecutionLaneService {
 
   reserve(input: { taskRunId: string; stepId?: string; lane: ExecutionLane; ttlSeconds?: number }): LaneReservation {
     this.cleanupExpiredReservations();
-    const taskRunId = bounded(input.taskRunId, 256, "taskRunId");
+    const taskRunId = bounded(input.taskRunId, 256, "task_run_id");
     this.store.requireActiveTaskRun(taskRunId);
-    const stepId = input.stepId ? bounded(input.stepId, 256, "stepId") : null;
+    const stepId = input.stepId ? bounded(input.stepId, 256, "step_id") : null;
     const limit = input.lane === "background" ? this.backgroundConcurrency : this.isolatedConcurrency;
     const ttlSeconds = Math.max(5, Math.min(Math.floor(input.ttlSeconds ?? 900), 24 * 60 * 60));
     const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
@@ -219,10 +219,10 @@ export class ExecutionLaneService {
   }
 
   releaseReservation(reservationIdInput: string, taskRunIdInput?: string) {
-    const reservationId = bounded(reservationIdInput, 256, "reservationId");
+    const reservationId = bounded(reservationIdInput, 256, "reservation_id");
     const callerTaskRunId = String(taskRunIdInput ?? "").trim();
     if (!callerTaskRunId) {
-      throw new Error("taskRunId is required to release a lane reservation; ownerless release is forbidden.");
+      throw new Error("task_run_id is required to release a lane reservation; ownerless release is forbidden.");
     }
     this.store.requireExistingTaskRun(callerTaskRunId);
     const row = this.store.db.prepare("SELECT task_run_id FROM execution_lane_reservations WHERE id=?").get(reservationId) as { task_run_id?: string } | undefined;
@@ -252,7 +252,7 @@ export class ExecutionLaneService {
 
   acquireLock(input: { resource: string; mode: ResourceLockMode; taskRunId: string; lane: ExecutionLane; ttlSeconds?: number }): ResourceLock {
     const resource = bounded(input.resource, 5_000, "resource");
-    const taskRunId = bounded(input.taskRunId, 256, "taskRunId");
+    const taskRunId = bounded(input.taskRunId, 256, "task_run_id");
     const guarded = this.store.guardResources([resource], {
       mode: input.mode,
       taskRunId,
@@ -267,7 +267,7 @@ export class ExecutionLaneService {
     if (!Array.isArray(input.resources) || input.resources.length === 0) {
       throw new Error("resources must be a non-empty array.");
     }
-    const taskRunId = bounded(input.taskRunId, 256, "taskRunId");
+    const taskRunId = bounded(input.taskRunId, 256, "task_run_id");
     const guarded = this.store.guardResources(input.resources, {
       mode: input.mode,
       taskRunId,
@@ -293,7 +293,7 @@ export class ExecutionLaneService {
   }
 
   releaseTaskResources(taskRunIdInput: string, reason = "task_inactive") {
-    const taskRunId = bounded(taskRunIdInput, 256, "taskRunId");
+    const taskRunId = bounded(taskRunIdInput, 256, "task_run_id");
     let locksReleased = 0;
     let reservationsReleased = 0;
     try {
@@ -321,10 +321,10 @@ export class ExecutionLaneService {
   }
 
   releaseLock(lockIdInput: string, taskRunIdInput?: string) {
-    const lockId = bounded(lockIdInput, 256, "lockId");
+    const lockId = bounded(lockIdInput, 256, "lock_id");
     const callerTaskRunId = String(taskRunIdInput ?? "").trim();
     if (!callerTaskRunId) {
-      throw new Error("taskRunId is required to release a resource lock; ownerless release is forbidden.");
+      throw new Error("task_run_id is required to release a resource lock; ownerless release is forbidden.");
     }
     this.store.requireExistingTaskRun(callerTaskRunId);
     const row = this.store.db.prepare("SELECT task_run_id, resource, mode FROM execution_resource_locks WHERE id=?").get(lockId) as { task_run_id?: string; resource?: string; mode?: string } | undefined;
@@ -362,7 +362,7 @@ export class ExecutionLaneService {
   }
 
   createHandoff(input: { taskRunId: string; fromLane: ExecutionLane; toLane: ExecutionLane }): ArtifactHandoff {
-    const taskRunId = bounded(input.taskRunId, 256, "taskRunId");
+    const taskRunId = bounded(input.taskRunId, 256, "task_run_id");
     if (input.fromLane === input.toLane) throw new Error("Artifact handoff requires different source and destination lanes.");
     const handoffId = id("handoff");
     const root = resolve(this.exchangeRoot, "tasks", safeSegment(taskRunId), handoffId);
@@ -381,7 +381,7 @@ export class ExecutionLaneService {
   cancelHandoff(handoffIdInput: string) { return this.setHandoffState(handoffIdInput, "cancelled"); }
 
   getHandoff(handoffIdInput: string): ArtifactHandoff {
-    const handoffId = bounded(handoffIdInput, 256, "handoffId");
+    const handoffId = bounded(handoffIdInput, 256, "handoff_id");
     const row = this.store.db.prepare("SELECT * FROM execution_handoffs WHERE id=?").get(handoffId) as Record<string, unknown> | undefined;
     if (!row) throw new Error("Artifact handoff was not found.");
     return this.handoffView(row);
@@ -433,7 +433,7 @@ export class ExecutionLaneService {
   }
 
   private setHandoffState(handoffIdInput: string, state: "completed" | "cancelled") {
-    const handoffId = bounded(handoffIdInput, 256, "handoffId");
+    const handoffId = bounded(handoffIdInput, 256, "handoff_id");
     const now = new Date().toISOString();
     const result = this.store.db.prepare("UPDATE execution_handoffs SET state=?,updated_at=? WHERE id=? AND state='open'").run(state, now, handoffId);
     if (Number(result.changes ?? 0) === 0) throw new Error("Artifact handoff is missing or no longer open.");

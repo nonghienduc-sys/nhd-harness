@@ -1716,7 +1716,7 @@
         "verifiedExecutable": false
       },
       "instructionFile": "skills/video-understanding/SKILL.md",
-      "instructionSha256": "b390f4b146763366245925575f8d5393e2f02df558f4cf9a3d4a4300d1f91d53",
+      "instructionSha256": "f5eaa25531720ee67311e77b105f3267a713a97894833a0897aa5dd3bdc61dbb",
       "fileCount": 2,
       "classificationProvenance": "curated_from_skill_description_and_inventory"
     },
@@ -1872,7 +1872,7 @@
         "verifiedExecutable": false
       },
       "instructionFile": "skills/viet-state-document-processing/SKILL.md",
-      "instructionSha256": "577381f2a17e39c6109ec9e487a48c20ea4b143b4cf9728078a6936cb2adf283",
+      "instructionSha256": "94fd176a093b39e39a783d8fa4a3a6a17af5f6f9ad918f6006b5af805361e973",
       "fileCount": 6,
       "classificationProvenance": "curated_from_skill_description_and_inventory"
     },

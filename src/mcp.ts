@@ -74,6 +74,7 @@ import { codeOnlyActive, codeOnlyDenial, codeOnlyExposed, codeOnlyTools } from "
 import { registerLessonTools } from "./mcp-registries/lesson-tools.js";
 import { registerPlaybookTools } from "./mcp-registries/playbook-tools.js";
 import { ResultPayloadGatewayService } from "./result-payload-gateway.js";
+import { respellToolArgs } from "./code-run-args.js";
 import { makeChannelProbe, writeChannelProbeLog, writePayloadLedger } from "./payload-ledger.js";
 import { TOOL_FACADES, buildFacade, facadeOwnedNames, hideToolsFromList, toolFacadesEnabled, type CapturedTool } from "./tool-facades.js";
 import { brainOnlyAllows, brainOnlyDenied, brainSelfDenied, isBrainOnlyActive, isDelegationBlocked,
@@ -337,7 +338,8 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
     const dispatch = async (request: any, extra: any) => {
       const { name, arguments: raw } = request.params;
       let args;
-      try { args = browserConditionArgs(name, raw); }
+      // Chép y tên từ kết quả của lệnh trước (selectorId) thì lệnh nào cũng nhận, kể cả khi gọi thẳng không qua code_run.
+      try { args = browserConditionArgs(name, respellToolArgs(raw, (server as any)._registeredTools?.[name]?.inputSchema)); }
       catch (error) { return failure(error); }
       return originalCall(args === raw ? request : { ...request, params: { ...request.params, arguments: args } }, extra);
     };

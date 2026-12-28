@@ -60,7 +60,7 @@ Ví dụ: "UBND xã/phường nhận", "Phòng chuyên môn cấp xã", "Sở ba
   `soffice.com -env:UserInstallation=file:///<profile-tạm> --headless --convert-to pdf:writer_pdf_Export --outdir <03_du_thao> <file.docx>`.
 
 ### 6. Release gate (5 bước, không được bỏ bước)
-1. `office_admin_release_prepare` (docx + pdf + đích `04_phat_hanh/...`) → nhận reviewId, số trang, lỗi geometry.
+1. `office_admin_release_prepare` (docx + pdf + đích `04_phat_hanh/...`) → nhận review_id, số trang, lỗi geometry.
    Nếu có lỗi → sửa **spec hoặc builder**, dựng version mới, quay lại bước 5.
 2. `office_admin_release_view_page` cho **từng trang**. Nhìn thật: quốc hiệu một dòng, gạch dưới đúng vị trí, không chữ tràn, số trang từ trang 2, khối ký không bị tách trang.
 3. `office_admin_release_review` với nhận xét trung thực (ghi cả các điểm chưa đạt/placeholder).

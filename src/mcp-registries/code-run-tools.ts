@@ -4,6 +4,7 @@ import { codeOnlyActive } from "../code-only.js";
 import { join } from "node:path";
 import { z } from "zod";
 import { repairToolArgs } from "../code-run-args.js";
+import { paramNames, useParamNames, type ParamNames } from "../param-names.js";
 import { CODE_RUN_LIMITS, answerWithinMs, brokenPath, codeRunToolAllowed, runCodeScript, toolOutputValue, type CodeRunEvent, type CodeRunOptions, type CodeRunResult } from "../code-run.js";
 import { replyLimit, rulesInDescription } from "../client-profile.js";
 import { RULES_IN_DESCRIPTION, SERVER_INSTRUCTIONS_FOR } from "../server-instructions.js";
@@ -103,6 +104,15 @@ function toolDenied(name: string, annotations: Record<string, unknown> | undefin
 const registeredTools = (ctx: ToolRegistryContext): Record<string, any> => (ctx.server as any)._registeredTools ?? {};
 const enabledTool = (ctx: ToolRegistryContext, name: string) => Object.hasOwn(registeredTools(ctx), name) && registeredTools(ctx)[name]?.enabled !== false;
 
+const namesByTools = new Map<string, ParamNames>();
+/** Mỗi lượt gọi MCP là một máy chủ mới nhưng bộ công cụ vẫn thế, nên nhớ theo danh sách công cụ. */
+function namesOf(ctx: ToolRegistryContext): ParamNames {
+  const tools = registeredTools(ctx), key = Object.keys(tools).join();
+  let names = namesByTools.get(key);
+  if (!names) namesByTools.set(key, names = paramNames(tools));
+  return names;
+}
+
 /** 0.41.0: tools.fs_read(path=...) trong mã Python: cùng cổng với lệnh gọi từ script JS. */
 export function pythonToolCaller(ctx: ToolRegistryContext, wiring: CodeRunWiring, extra: any, images: any[]): PythonToolCall {
   return async (name, asked, signal) => {
@@ -111,7 +121,8 @@ export function pythonToolCaller(ctx: ToolRegistryContext, wiring: CodeRunWiring
     if (denied) return { ok: false, error: denied };
     const output = await wiring.innerCall(name, args, { ...(extra ?? {}), signal });
     for (const block of output?.content ?? []) if (block?.type === "image" && block.data) images.push(block);
-    return { ...toolOutputValue(output), notes };
+    const out = toolOutputValue(output);
+    return { ...out, ...(out.ok ? { value: useParamNames(out.value, namesOf(ctx)).value } : {}), notes };
   };
 }
 
@@ -153,6 +164,7 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
       checkTool: async (name) => toolDenied(name, await annotationsOf(name), open && isOpenAccess(config), () => Object.keys(registeredTools(ctx))),
       lastRuns: () => recentRuns(mode.key),
       toolSchema: (name) => registeredTools(ctx)[name]?.inputSchema,
+      paramNames: () => namesOf(ctx),
       callTool: async (name, args) => {
         const withRun = input.task_run_id && args.task_run_id === undefined ? { ...args, task_run_id: input.task_run_id } : args;
         const output = await runWithTabOwner(tabOwnerLabel(input.task_run_id, input.task), () => mode.background ? runInsideJob(() => wiring.innerCall(name, withRun, extra)) : wiring.innerCall(name, withRun, extra));

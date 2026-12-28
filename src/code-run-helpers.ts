@@ -61,7 +61,7 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
     const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.floor(Number(v) || lo)));
     let warned = false;
     return withForms({
-      tabId, browser, inspect,
+      tab_id: tabId, tabId, browser, inspect,
       // v0.28.2: read() is the first 20 000 chars and says so in the logs when the page is longer.
       read: async (maxChars = 20000, { from = 0 } = {}) => {
         const at = Math.max(0, Math.floor(Number(from) || 0));
@@ -87,12 +87,12 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
         return out.slice(0, max);
       },
       controls: async (query, limit = 200) => (await inspect({ op: "inspect", limit: clamp(limit, 1, 500), ...(query ? { query: String(query) } : {}) })).controls || [],
-      // dy > 0 goes down. selectorId: any item inside the list or chat to move. Two stops in a row is the real end, because feeds load late.
-      scroll: async (dy = 800, { selectorId, dx, times = 1, delay = 800 } = {}) => {
+      // dy > 0 goes down. selector_id: any item inside the list or chat to move. Two stops in a row is the real end, because feeds load late.
+      scroll: async (dy = 800, { selectorId, selector_id = selectorId, dx, times = 1, delay = 800 } = {}) => {
         let moved = 0, still = 0, last;
         for (let i = 0, n = clamp(times, 1, 50); i < n; i++) {
           if (i) await wait(delay);
-          last = await callTool("coc_coc_action", { action: "scroll", tab_id: tabId, browser, delta_y: Number(dy) || 0, ...(dx ? { delta_x: Number(dx) } : {}), ...(selectorId ? { selector_id: selectorId } : {}) });
+          last = await callTool("coc_coc_action", { action: "scroll", tab_id: tabId, browser, delta_y: Number(dy) || 0, ...(dx ? { delta_x: Number(dx) } : {}), ...(selector_id ? { selector_id } : {}) });
           const step = last.moved ? (dy ? last.moved.y : last.moved.x) : 0;
           moved += step;
           still = last.moved && !step ? still + 1 : 0;
@@ -140,7 +140,7 @@ export const HELPERS_BOOTSTRAP = String.raw`((ask, callTool) => {
       let why = "";
       try { const r = await callTool("coc_coc_tab", { action: "close", tab_id: tabId, browser: id }); if (r && r.ok === false) why = String(r.reason); } catch (e) { why = msg(e); }
       for (let i = 0; why && i < 4; i++) {
-        try { const r = await callTool("coc_coc_tab", { action: "list", browser: id }); if (Array.isArray(r.tabs) && !r.tabs.some((x) => x.tabId === tabId)) { why = ""; break; } } catch {}
+        try { const r = await callTool("coc_coc_tab", { action: "list", browser: id }); if (Array.isArray(r.tabs) && !r.tabs.some((x) => x.tab_id === tabId)) { why = ""; break; } } catch {}
         await wait(1000);
       }
       if (why) console.log("CHƯA ĐÓNG tab " + tabId + (failed ? " (script lỗi)" : "") + ": " + why);
@@ -179,8 +179,8 @@ const NOTES: Record<string, string> = {
   ke_toan_doc_chung_tu: "Returns {loai,trang_thai,nghi_ngo,ly_do,bang:[{ngay,so_ct,ky_hieu,mst_ban,tien_truoc_thue,tien_thue,tong_tien,thu,chi,so_du,nghi_ngo}],hoa_don?,tom_tat?,sha256}. trang_thai can_nhap_tay or nghi_ngo: show the user, do not post blindly.",
   ke_toan_so: "ghi: but_toan {ngay:'YYYY-MM-DD', dien_giai, chung_tu:{loai:'hoa_don_vao',so,ky_hieu,mst_ban,tep}, dong:[{tk:'1561',no:1000000,vat_tu,so_luong},{tk:'1331',no:100000},{tk:'331',co:1100000,doi_tuong}]}. Amounts are integer dong. Wrong entry: dieu_chinh {tham_chieu,dao:true,ly_do}. Before any report: kiem_tra {tu,den,kiem_ke_quy,sao_ke_tep}; dat:false means list khac_biet, never call it done.",
   coc_coc_browsers: "Returns {browsers:[{browserId,browser,label,profile:{name,account},preferred}]}. browser is the real browser (chrome/coccoc). chromeId() picks the one Google Chrome, or the preferred profile when several.",
-  coc_coc_tab: "list returns {tabs:[{tabId,browserId,url,title}]}; open returns {tab_id,da_noi}. da_noi:false = wait and reuse tab_id, never open again. Use active:false, agent_window:true. close keeps a tab with unsent text (unsaved_changes) unless accept_dialog:true, which drops that text. A tab belongs to the task that opened it (list shows chu, cua_minh); other tasks get tab_cua_viec_khac on click/type/navigate/close. Closing a tab outside the agent window that the harness did not open needs allow_user_tab:true. Prefer withTab() or openTab().",
-  coc_coc_inspect: "inspect returns {controls:[{selectorId,tag,role,name,text,value,href}]}, cut silently at limit; snapshot returns {text,totalChars,from}; from reads on past max_chars (100000). In withTab, t.read() is the first 20000 chars: t.read(n,{from}) or t.readAll() for long pages. Needs tab_id and browser. selectorId expires on redraw and after any click: inspect again. For a form use t.form(), t.fill({'Label':value}), t.click('Button') of openTab/withTab/useTab. Background tabs cannot take screenshots.",
+  coc_coc_tab: "list returns {tabs:[{tab_id,browserId,url,title}]}; open returns {tab_id,da_noi}. da_noi:false = wait and reuse tab_id, never open again. Use active:false, agent_window:true. close keeps a tab with unsent text (unsaved_changes) unless accept_dialog:true, which drops that text. A tab belongs to the task that opened it (list shows chu, cua_minh); other tasks get tab_cua_viec_khac on click/type/navigate/close. Closing a tab outside the agent window that the harness did not open needs allow_user_tab:true. Prefer withTab() or openTab().",
+  coc_coc_inspect: "inspect returns {controls:[{selector_id,tag,role,name,text,value,href}]}, cut silently at limit; snapshot returns {text,totalChars,from}; from reads on past max_chars (100000). In withTab, t.read() is the first 20000 chars: t.read(n,{from}) or t.readAll() for long pages. Needs tab_id and browser. selector_id expires on redraw and after any click: inspect again. For a form use t.form(), t.fill({'Label':value}), t.click('Button') of openTab/withTab/useTab. Background tabs cannot take screenshots.",
   coc_coc_click: "By visible text: t.click('Button', {waitText}). Do not click again when clicked is true or unknown; inspect first. A button click waits up to 0.9 s and returns thong_bao:[{text,kind:loi|thanh_cong|canh_bao|thong_bao}] for toasts that vanish quickly, and loi_form {loi,o_khong_hop_le,o_moi_bi_loi,mau} when the click made fields invalid (Save that did nothing).",
   coc_coc_action: "scroll: delta_y > 0 goes down, selector_id = an item inside the list to move. click = one real background click. handle_dialog needs tab_id, accept is false by default. select: value is the option TEXT (accents/case ignored) for a native select or a dropdown control (inspect shows role combobox, type custom-select: nz-select, ng-select, mat-select, Select2...); it opens the list, scrolls/searches it, clicks the option and returns {chosen,displayed,verified}; option_not_found lists the options. press needs key; type is ASCII only; x_ratio needs selector_id, plus key when action is press. Do not repeat when the result is unknown.",
   coc_coc_fill: "Facebook/Draft.js editors: mode:paste, clear_first:true, then read the text back. Date pickers (inspect type date-picker): give the date in the format the field shows; fill types it, presses Enter, closes the panel and checks the value stayed (persisted:true); not_persisted means the picker refused it.",
@@ -205,7 +205,7 @@ const NOTES: Record<string, string> = {
   fs_list: "Returns {entries:[{name,path,type,size,modifiedAt}],truncated?,note?}. name:'*GDPX*' with recursive:true searches the whole tree by name and adds {timed_out,remaining_dirs}; it stops before code_run time runs out and keeps what it found.",
   fs_read: "Returns {text,redacted}: the whole file inside a script. start_line/end_line read a part. Never write back text with [REDACTED].",
   fs_search: "Returns {hits:[{path,excerpt}]} from an index that can be stale.",
-  pdf_document: "Local PDFs. inspect returns {pages,scannedPages}. read takes start_page,end_page and returns {pages:[{page,text}],nextCursor:{startPage}|null,scannedPages?}. ocr is for scans: pages, or start_page/end_page, or neither = every scanned page; a PNG/JPG path needs no pages. It reads page by page, stops before the script's time runs out and returns {pages:[{page,text,confidence}],complete,unfinishedPages?,failedPages?}. A page takes 5-120 s. complete:false = call again with pages: r.unfinishedPages. Over 3 scanned pages use job: await job(async ({path}) => { const all = []; let pages; do { const r = await tools.pdf_document({action:'ocr', path, pages}); all.push(...r.pages); pages = r.unfinishedPages; } while (pages); return all; }, {task:'Đọc PDF scan', args:{path}}). Check names and numbers against the image.",
+  pdf_document: "Local PDFs. inspect returns {pages,scannedPages}. read takes start_page,end_page and returns {pages:[{page,text}],nextCursor:{start_page}|null,scannedPages?}. ocr is for scans: pages, or start_page/end_page, or neither = every scanned page; a PNG/JPG path needs no pages. It reads page by page, stops before the script's time runs out and returns {pages:[{page,text,confidence}],complete,unfinishedPages?,failedPages?}. A page takes 5-120 s. complete:false = call again with pages: r.unfinishedPages. Over 3 scanned pages use job: await job(async ({path}) => { const all = []; let pages; do { const r = await tools.pdf_document({action:'ocr', path, pages}); all.push(...r.pages); pages = r.unfinishedPages; } while (pages); return all; }, {task:'Đọc PDF scan', args:{path}}). Check names and numbers against the image.",
   office_read: "xlsx returns {sheets:[{name,rows}]}. rows[0] is row 1, row[1] is column A (row[0] is empty, blank rows are null): const s = (await tools.office_read({path})).sheets[0]; s.rows.filter(Boolean).map(r => [r[1], r[2]]). Formula cells are {formula,result}. docx returns {text,tables}.",
   office_word_job: "Takes .docx/.doc/.rtf. Runs in its own hidden Word, so the user's open Word is never touched. Returns {ok,status:'done',output,page_count}; status 'running' = ask office_word_job_status({job_id, wait_s:40}), never start again. An existing output name becomes _v2: use the returned output.",
   office_fix_runts: "check_only:true returns {checked,pages,runts:[{page,text,last_line_words}],short_lines} and writes nothing. Otherwise returns {fixed:[{page,text,how}],needs_review,pages_before,pages_after,out} and images of the changed pages (code_run images:true). Look at them, and at needs_review, before handing the file over.",
@@ -271,9 +271,9 @@ export function compactToolHelp(tool: { name: string; description?: string; inpu
 /** v0.33.0: script helpers are not tools, but help() is where people look for them. */
 export const HELPER_DOCS: Record<string, string> = {
   withTab: "withTab(url, async t => {...}, {browser?, waitText?, waitMs?}) opens a background Chrome tab, runs the function, then closes the tab, also after an error. Without browser it uses chromeId(). "
-    + Object.values(TAB_DOCS).join(". ") + ". Same label twice: 'Label#2'; no label: '#3' from t.form(). Raw ids: t.tabId, t.browser.",
-  openTab: "const t = await openTab(url, {browser?, waitText?, waitMs?}) is withTab without the closing: the tab stays for your next script, useTab(tabId). Call t.close() when the job is done. Methods of t: help('withTab').",
-  useTab: "useTab(tabId, browser?) gives the t object of withTab for a tab that is already open; it does not close it. Methods of t: help('withTab').",
+    + Object.values(TAB_DOCS).join(". ") + ". Same label twice: 'Label#2'; no label: '#3' from t.form(). Raw ids: t.tab_id, t.browser.",
+  openTab: "const t = await openTab(url, {browser?, waitText?, waitMs?}) is withTab without the closing: the tab stays for your next script, useTab(tab_id). Call t.close() when the job is done. Methods of t: help('withTab').",
+  useTab: "useTab(tab_id, browser?) gives the t object of withTab for a tab that is already open; it does not close it. Methods of t: help('withTab').",
   openApp: "const w = await openApp('Calculator' | 'D:/a.docx' | 'D:/x/app.exe', {args?, waitText?, ms?}) opens a Windows app or document behind the user's windows, never using their mouse or keyboard. "
     + Object.values(APP_DOCS).join(". ") + ". Browsers, AI apps, terminals and password managers are refused.",
   useApp: "const w = await useApp('words of the window title, or the app name', {ms?}) takes a window that is already open; ms: wait that long for one that is still starting. It is the user's: w.close() is refused. Methods of w: help('openApp').",

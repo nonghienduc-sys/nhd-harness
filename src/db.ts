@@ -258,7 +258,7 @@ export class Store {
   requireExistingTaskRun(taskRunIdInput: string): { id: string; state: string; deadlineAt: string } {
     const taskRunId = String(taskRunIdInput ?? "").trim();
     if (!taskRunId || taskRunId.length > 256) {
-      throw new Error("taskRunId is required and must not exceed 256 characters.");
+      throw new Error("task_run_id is required and must not exceed 256 characters.");
     }
     if (isEphemeralOwnerId(taskRunId)) {
       throw new Error(`Task run '${taskRunId}' does not exist; ephemeral owner IDs cannot be used as durable taskRunIds.`);

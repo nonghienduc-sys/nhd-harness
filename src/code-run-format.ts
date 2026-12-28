@@ -31,7 +31,7 @@ function oneLineJson(s: string): unknown {
   try { const v = JSON.parse(t); return isNested(v) ? v : undefined; } catch { return undefined; }
 }
 
-const EXEC_KNOWN = new Set(["stdout", "stderr", "json", "code", "exit_code", "exitCode", "ok", "error_code", "error_message", "runId", "pid",
+const EXEC_KNOWN = new Set(["stdout", "stderr", "json", "code", "exit_code", "exitCode", "ok", "error_code", "error_message", "run_id", "runId", "pid",
   "startedAt", "completedAt", "elapsedMs", "workerElapsedMs", "turbo", "signal", "timedOut", "cancelled", "truncated", "toolCalls"]);
 const isExec = (v: Row) => typeof v.stdout === "string" && "stderr" in v && ("code" in v || "exit_code" in v || "exitCode" in v);
 /** Dọn Word ẩn sau mỗi lệnh: chỉ đáng nói khi có đóng hay có lỗi. */

@@ -1,3 +1,15 @@
+## 0.42.11 (29/12/2026)
+
+Đối chiếu tên trường mà 242 lệnh trả ra với tên tham số mà các lệnh nhận: 68 tên lệch cách viết, như coc_coc_inspect trả `selectorId` còn coc_coc_click nhận `selector_id`. Lệnh vẫn chạy vì Harness sửa ngầm, nên không bài thử nào thấy. Bản này sửa tận gốc.
+
+- Kết quả vào script (JS và Python) hiện đúng tên mà tham số nhận nó đang dùng: `selector_id`, `tab_id`, `action_id`, `confirmation_token`, `task_run_id`... Danh sách tên lấy từ lược đồ các công cụ đang đăng ký, nên công cụ mới tự khớp.
+- Script đã lưu đọc tên cũ vẫn chạy: `c.selectorId`, `t.tabId` đọc được ở mọi tầng, chỉ không hiện khi in ra. Một ngoại lệ: chép cả dòng bằng `{...c}` rồi mới đọc tên cũ thì không thấy nữa, phải đọc tên mới.
+- Python: `r.get('selector_id')` trước đây im lặng trả None khi kết quả mang tên cũ, nay đọc được cả hai cách viết.
+- Tham số ở tầng trong (condition, steps, nodes) cũng viết kiểu `selector_id`, `timeout_ms`; cách viết cũ vẫn nhận, cả khi gọi lệnh trực tiếp không qua code_run.
+- Mã lấy từ danh sách trả `{id}` đi thẳng vào `session_id`, `run_id`, `lock_id`...; `browserId` đi thẳng vào `browser`.
+- Vài câu báo lỗi dạy sai tên tham số (`agentWindow:true`) đã sửa thành tên đúng.
+- Bài thử mới `test/v04211-khop-ten.test.mjs` đọc lược đồ và kiểu trả về của mọi công cụ, hỏng ngay và chỉ ra chỗ lệch khi có tên mới không khớp.
+
 ## 0.42.10 (28/12/2026)
 
 Cửa sổ nhật ký của Harness hiện đi hiện lại dòng "Sửa tham số coc_coc_click: selectorId→selector_id". Dòng này không báo lỗi: coc_coc_inspect trả mỗi ô với tên `selectorId`, AI chép y tên ấy vào coc_coc_click, còn coc_coc_click nhận `selector_id`, nên Harness tự đổi rồi bấm đúng. Mỗi cú bấm trong vòng lặp lại ghi thêm một dòng.

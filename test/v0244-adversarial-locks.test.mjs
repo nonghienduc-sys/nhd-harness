@@ -120,15 +120,15 @@ test('A & B: foreign lock and reservation release without owner or with wrong ow
     // A: Release without owner -> rejected
     assert.throws(
       () => f.executionLanes.releaseLock(lock.id),
-      /taskRunId is required.*ownerless release is forbidden/i,
+      /task_run_id is required.*ownerless release is forbidden/i,
     );
     assert.throws(
       () => f.executionLanes.releaseLock(lock.id, ''),
-      /taskRunId is required.*ownerless release is forbidden/i,
+      /task_run_id is required.*ownerless release is forbidden/i,
     );
     assert.throws(
       () => f.executionLanes.releaseReservation(reservation.id),
-      /taskRunId is required.*ownerless release is forbidden/i,
+      /task_run_id is required.*ownerless release is forbidden/i,
     );
 
     // B: Release with wrong owner or nonexistent owner -> rejected

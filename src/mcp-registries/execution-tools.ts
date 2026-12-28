@@ -6,6 +6,7 @@ import { suggestToolNames } from "../tool-catalog.js";
 import { describeTools } from "../code-run-helpers.js";
 import { VERSION } from "../version.js";
 import { brainModeFile, readBrainMode, writeBrainMode, isBrainOnlyActive } from "../brain-only.js";
+import { camelKeys } from "../param-names.js";
 import type { TaskIntent } from "../router.js";
 import { readOnly, preview, destructive, reversibleMutation, navigation, webRead, webNavigation, result, compactResult, failure, resultWithImages, publicTerminalSession, type ToolRegistryContext } from "./shared.js";
 
@@ -133,14 +134,14 @@ export function registerExecutionPlatformTools(ctx: ToolRegistryContext) {
   if (backgroundTurbo) {
     const turboMicroOp = z.discriminatedUnion("kind", [
       z.object({kind:z.literal("file_stat"),path:z.string().min(1).max(5000)}),
-      z.object({kind:z.literal("file_read"),path:z.string().min(1).max(5000),startLine:z.number().int().min(1).optional(),endLine:z.number().int().min(1).optional(),maxChars:z.number().int().min(1).max(200000).optional()}),
+      z.object({kind:z.literal("file_read"),path:z.string().min(1).max(5000),start_line:z.number().int().min(1).optional(),end_line:z.number().int().min(1).optional(),max_chars:z.number().int().min(1).max(200000).optional()}),
       z.object({kind:z.literal("powershell_query"),command:z.string().min(1).max(4000),cwd:z.string().max(5000).optional()}),
       z.object({kind:z.literal("python_eval"),code:z.string().min(1).max(8000)}),
-      z.object({kind:z.literal("project_context"),root:z.string().max(5000).optional(),maxChars:z.number().int().min(2000).max(50000).optional(),recentLimit:z.number().int().min(1).max(20).optional()})
+      z.object({kind:z.literal("project_context"),root:z.string().max(5000).optional(),max_chars:z.number().int().min(2000).max(50000).optional(),recent_limit:z.number().int().min(1).max(20).optional()})
     ]);
     server.registerTool("background_turbo_status", {description:"Report Background Turbo persistent workers, hot-cache metrics, dynamic concurrency and zero-copy capability. Read-only.",inputSchema:{},annotations:readOnly}, async()=>{try{return result(backgroundTurbo.status())}catch(e){return failure(e)}});
-    server.registerTool("background_micro_batch", {description:"Run bounded read-only/pure micro operations through warm Background workers in parallel. PowerShell is allowlisted read-only; Python is AST-sandboxed.",inputSchema:{operations:z.array(turboMicroOp).min(1).max(100),concurrency:z.number().int().min(1).max(6).optional()},annotations:readOnly}, async({operations,concurrency})=>{try{return result(await backgroundTurbo.runBatch(operations as any[],concurrency))}catch(e){return failure(e)}});
-    server.registerTool("background_dag", {description:"Run a bounded dependency DAG of read-only/pure Background Turbo operations. Independent nodes execute concurrently.",inputSchema:{nodes:z.array(z.object({id:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/),dependsOn:z.array(z.string()).max(20).optional(),op:turboMicroOp})).min(1).max(100),concurrency:z.number().int().min(1).max(6).optional()},annotations:readOnly}, async({nodes,concurrency})=>{try{return result(await backgroundTurbo.runDag(nodes as any[],concurrency))}catch(e){return failure(e)}});
+    server.registerTool("background_micro_batch", {description:"Run bounded read-only/pure micro operations through warm Background workers in parallel. PowerShell is allowlisted read-only; Python is AST-sandboxed.",inputSchema:{operations:z.array(turboMicroOp).min(1).max(100),concurrency:z.number().int().min(1).max(6).optional()},annotations:readOnly}, async({operations,concurrency})=>{try{return result(await backgroundTurbo.runBatch(camelKeys(operations),concurrency))}catch(e){return failure(e)}});
+    server.registerTool("background_dag", {description:"Run a bounded dependency DAG of read-only/pure Background Turbo operations. Independent nodes execute concurrently.",inputSchema:{nodes:z.array(z.object({id:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/),depends_on:z.array(z.string()).max(20).optional(),op:turboMicroOp})).min(1).max(100),concurrency:z.number().int().min(1).max(6).optional()},annotations:readOnly}, async({nodes,concurrency})=>{try{return result(await backgroundTurbo.runDag(camelKeys(nodes),concurrency))}catch(e){return failure(e)}});
     server.registerTool("background_artifact_handle", {description:"Create a zero-copy metadata handle for an existing approved-root file; no bytes are copied and no authorization is granted.",inputSchema:{path:z.string().min(1).max(5000)},annotations:readOnly}, async({path})=>{try{return result(backgroundTurbo.artifactHandle(path))}catch(e){return failure(e)}});
   }
 

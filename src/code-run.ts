@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { isRespelling, repairToolArgs } from "./code-run-args.js";
 import { HELPERS_BOOTSTRAP, installedChromeMajors, valueShape } from "./code-run-helpers.js";
 import { SANDBOX_EXTRAS_BOOTSTRAP } from "./code-run-sandbox.js";
+import { useParamNames, type ParamNames } from "./param-names.js";
 import { resolveNodeRunner } from "./sbce-verify.js";
 
 export type CodeRunOptions = {
@@ -52,6 +53,8 @@ export type CodeRunDeps = {
   callTool: (name: string, args: Record<string, unknown>) => Promise<any>;
   /** 0.41.0: inputSchema của một công cụ, để sửa tham số sai tên trước khi gọi. */
   toolSchema?: (name: string) => unknown;
+  /** 0.42.11: tên tham số của mọi công cụ, để kết quả hiện đúng tên mà lệnh sau nhận. */
+  paramNames?: () => ParamNames;
   /** Bảng tra gọn cho help() và cho lỗi sai tham số. */
   describe?: (names: string[]) => Promise<string[]>;
   /** Ghi kết quả dài ra tệp, trả đường dẫn fs_read đọc được, hoặc null. */
@@ -152,7 +155,7 @@ export const CONTEXT_BOOTSTRAP = String.raw`(() => {
   globalThis.__deliver = () => {
     const m = JSON.parse(String(globalThis.__in)); globalThis.__in = undefined;
     const p = pending.get(m.id); if (!p) return; pending.delete(m.id);
-    if (m.ok) return p.resolve(alias(m.value));
+    if (m.ok) return p.resolve(alias(m.value, m.old));
     const e = new Error(String(m.error)); e.stack = "Error: " + m.error + (p.at ? "\n    at " + p.at : ""); p.reject(e);
   };
   const finish = (ok, v) => {
@@ -439,14 +442,15 @@ export async function runCodeScript(options: CodeRunOptions, deps: CodeRunDeps):
         }
         if (name === "desktop_act" && args.op === "open" && out.ok) call.note = `openApp "${String((out.value as any)?.title ?? "").slice(0, 60)}" (still open, go on with useApp)`;
         if (name === "coc_coc_tab" && args.action === "close" && out.ok && (out.value as any)?.ok !== false) keptTabs.delete(Number(args.tab_id));
-        if (out.ok && options.whole) { lastValues.delete(name); lastValues.set(name, out.value); }
+        const shown = out.ok && deps.paramNames ? useParamNames(out.value, deps.paramNames()) : { value: out.value };
+        if (out.ok && options.whole) { lastValues.delete(name); lastValues.set(name, shown.value); }
         const target = `${name} ${String(args.path ?? args.url ?? args.tab_id ?? args.query ?? "").slice(0, 200)}`.trim(), missing = out.ok && !paged ? partialNote(out.value, args) : null;
         if (missing) partial.set(target, `${target}: ${missing}`); else partial.delete(target);
         if (!out.ok && deps.describe && /invalid arguments|input validation/i.test(out.error ?? "")) {
           const usage = await deps.describe([name]).catch(() => []);
           if (usage.length) out.error = `${out.error}\nCách dùng: ${usage[0]}`;
         }
-        record(reply(id, out.ok ? { ok: true, value: out.value } : { ok: false, error: out.error }), out.ok, out.error);
+        record(reply(id, out.ok ? { ok: true, ...shown } : { ok: false, error: out.error }), out.ok, out.error);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         record(reply(id, { ok: false, error: msg }), false, msg);

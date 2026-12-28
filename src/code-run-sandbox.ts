@@ -4,7 +4,7 @@
 
 /**
  * Chạy trong vm context sau HELPERS_BOOTSTRAP. `ask(m)` gửi thư cho tiến trình cha, `toolFn(name)` tạo hàm gọi công cụ.
- * Trả về hàm gắn tên phụ cho kết quả công cụ, dùng trong __deliver: p.resolve(alias(m.value)).
+ * Trả về hàm gắn tên phụ cho kết quả công cụ, dùng trong __deliver: p.resolve(alias(m.value, m.old)).
  */
 export const SANDBOX_EXTRAS_BOOTSTRAP = String.raw`((ask, toolNames, toolFn) => {
   const define = (target, name, value) => Object.defineProperty(target, name, { value, enumerable: false, configurable: true, writable: true });
@@ -128,8 +128,8 @@ export const SANDBOX_EXTRAS_BOOTSTRAP = String.raw`((ask, toolNames, toolFn) => 
   // fs_read({...}) cũng chạy như tools.fs_read({...}).
   for (const name of toolNames) if (/^[A-Za-z_]\w*$/.test(name)) missing(name, toolFn(name));
 
-  // Kết quả công cụ lẫn hai kiểu tên: xem trước trả actionId nhưng áp dụng lại đòi action_id; mở tab trả tab_id, liệt kê
-  // tab trả tabId. Đọc kiểu nào cũng ra; tên phụ không hiện trong Object.keys, JSON hay {...r}.
+  // Trường nào cũng đọc được bằng cả hai kiểu viết (modifiedAt, modified_at); tên phụ không hiện trong Object.keys, JSON hay {...r}.
+  // Tên hiện ra thì do param-names.ts chọn: đúng tên tham số nhận nó.
   // Tên AI hay đoán cho cùng một thứ cũng vậy: fs_read trả text, script đọc content thì trước đây nhận undefined.
   // Không thêm items cho danh sách: script vẫn viết r.items || r rồi đọc entries ở bước sau.
   const guesses = [["text", "content"], ["passages", "matches"], ["code", "exitCode"], ["code", "exit_code"], ["ket_qua", "result"]];
@@ -141,7 +141,17 @@ export const SANDBOX_EXTRAS_BOOTSTRAP = String.raw`((ask, toolNames, toolFn) => 
   };
   const isRow = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
   const both = (row) => { for (const k of Object.keys(row)) { const t = twin(k); if (t && !(t in row)) define(row, t, row[k]); } };
-  return (value) => {
+  // Tên máy chủ đã đổi cho khớp tham số (param-names.ts): script cũ vẫn đọc được tên cũ, ở mọi tầng.
+  const keepOld = (value, old) => {
+    const names = Object.entries(old), todo = [value];
+    while (todo.length) {
+      const v = todo.pop();
+      if (isRow(v)) for (const [now, was] of names) if (Object.hasOwn(v, now) && !(was in v)) define(v, was, v[now]);
+      for (const x of Array.isArray(v) ? v : Object.values(v)) if (x !== null && typeof x === "object") todo.push(x);
+    }
+  };
+  return (value, old) => {
+    if (old && value !== null && typeof value === "object") keepOld(value, old);
     if (!isRow(value)) return value;
     both(value);
     for (const [real, guess] of guesses) if (real in value && !(guess in value)) define(value, guess, value[real]);

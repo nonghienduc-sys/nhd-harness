@@ -1,6 +1,6 @@
 // 0.41.0: t.form(), t.fill(), t.click(), t.upload(): làm việc với biểu mẫu theo chữ hiện trên trang.
-// Đo bằng Antigravity (24/12/2026): đặt lịch một bài trên trang thử tốn 10 đến 20 lượt AI. Mỗi ô phải inspect, dò selectorId, chọn
-// đúng tool cho loại ô đó, rồi inspect lại vì cú bấm nào cũng làm selectorId hết hạn. Ở đây cả biểu mẫu nằm trong một script.
+// Đo bằng Antigravity (24/12/2026): đặt lịch một bài trên trang thử tốn 10 đến 20 lượt AI. Mỗi ô phải inspect, dò selector_id, chọn
+// đúng tool cho loại ô đó, rồi inspect lại vì cú bấm nào cũng làm selector_id hết hạn. Ở đây cả biểu mẫu nằm trong một script.
 // Mọi thao tác vẫn là lệnh tool bình thường, nên cổng thanh toán, ô mật khẩu, chủ tab và bộ chặn tin nháp giữ nguyên.
 
 import { mediaFolderNames } from "./media-folders.js";
@@ -10,8 +10,8 @@ export const TAB_DOCS: Record<string, string> = {
   read: "t.read(maxChars=20000,{from}) returns the page text; what is typed in inputs is in t.form(), not here",
   readAll: "t.readAll() returns all of it",
   waitText: "t.waitText(text, ms=15000) returns the page text once it holds that text, else throws",
-  scroll: "t.scroll(dy=800,{selectorId,dx,times,delay})",
-  controls: "t.controls(query, limit=200) returns an array of {selectorId,tag,role,name,text,value}",
+  scroll: "t.scroll(dy=800,{selector_id,dx,times,delay})",
+  controls: "t.controls(query, limit=200) returns an array of {selector_id,tag,role,name,text,value}",
   inspect: "t.inspect(args) is coc_coc_inspect on this tab",
   form: "t.form(query?) returns text: a line per field, Label [kind] = \"value\" (switches on/off, long text start … end), then the buttons",
   fill: "t.fill({'Whole label':value,...}) fills text, rich text, dates, dropdowns (option text) and switches (true/false) in order, reads all back and throws on the first problem",
@@ -112,8 +112,8 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait, { plainer = false } =
   };
   /** Nút để bấm; khối đã cho mượn chữ làm nhãn của một ô thì không kể lại. */
   const buttonsOf = (all) => {
-    const taken = new Set(all.map((c) => c.around && c.around.selectorId));
-    return innermost(all.filter((c) => isClickable(c) && !isField(c) && !taken.has(c.selectorId)), (b, a) => clean(b.text).includes(clean(a.text)));
+    const taken = new Set(all.map((c) => c.around && c.around.selector_id));
+    return innermost(all.filter((c) => isClickable(c) && !isField(c) && !taken.has(c.selector_id)), (b, a) => clean(b.text).includes(clean(a.text)));
   };
   const names = (all, label, click) => {
     const list = [...new Set((click ? buttonsOf(all).map((c) => short(nameOf(c), 40)) : fieldsOf(all).map((c, i) => short(c.name, 40) || "#" + (i + 1))).filter(Boolean))];
@@ -186,7 +186,7 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait, { plainer = false } =
 
   /** Điền một ô bằng đúng tool của loại ô đó; trả giá trị ô phải hiện sau đó. again() tìm lại chính ô đó khi mã điều khiển hết hạn. */
   const put = async (c, value, again) => {
-    const at = { selector_id: c.selectorId };
+    const at = { selector_id: c.selector_id };
     if (isToggle(c)) {
       const on = /^(true|on|checked|yes|1|bat|co)$/.test(fold(value));
       if (!on && !/^(false|off|unchecked|no|0|tat|khong)$/.test(fold(value))) throw new Error('đây là ô bật tắt "' + short(c.name) + '", chỉ nhận true hoặc false.');
@@ -199,7 +199,7 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait, { plainer = false } =
     if (isTime(c)) {
       const [, hour, minute] = /^(\d{1,2})[:h.](\d\d)$/.exec(text.trim()) || [];
       if (!hour || hour > 23 || minute > 59) throw new Error("ô giờ cần dạng HH:MM.");
-      const type = (at, part, x) => callTool("coc_coc_action", { action: "type", selector_id: at.selectorId, value: String(part).padStart(2, "0"), real: true, x_ratio: x });
+      const type = (at, part, x) => callTool("coc_coc_action", { action: "type", selector_id: at.selector_id, value: String(part).padStart(2, "0"), real: true, x_ratio: x });
       await type(c, /[a-z]/i.test(clean(c.text)) ? (Number(hour) + 11) % 12 + 1 : hour, 0.15);
       await type(await again(), minute, 0.85);
       return { want: hour.padStart(2, "0") + ":" + minute };
@@ -308,7 +308,7 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait, { plainer = false } =
     const name = short(nameOf(c)), first = wants.length ? await look() : null, old = first ? first.text.split("\n").filter(fits) : [];
     let before = count(old), r = {}, doubt = false;
     for (let tries = 1; ; tries++) {
-      try { r = await callTool("coc_coc_click", { selector_id: c.selectorId }); break; }
+      try { r = await callTool("coc_coc_click", { selector_id: c.selector_id }); break; }
       catch (e) {
         // Trang vẽ lại giữa lúc tìm và lúc bấm: chưa bấm gì, tìm lại nút rồi bấm. Còn trang không trả lời thì có thể đã nhận cú bấm: không bấm lại.
         if (/selector (expired|identity changed)/.test(msg(e)) && tries < 3) { c = await locate(String(label), true, within); continue; }

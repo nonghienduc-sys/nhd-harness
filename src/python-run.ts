@@ -34,10 +34,15 @@ const LAUNCHER = `
 import sys,os,json,io,re,linecache,threading
 _in=os.dup(0); _nul=os.open(os.devnull,os.O_RDONLY); os.dup2(_nul,0); os.close(_nul)
 class ToolResult(dict):
-    # Kết quả lẫn hai kiểu tên (actionId, action_id): đọc kiểu nào cũng ra.
-    def __missing__(self,key):
+    # Đọc bằng tên viết kiểu nào cũng ra (actionId, action_id), kể cả .get() và "in".
+    def _twin(self,key):
         for k in (re.sub('_+([a-z0-9])',lambda m:m[1].upper(),str(key)),re.sub('[A-Z]',lambda m:'_'+m[0].lower(),str(key))):
-            if k in self: return self[k]
+            if dict.__contains__(self,k): return k
+    def __contains__(self,key): return dict.__contains__(self,key) or self._twin(key) is not None
+    def get(self,key,default=None): return self[key] if key in self else default
+    def __missing__(self,key):
+        k=self._twin(key)
+        if k is not None: return self[k]
         raise KeyError(f"{key} (có: {', '.join(map(str,list(self)[:15]))})")
     def __getattr__(self,key):
         if key.startswith('__'): raise AttributeError(key)
