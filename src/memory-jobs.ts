@@ -27,7 +27,7 @@ const ASKED = /\byeu_cau\s*[:=]\s*(?:String\.raw\s*)?(["'`])((?:\\[\s\S]|(?!\1)[
 const FILE = /(?<![\p{L}\d])[A-Za-z]:(?:\\\\|[\\/])[^"'`\r\n|<>*?;:]{1,220}?\.(?:docx?|xls[xm]?|pptx?|pdf|mp4|html?|zip|rar|csv|md|dwg|dxf|skp|png|jpe?g|webp)(?![\p{L}\d])/giu;
 /** Chỗ để tạm, bản sao, thư mục của máy, đường dẫn còn chừa chỗ điền: không phải thứ người dùng cần tìm lại. */
 const PASSING = /[\\](?:[^\\]*tmp[^\\]*|_?temp[^\\]*|appdata|scratchpad|node_modules|backups?|\.[^\\]+)[\\]|[${}%]|(?:nhat_?ky|so_loi)[^\\]*$/i;
-const APPENDS = /fs_append|Add-Content|-Append\b|open\([^)]*["']a[b+]?["']/, LOG_NAME = /nhat_?ky/i;
+const APPENDS = /fs_append|Add-Content|-Append\b|open\([^)]*["']a[b+]?["']/, LOG_NAME = /(?<!ghi_)nhat_?ky/i;
 /** Script này có nối thêm vào nhật ký chung không. */
 export const writesLog = (code: string) => APPENDS.test(code) && LOG_NAME.test(code);
 export const isLogFile = (path: string) => LOG_NAME.test(path.slice(Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")) + 1));

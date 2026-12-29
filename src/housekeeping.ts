@@ -28,8 +28,10 @@ const RESULT_NAME = /^(?:out_\d{17}_[0-9a-f]{8}\.(?:json|txt)|ps_[0-9a-f]{10}\.l
 const TASK_ANSWER_NAME = /^job_\d{8}_\d{6}_[0-9a-f]{6}\.answer\.json$/, TASK_ANSWER_DAYS = 8;
 
 const APPEND_ONLY_NAME = /(?:^|[\\/])(?:NHAT_KY|SO_LOI|SO_VIEC|[^\\/]*nhat[_ -]?ky|[^\\/]*so[_ -]loi)[^\\/]*\.(?:md|txt|log|jsonl)$/i;
+/** Trang quy trình "ghi_nhat_ky_chung.md" chỉ cách ghi nhật ký, nó không phải nhật ký. */
+const GUIDE_PAGE = /[\\/]quy_trinh[\\/][^\\/]+\.md$/i;
 /** Tệp nhật ký dùng chung: chỉ được nối thêm. */
-export function isAppendOnlyLog(path: string): boolean { return APPEND_ONLY_NAME.test(path); }
+export function isAppendOnlyLog(path: string): boolean { return APPEND_ONLY_NAME.test(path) && !GUIDE_PAGE.test(path); }
 const norm = (s: string) => s.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\s+$/, "");
 /** Ghi đè tệp nhật ký chỉ được khi nội dung mới giữ nguyên toàn bộ nội dung cũ ở đầu (tức là nối thêm). */
 export function appendOnlyViolation(path: string, oldText: string | null, newText: string): string | null {

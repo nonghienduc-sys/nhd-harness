@@ -21,6 +21,7 @@ import { DesktopService } from "./desktop.js";
 import { IntakeService } from "./intake.js";
 import { PdfService } from "./pdf.js";
 import { DesktopIntakeWorkflow } from "./desktop-intake.js";
+import { remembersLogs } from "./long-memory.js";
 import { BrowserService, BrowserWaitCondition } from "./browser.js";
 import { WorkstationRouter, capabilitiesFromRuntime, TaskIntent } from "./router.js";
 import { TerminalSessionCoordinator } from "./terminal-session-coordinator.js";
@@ -210,7 +211,7 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
         const agent = requestContext.agent ?? "unknown-client";
         if (connectionKey && workspaceMemory) {
           try {
-            sharedContextHandshake ??= new ContextHandshakeService((who) => buildContextHeader((workspaceMemory as any).bootstrap(undefined, { maxChars: 6000, recentLimit: 1, activate: false, mode: "progressive" }), who));
+            sharedContextHandshake ??= new ContextHandshakeService((who) => buildContextHeader((workspaceMemory as any).bootstrap(undefined, { maxChars: 6000, recentLimit: 1, activate: false, mode: "progressive" }), who, undefined, remembersLogs(config) ? Date.now() - 3 * 86_400_000 : 0));
             if (name === "context_bootstrap") sharedContextHandshake.markSeen(connectionKey);
             else {
               const header = sharedContextHandshake.take(connectionKey, agent);

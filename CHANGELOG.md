@@ -1,3 +1,8 @@
+## 0.43.1 (30/12/2026)
+
+- Chat mới không còn được kể "việc đang làm dở" đã cũ. Dòng "NHD context" lấy từ điểm lưu của dự án mở gần nhất; trên máy đang dùng, nó vẫn kể một kế hoạch của 0.24.33 lưu từ 18 ngày trước cho mọi chat mở ra, mỗi lần khoảng 170 token. Nay điểm lưu quá ba ngày mà không còn task nào mở thì bỏ dòng ấy; việc cũ đã có `context_recall` và `brain_start`. Tắt trí nhớ dài hạn thì dòng ấy hiện như trước.
+- Trang quy trình `ghi_nhat_ky_chung.md` sửa được bằng `fs_edit`: trước đây tên có chữ "nhat_ky" nên bị coi là nhật ký chỉ được nối thêm.
+
 ## 0.43.0 (30/12/2026)
 
 Trí nhớ dài hạn. Trước bản này, muốn biết một việc cũ AI phải đọc cả nhật ký chung: 10.000 ký tự cuối tốn gần 3.900 token mà chỉ có 31% câu trả lời, còn `context_recall` chỉ tìm trong dự án mở gần nhất nên gần như không bao giờ trúng.

@@ -48,6 +48,13 @@ test('context header is compact and handshake fires once per idle window', () =>
   assert.match(header, /Next: cutover v0\.24\.14/);
   assert.ok(header.length <= 2001);
   assert.equal(buildContextHeader({ available: false }, 'x'), null);
+  // v0.43.1: điểm lưu cũ thì không kể cho chat mới, trừ khi task của nó còn mở.
+  const saved = (at, taskId = null) => ({ available: true, resumeState: { taskId, taskState: taskId && 'running', objective: 'việc cũ', nextAction: 'bước cũ', semanticCheckpointAt: at }, activeProject: { name: 'A', root: 'D:/A' } });
+  const oldest = Date.parse('2026-12-27T00:00:00Z');
+  assert.equal(buildContextHeader(saved('2026-12-11T18:45:51Z'), 'x', undefined, oldest), null);
+  assert.match(buildContextHeader(saved('2026-12-29T08:00:00Z'), 'x', undefined, oldest), /Next: bước cũ/);
+  assert.match(buildContextHeader(saved('2026-12-11T18:45:51Z', 'task-9'), 'x', undefined, oldest), /Task: task-9/);
+  assert.match(buildContextHeader(saved('2026-12-11T18:45:51Z'), 'x'), /Next: bước cũ/, 'không nhớ nhật ký thì như trước');
   let builds = 0;
   const hs = new ContextHandshakeService(() => { builds += 1; return 'H'; }, 1000);
   assert.equal(hs.take('k', 'a', 0), 'H');

@@ -177,9 +177,12 @@ function findFirst(value: unknown, key: string, depth = 0): unknown {
   return undefined;
 }
 
-export function buildContextHeader(bootstrap: unknown, agent: string, maxChars = 2_000): string | null {
+export function buildContextHeader(bootstrap: unknown, agent: string, maxChars = 2_000, oldest = 0): string | null {
   if (!bootstrap || typeof bootstrap !== "object") return null;
   if ((bootstrap as any).available === false) return null;
+  // Điểm lưu trước `oldest` mà không còn task nào mở: việc ấy đã xong từ lâu, kể ra chỉ làm chat mới hiểu sai.
+  const saved = Date.parse(String(findFirst(bootstrap, "semanticCheckpointAt")));
+  if (saved < oldest && !findFirst(bootstrap, "taskId")) return null;
   const project = findFirst(bootstrap, "name") ?? findFirst(bootstrap, "root");
   const rootPath = findFirst(bootstrap, "root");
   const parts = [

@@ -15,6 +15,9 @@ test('v0.28.5 nhật ký chỉ được nối thêm', () => {
   assert.match(appendOnlyViolation('D:\\x\\NHAT_KY_DU_AN.md', 'a\nb\n', 'b\nc\n'), /NHAT_KY_CHI_NOI_THEM/);
   assert.match(appendOnlyViolation('D:\\x\\SO_LOI_HARNESS.md', 'cu', 'moi'), /NHAT_KY_CHI_NOI_THEM/);
   assert.equal(appendOnlyViolation('D:\\x\\ghi_chu.md', 'cu', 'moi'), null);
+  // v0.43.1: trang quy trình dạy cách ghi nhật ký thì sửa được như trang khác.
+  assert.equal(appendOnlyViolation('D:\\tri_thuc\\quy_trinh\\ghi_nhat_ky_chung.md', 'cu', 'moi'), null);
+  assert.match(appendOnlyViolation('D:\\x\\quy_trinh\\cu\\NHAT_KY_DU_AN.md', 'cu', 'moi'), /NHAT_KY_CHI_NOI_THEM/);
   assert.equal(appendOnlyViolation('D:\\x\\NHAT_KY_DU_AN.md', null, 'moi'), null);
 });
 
