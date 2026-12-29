@@ -1,3 +1,18 @@
+## 0.43.0 (30/12/2026)
+
+Trí nhớ dài hạn. Trước bản này, muốn biết một việc cũ AI phải đọc cả nhật ký chung: 10.000 ký tự cuối tốn gần 3.900 token mà chỉ có 31% câu trả lời, còn `context_recall` chỉ tìm trong dự án mở gần nhất nên gần như không bao giờ trúng.
+
+- `context_recall({query})` tìm một lượt trong mọi nhật ký chung, trang luật, ghi nhớ và quy trình, trả đúng đoạn đã ghi. Đo bằng câu hỏi soạn từ nhật ký thật: hai bộ 54 câu chưa từng dùng để chỉnh đều đúng 91% ngay lần chạy đầu, bộ 188 câu dùng để chỉnh đúng 96%, trung bình 460 tới 530 token một lần.
+- Không có thì nói không có, chỉ gần giống thì nói "Not certain", kèm chữ nào trong câu hỏi không thấy ở đâu cả.
+- Hỏi được tới năm dòng một lượt: nhiều cách hỏi cho một điều thì gộp lại, hai điều khác nhau thì mỗi điều một phần trả lời (ghép đôi 256 câu hỏi khác nhau, 95% vẫn được trả lời đúng).
+- Hỏi có dấu, không dấu, Telex hay viết tắt đều ra. Hỏi "hôm qua", "20/12", "còn dở gì" cũng được. `id` đọc trọn một mục, `source` và `since` kể các mục mới nhất.
+- `brain_start` tự kèm một hai đoạn nhật ký khi yêu cầu khớp chắc với một việc cũ, khoảng 240 token. Câu ngắn và việc chạy lặp lại hằng ngày thì không kèm.
+- Việc không ai ghi nhật ký cũng còn dấu vết. Đếm nửa tháng: 295 việc từ 8 lượt trở lên thì 71 việc (24%) không có mục nào. Harness nay tự giữ lời nhờ, giờ làm và đường dẫn tệp của những việc ấy (nguồn `chua_ghi_nhat_ky`), lấy luôn từ sổ lượt chạy cũ. 30 câu hỏi về chúng: từ đúng 27% lên 100%.
+- Chat đã mười lượt mà chưa nối mục nào vào nhật ký chung thì được nhắc một lần, kèm đúng chỗ ghi.
+- Tệp nhật ký vẫn là bản gốc duy nhất: không tóm tắt, không gọi mô hình. Khóa bí mật và số căn cước lỡ nằm trong nhật ký thì bị che khi trả ra.
+- Khai nhật ký ở `longMemory.sources`; `{"longMemory":{"enabled":false}}` quay về cách cũ ngay, không cần khởi động lại. Nêu `root` thì vẫn tìm trong nội dung đã lưu của riêng dự án ấy như trước. Xem `docs/LONG_MEMORY.md`.
+- Phần nhớ theo dự án: "đ" và "d" nay được coi là một khi so không dấu, và chỗ bị cắt hiện "…" thay cho ký tự lỗi.
+
 ## 0.42.12 (29/12/2026)
 
 Gửi tệp .zip qua Zalo bị chặn: ứng dụng nhắn tin dùng chung luật "chỉ ảnh và video" với phần tải ảnh lên Facebook.

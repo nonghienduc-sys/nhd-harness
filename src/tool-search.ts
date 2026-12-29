@@ -35,6 +35,7 @@ export const VI_HINTS: Record<string, string> = {
   web_read: "đọc trang web, mở link đọc nội dung",
   terminal_execute: "chạy lệnh, chạy powershell, chạy script máy",
   brain_start: "bắt đầu việc, chọn quy trình, quy trình làm việc",
+  context_recall: "nhớ lại, trí nhớ, tra nhật ký, lần trước, hôm trước đã làm gì, đã chốt giá nào, việc còn dở",
   coc_coc_browsers: "trình duyệt đã đăng nhập, chrome của người dùng",
   tool_search: "tìm công cụ, công cụ nào làm được",
   coc_coc_point: "bấm theo tọa độ, bấm theo ảnh chụp, tọa độ ảnh, canva, canvas, kéo thả, nháy đúp, nhấp đúp, chuột phải, gõ chữ vào thiết kế, sửa thiết kế canva, lưới tọa độ, so ảnh trước sau, click coordinates, drag and drop, double click",

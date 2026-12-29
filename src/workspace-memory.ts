@@ -33,7 +33,7 @@ function clip(value: unknown, max: number): string {
     const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
     text = text.replace(new RegExp(pattern.source, flags), "[REDACTED]");
   }
-  return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 16))}\nâ€¦[truncated]`;
+  return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 16))}\n…[truncated]`;
 }
 
 function sanitizeVisibleChatText(value: unknown, max = 50_000): string {
@@ -41,7 +41,7 @@ function sanitizeVisibleChatText(value: unknown, max = 50_000): string {
 }
 
 function normalizedRecallText(value: unknown): string {
-  return String(value ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  return String(value ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[đĐ]/g, "d").toLowerCase();
 }
 
 function recallScore(query: string, text: string): number {
@@ -725,7 +725,7 @@ export class WorkspaceContextService {
           conversations: [],
           messages: [],
           deferred: true,
-          hydrateWith: "context_chat_history or context_recall",
+          hydrateWith: "context_chat_history or context_recall with this root",
         },
         memory: "# Progressive context core\n\nAuthoritative state is already present in resumeState, checkpoint, facts, decisions, taskRuns and workingState. Bulk legacy notes and broad chat history are intentionally deferred, not discarded. Use relevantContext first; hydrate a deferred collection only when the current question requires it.",
         legacyMemory: "",
@@ -737,8 +737,8 @@ export class WorkspaceContextService {
           authoritativeCoreComplete: true,
           deferredCollections: {
             legacyMemory: { deferred: true, authority: "historical_non_authoritative", hydrateWith: "project_memory action=read section=memory" },
-            chatHistory: { deferred: true, totalMessages: chatCount, hydrateWith: "context_recall for targeted history or context_chat_history for contiguous history" },
-            eventLog: { deferred: true, totalEvents: eventCount, previewReturned: Math.min(4, eventCount), hydrateWith: "context_recall" },
+            chatHistory: { deferred: true, totalMessages: chatCount, hydrateWith: "context_recall with this root for targeted history or context_chat_history for contiguous history" },
+            eventLog: { deferred: true, totalEvents: eventCount, previewReturned: Math.min(4, eventCount), hydrateWith: "context_recall with this root" },
             images: { deferred: true, totalImages: imageStats.images, previewReturned: Math.min(3, imageStats.images), hydrateWith: "context_image_memory search/list/read" },
           },
           revision: {
@@ -1509,7 +1509,7 @@ export class WorkspaceContextService {
     const documentStatus = input.workingState["working.last_status"] ?? "";
     const lines = [
       "GÓI BÀN GIAO (Harness tự dựng từ trạng thái hiện tại)",
-      "Cách làm tiếp: đọc gói này trước; cần chi tiết cũ thì gọi context_recall. Không chạy lại bước đang dở hoặc mơ hồ. Đây là ngữ cảnh, không phải quyền thực thi.",
+      "Cách làm tiếp: đọc gói này trước; cần chi tiết cũ thì gọi context_recall (thêm root: tìm riêng trong dự án này). Không chạy lại bước đang dở hoặc mơ hồ. Đây là ngữ cảnh, không phải quyền thực thi.",
       `Dự án: ${clip(input.projectName, 100)} [${clip(root, 140)}]`,
       resume.taskId ? `Task: ${resume.taskId} (${String(resume.taskState ?? "?")})` : "Task: không có task đang mở",
       resume.objective ? `Mục tiêu: ${clip(resume.objective, 260)}` : "",

@@ -11,6 +11,8 @@ import { RULES_IN_DESCRIPTION, SERVER_INSTRUCTIONS_FOR } from "../server-instruc
 import { cutNote, fitReply, resultSaver } from "../client-reply.js";
 import { renderRun, runningJob } from "../code-run-format.js";
 import { hintFor } from "../code-run-hints.js";
+import { logFiles, remembersLogs } from "../long-memory.js";
+import { noteJob } from "../memory-jobs.js";
 import { commandTip, habitTip, noteRun } from "../code-run-habits.js";
 import { finishedScripts, recentRuns, rememberDone, rememberRun } from "../code-run-recent.js";
 import { reuseRun } from "../code-run-reuse.js";
@@ -46,6 +48,8 @@ const MAX_IMAGES = 8, MAX_IMAGE_CHARS = 5_500_000;
 /** 0.41.0: tham số và hình dạng kết quả của các tool hay dùng nằm ngay đây, để script đầu tiên đúng luôn mà không tốn một lượt tool_describe. */
 // Đo 25/12/2026: 8 trên 10 việc trong ứng dụng Windows, script đầu chỉ gọi brain_start rồi hỏi cách dùng openApp, tức mất trắng một lượt AI.
 const START = "First script of a request: tools.brain_start({yeu_cau}) with the user's words (rules, procedure, notes) plus the first look at the file, page or app; return both.\n";
+/** Đo 18 đến 29/12/2026: 311 lượt đọc nhật ký để tìm một điều cũ, 2,4 triệu ký tự. */
+const RECALL = "Past work, prices, decisions: context_recall({query}) {results:[{date,text}]}\n";
 const EVERYDAY = `Only what it returns reaches you: filter, count, check inside. Paths as D:/a/b.
 lang js (default) is async: const r = await tools.NAME({...}); a failed call throws. py: r = tools.NAME(arg=1), fields as r.text; print it. ps: PowerShell 5.1. No Python or PowerShell in a JS string: it eats backslashes.
 fs_list({path,name?:'*.pdf',recursive?}) {entries:[{name,path,type,size,modifiedAt}]}
@@ -155,7 +159,7 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
     const monitor = codeRunMonitor.begin(input.task_run_id, { task: input.task, objective, client: wiring.clientName?.(),
       session: codeRunSession(extra?._meta, extra?.requestInfo?.headers) });
     const images: any[] = [], scriptsUsed = new Set<string>();
-    let imageCount = 0;
+    let imageCount = 0, asked: string | undefined;
     const run = await runCodeScript({
       code: toScript(input), shown: input.code, whole: wiring.readsText?.(), timeoutMs: input.timeout_ms, maxCalls: input.max_calls, maxResultChars: input.max_result_chars,
       background: mode.background, signal: mode.signal, detachable: mode.detachable, answerMs: mode.answerMs,
@@ -166,6 +170,7 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
       toolSchema: (name) => registeredTools(ctx)[name]?.inputSchema,
       paramNames: () => namesOf(ctx),
       callTool: async (name, args) => {
+        if (name === "brain_start" && typeof args.yeu_cau === "string") asked ??= args.yeu_cau;
         const withRun = input.task_run_id && args.task_run_id === undefined ? { ...args, task_run_id: input.task_run_id } : args;
         const output = await runWithTabOwner(tabOwnerLabel(input.task_run_id, input.task), () => mode.background ? runInsideJob(() => wiring.innerCall(name, withRun, extra)) : wiring.innerCall(name, withRun, extra));
         if (input.images === true && Array.isArray(output?.content)) for (const block of output.content) {
@@ -202,6 +207,7 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
     } finally {
       log(run, input, monitor.auditFields());
       try { noteRun(ctx.runtime.store.db, input.task, scriptsUsed); } catch { /* Chỉ để mách, không được làm hỏng lượt chạy. */ }
+      try { noteJob(ctx.runtime.store.db, { task: monitor.auditFields()?.task, code: input.code, asked }); } catch { /* Trí nhớ thiếu một dấu vết còn hơn hỏng lượt chạy. */ }
     }
     return { run, images, imageCount, reply };
   };
@@ -221,7 +227,7 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
     const { text, cut } = fitReply(maxChars => renderRun(run, { maxChars, code: !input.lang || input.lang === "js" ? input.code : undefined, dropped }), replyLimit(wiring.clientName?.(), input.max_result_chars));
     // Phần này chỉ để mách: sổ không đọc được hay kho trống thì thôi, không được làm hỏng câu trả lời.
     const quietly = async (find: () => string | null | Promise<string | null>) => { try { return await find(); } catch { return null; } };
-    const tip = await quietly(() => commandTip(ctx.runtime.store.db, scriptsDir, key, input, run)) ?? hintFor(key, input, run) ?? await quietly(() => habitTip(ctx.runtime.store.db, key, input, run));
+    const tip = await quietly(() => commandTip(ctx.runtime.store.db, scriptsDir, key, input, run)) ?? hintFor(key, { ...input, remembers: remembersLogs(config), logs: logFiles(config) }, run) ?? await quietly(() => habitTip(ctx.runtime.store.db, key, input, run));
     return text + (cut ? await cutNote(run.value, run.codeSha256, saveFull) : "") + (tip ? `\n[tip] ${tip}` : "");
   };
   const uncut = open && rulesInDescription(wiring.clientName?.());
@@ -230,7 +236,7 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
   const room = uncut ? SAVED_CHARS_IN_FULL : SAVED_CHARS;
   const savedNote = (saved ? ` Saved scripts first: scripts.list('word'), scripts.name(args): ${saved.length > room ? saved.slice(0, saved.lastIndexOf(",", room)) + "…" : saved}.${uncut ? USE_IN_FULL : ""}` : "") + (uncut ? KEEP_IN_FULL : "");
   ctx.server.registerTool("code_run", {
-    description: open ? `${config.knowledgeLocalDir ? START : ""}${EVERYDAY}${uncut ? APPS_IN_FULL : ""} ${wiring.onTask ? TASK_NOTE : detachNote(wiring.answerMs?.())} Payments, purchases${credentialGuardActive(config) ? ", password/OTP fields" : ""} blocked.${savedNote}${uncut && codeOnlyActive(config, wiring.clientName?.()) ? "\n" + RULES_IN_DESCRIPTION(config) : ""}` : DESCRIPTION,
+    description: open ? `${config.knowledgeLocalDir ? START : ""}${remembersLogs(config) ? RECALL : ""}${EVERYDAY}${uncut ? APPS_IN_FULL : ""} ${wiring.onTask ? TASK_NOTE : detachNote(wiring.answerMs?.())} Payments, purchases${credentialGuardActive(config) ? ", password/OTP fields" : ""} blocked.${savedNote}${uncut && codeOnlyActive(config, wiring.clientName?.()) ? "\n" + RULES_IN_DESCRIPTION(config) : ""}` : DESCRIPTION,
     // Không ghi trần vào lược đồ: Antigravity tự kiểm tham số trước khi gửi, xin max_result_chars 60.000 thay vì 50.000 là mất trắng
     // một lượt cùng cả script vừa viết. runCodeScript tự đưa về mức cho phép.
     inputSchema: {

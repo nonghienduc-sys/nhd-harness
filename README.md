@@ -127,6 +127,8 @@ The service uses the Electron-provided Node runtime stored under this project, s
 4. Start an edit session, then use `document_edit_preview` and `document_edit_apply` for a hash-bound semantic change.
 5. Run `document_qa`; inspect `project_status` before continuing in a later chat.
 
+Since 0.43.0 `context_recall({query})` answers from every shared log, rule page and note at once, with the exact passages: see `docs/LONG_MEMORY.md`.
+
 See `docs/PROJECT_MEMORY.md`, `docs/CONTEXT_ORCHESTRATOR.md`, `docs/DOCUMENT_EDITING.md`, `docs/INTERACTIVE_DOCUMENT_INTAKE.md`, and `docs/SECURITY.md` for the complete current behavior.
 
 For architecture maintenance, `docs/generated/ARCHITECTURE.md`, `docs/generated/CAPABILITIES.md`, and `docs/generated/capability-catalog.json` are generated from the current MCP registries and Capability Registry. Run `npm run test:architecture` to detect architectural or documentation drift.

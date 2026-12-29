@@ -45,6 +45,8 @@ import { TerminalSessionManager } from "./terminal-session.js";
 import { TerminalSessionCoordinator } from "./terminal-session-coordinator.js";
 import { TaskRunManager } from "./task-runtime.js";
 import { WorkspaceContextService } from "./workspace-memory.js";
+import { LongMemory, resolveLongMemory } from "./long-memory.js";
+import { jobTrail } from "./memory-jobs.js";
 import { ChatHealthService } from "./chat-health.js";
 import { ResponseSpeedStore } from "./response-speed-benchmark.js";
 import { VideoService } from "./video.js";
@@ -188,9 +190,12 @@ const healthSnapshot = new HealthSnapshotService(async () => {
   return null;
 } });
 healthSnapshot.start();
+const longMemory = new LongMemory(() => resolveLongMemory(config.longMemory), () => config.knowledgeLocalDir, jobTrail(store.db));
+// Đọc sẵn khi máy đã khởi động xong, để lượt brain_start đầu tiên không phải chờ.
+setTimeout(() => { void longMemory.refresh(); }, 20_000).unref();
 const workstationRuntime = createWorkstationRuntime({
   config, store, files, terminal, office, skills, screen, projects, documents, desktop, desktopApps, intake, pdf, desktopIntake,
-  browser, terminalSessions, taskRuns, workspaceMemory, video, cocCocBridge, localIntelligence, executionLanes,
+  browser, terminalSessions, taskRuns, workspaceMemory, longMemory, video, cocCocBridge, localIntelligence, executionLanes,
   isolatedAgent, backgroundTurbo, healthSnapshot, planState: plans, governor, harnessConnections, resultTelemetry, resultPayloadGateway, sbceExecutor, projectRagWatch,
 });
 const dashboardMcp = createWorkstationMcp(workstationRuntime);
@@ -893,6 +898,7 @@ app.get("/api/projects/status", (request, response) => { try { response.json(pro
 app.get("/api/projects/daily-progress", (request, response) => { try { const root = String(request.query.root ?? workspaceMemory.stats().activeProjectRoot ?? ""); const date = typeof request.query.date === "string" ? request.query.date : undefined; response.json(workspaceMemory.dailyProgress(root || undefined, date)); } catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : String(error) }); } });
 app.put("/api/projects/daily-progress", (request, response) => { try { const root = String(request.body?.root ?? workspaceMemory.stats().activeProjectRoot ?? ""); response.json(workspaceMemory.setDailyPlan(root || undefined, { date: request.body?.date, title: String(request.body?.title ?? ""), note: request.body?.note == null ? undefined : String(request.body.note), items: Array.isArray(request.body?.items) ? request.body.items : [] })); } catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : String(error) }); } });
 app.patch("/api/projects/daily-progress", (request, response) => { try { const root = String(request.body?.root ?? workspaceMemory.stats().activeProjectRoot ?? ""); response.json(workspaceMemory.updateDailyProgress(root || undefined, request.body?.date, Array.isArray(request.body?.updates) ? request.body.updates : [], request.body?.note == null ? undefined : String(request.body.note))); } catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : String(error) }); } });
+app.get("/api/long-memory", async (_request, response) => { await longMemory.refresh(true); response.json({ ...longMemory.options, ...longMemory.status() }); });
 app.get("/api/activity", (_request, response) => response.json({ events: store.recentAudit(200) }));
 app.get("/api/config", (_request, response) => {
   const { companionSecret: _omittedCompanionSecret, ...dashboardConfig } = config;
@@ -902,6 +908,8 @@ app.patch("/api/config", (request, response) => {
   for (const key of ["writeEnabled", "terminalEnabled", "skillsEnabled", "screenEnabled", "desktopEnabled", "browserEnabled", "visualDesktopEnabled", "intakeEnabled", "ocrEnabled", "openAiSecureTunnelEnabled"] as const) if (typeof request.body?.[key] === "boolean") config[key] = request.body[key];
   // v0.24.79: live switch for the context diet; takes effect on the next tool call, no restart.
   if (request.body?.contextDiet && typeof request.body.contextDiet === "object" && !Array.isArray(request.body.contextDiet)) config.contextDiet = resolveContextDiet({ ...(config.contextDiet ?? {}), ...request.body.contextDiet });
+  // v0.43.0: which files are long-term memory, and the switch back to the old recall; takes effect on the next call.
+  if (request.body?.longMemory && typeof request.body.longMemory === "object" && !Array.isArray(request.body.longMemory)) config.longMemory = resolveLongMemory({ ...(config.longMemory ?? {}), ...request.body.longMemory });
   // v0.24.82: live switch for the composer draft guard (mode off|block, hosts, sendCheck).
   if (request.body?.composerDraftGuard && typeof request.body.composerDraftGuard === "object" && !Array.isArray(request.body.composerDraftGuard)) config.composerDraftGuard = resolveComposerDraftGuard({ ...(config.composerDraftGuard ?? {}), ...request.body.composerDraftGuard });
   // v0.41.0: how each AI platform is answered (text or JSON, wait time, SSE); takes effect on the next call.

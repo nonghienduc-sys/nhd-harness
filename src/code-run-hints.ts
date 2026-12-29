@@ -2,10 +2,11 @@
 import type { CodeRunResult } from "./code-run.js";
 import { fold } from "./brain-kit.js";
 import { mediaFolderNames } from "./media-folders.js";
+import { writesLog } from "./memory-jobs.js";
 
-type Input = { code: string; lang?: string };
-type Rule = { id: string; text: string | (() => string); when: (input: Input, run: CodeRunResult, chat: Chat) => boolean };
-type Chat = { at: number; told: Set<string>; single: number; /** Lời nhờ gần nhất có ý muốn nhìn thấy cửa sổ. */ look?: boolean };
+type Input = { code: string; lang?: string; /** Nhật ký chung đã nằm trong trí nhớ dài hạn. */ remembers?: boolean; /** Nơi nối mục nhật ký. */ logs?: string[] };
+type Rule = { id: string; text: string | ((input: Input) => string); when: (input: Input, run: CodeRunResult, chat: Chat) => boolean };
+type Chat = { at: number; told: Set<string>; single: number; /** Lời nhờ gần nhất có ý muốn nhìn thấy cửa sổ. */ look?: boolean; /** Số lượt của chat này, và nó đã nối mục nhật ký nào chưa. */ runs?: number; logged?: boolean };
 
 const chats = new Map<string, Chat>();
 const MAX_CHATS = 500, IDLE_MS = 2 * 60 * 60 * 1000;
@@ -38,12 +39,18 @@ const RULES: Rule[] = [
   // Đo 25/12/2026: đọc một cửa sổ bằng desktop_inspect mất 1 đến 4 giây và tới 363.000 ký tự; w.form() dưới 1 giây, vài trăm ký tự.
   { id: "app", when: ({ code }) => /tools\.desktop_(?:windows|inspect|action)\(|SendKeys|pyautogui|pywinauto|UIAutomationClient/.test(code) && !APP_SCRIPT.test(code),
     text: "Windows apps: const w = await useApp('window title') or openApp('name or file'), then w.form(), w.fill({'Label':value}), w.click('Button'), w.keys('CTRL+S'). They work in the background, without screenshots and without the user's mouse or keyboard; help('openApp')." },
+  // Đo trên 168 câu hỏi có đáp án trong nhật ký thật: đọc 10.000 ký tự cuối chỉ có 31% đáp án, context_recall có 96% với 1.300 ký tự.
+  { id: "recall", when: ({ code, remembers }, run) => Boolean(remembers) && /NHAT_?KY|SO_LOI|_tri_thuc/i.test(code) && !/context_recall|fs_append|fs_edit|fs_apply_write/.test(code) && JSON.stringify([run.value, run.logs]).length > 5_000,
+    text: "Looking for something done or said before? tools.context_recall({query:'the question'}) searches every shared log, rule page and note at once and returns only the passages that answer it, about 1,300 characters; ({source:'log name'}) lists its newest entries, ({id}) opens one." },
   { id: "word", when: ({ code }) => /ExportAsFixedFormat|ComObject\s+Word\.Application|Dispatch(?:Ex)?\(["']Word\.Application/i.test(code),
     text: "Word without COM code: office_word_job({op:'export_pdf',input,output}) uses its own hidden Word, pdf_pages_view shows the pages, office_open_for_user opens the file for the user." },
   { id: "py", when: ({ code, lang }, run) => lang !== "py" && run.callCount === 1 && run.calls[0]?.name === "python_run" && code.length > 400,
     text: "Send plain Python with lang:'py'. It can call tools too: tools.fs_read(path=...)." },
   { id: "ps", when: ({ code, lang }, run) => lang !== "ps" && run.callCount === 1 && run.calls[0]?.name === "terminal_execute" && code.length > 400,
     text: "Send plain PowerShell with lang:'ps'." },
+  // Đếm 14 đến 29/12/2026: 71 trên 295 việc từ tám lượt trở lên không có mục nhật ký nào, nên về sau không ai biết kết quả ra sao.
+  { id: "log", when: ({ logs }, _run, chat) => !!logs?.length && (chat.runs ?? 0) >= 10 && !chat.logged,
+    text: ({ logs }) => `This chat has written nothing to a shared log yet, and later chats remember only what a log says. When the job is done, fs_append one entry to its project's log (${logs!.join(" or ")}): "### YYYY-MM-DD HH:MM – your name – short job title", then what was done, files, what is left.` },
   { id: "batch", when: (_input, _run, chat) => chat.single >= 3,
     text: "Three runs in a row made one call each. Put steps that need no look in between into one script: every extra run re-sends the whole chat." },
 ];
@@ -69,11 +76,13 @@ export function tipOnce(key: string, id: string, text: string, now = Date.now())
 export function hintFor(key: string, input: Input, run: CodeRunResult, now = Date.now()): string | null {
   const chat = chatOf(key, now), asked = /\byeu_cau\s*:\s*(["'`])([\s\S]*?)\1/.exec(input.code);
   if (asked) chat.look = wantsToSee(fold(asked[2]));
+  chat.runs = (chat.runs ?? 0) + 1;
+  chat.logged ||= writesLog(input.code);
   // Một script Python dài cũng chỉ là một lệnh python_run, nên chỉ đếm script ngắn.
   // Chờ việc nền thì một lượt một lệnh là đúng cách: không tính, cũng không xóa số đã đếm.
   if (run.callCount !== 1 || run.calls[0]?.name !== "code_job_wait") chat.single = run.callCount === 1 && input.code.length < 500 ? chat.single + 1 : 0;
   const rule = run.ok ? RULES.find(r => !chat.told.has(r.id) && r.when(input, run, chat)) : undefined;
   if (!rule) return null;
   chat.told.add(rule.id);
-  return typeof rule.text === "string" ? rule.text : rule.text();
+  return typeof rule.text === "string" ? rule.text : rule.text(input);
 }

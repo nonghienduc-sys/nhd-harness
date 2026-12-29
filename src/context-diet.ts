@@ -159,7 +159,7 @@ export function enforceBootstrapBudget(value: any, maxChars: number) {
     originalChars,
     trimmed,
     complete: false,
-    hydrateWith: "context_recall for a specific fact, decision or past detail; context_bootstrap without max_chars for the full context.",
+    hydrateWith: "context_recall for a specific fact, decision or past detail (add root for this project's saved chats); context_bootstrap without max_chars for the full context.",
   };
   out.budget = { ...(out.budget as Record<string, unknown>), returnedChars: JSON.stringify(out).length };
   return out;

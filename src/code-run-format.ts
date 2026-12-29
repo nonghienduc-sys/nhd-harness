@@ -273,7 +273,7 @@ class View {
 
   /** brain_start: bản JSON lặp danh sách ứng viên hai lần, kèm điểm số và nhiều trường rỗng. */
   private brain(v: Row): string {
-    const { luat_nen, ung_vien, quy_trinh, memory, buoc_tiep_theo: _next, can_hoi_lai: _ask, quy_trinh_khac, ...rest } = v;
+    const { luat_nen, ung_vien, quy_trinh, memory, tri_nho, buoc_tiep_theo: _next, can_hoi_lai: _ask, quy_trinh_khac, ...rest } = v;
     const best = isObject(quy_trinh) ? quy_trinh : null, flat = (x: unknown) => String(x ?? "").replace(/\s+/g, " ").trim();
     const steps = Array.isArray(best?.buoc) ? best.buoc.map((b: Row, i) => `${b?.so ?? i + 1}. ${flat(b?.viec)}${Array.isArray(b?.cong) && b.cong.length ? ` [cổng: ${b.cong.join(", ")}]` : ""}`) : [];
     const others = (ung_vien as Row[]).filter(x => x?.id !== best?.id).map(x => `- ${x.id}: ${flat(x.ten)}${x.khi_nao ? `. ${flat(x.khi_nao)}` : ""}`);
@@ -281,6 +281,7 @@ class View {
     const cutAt = 180, remembered = Array.isArray(memory) ? memory as Row[] : [], whole = (m: Row) => String(m.noi_dung ?? "").length < cutAt;
     const notes = remembered.map(m => `- ${m.id}: ${flat(m.mo_ta)}${m.noi_dung && whole(m) ? ` | ${flat(m.noi_dung)}` : ""}`);
     if (remembered.some(m => !whole(m))) notes.push("Đọc trọn: tools.tri_thuc({op:'get',loai_muc:'memory',id})");
+    const recalled = Array.isArray(tri_nho) ? (tri_nho as Row[]).map(m => `- ${[m.id, m.date, m.source, m.title, m.text].map(flat).filter(Boolean).join(" | ")}`) : [];
     const more = Object.fromEntries(Object.entries(rest).filter(([, x]) => x !== null && x !== undefined && x !== "" && !(isNested(x) && !Object.keys(x).length)));
     return [
       unixLines(String(luat_nen)).trim(),
@@ -289,6 +290,7 @@ class View {
         : ["QUY TRÌNH: chưa chắc. Việc nào khớp thì đọc bằng tools.tri_thuc({op:'get',loai_muc:'quy_trinh',id}), không có thì làm theo luật trên.", ...others,
           ...(Array.isArray(quy_trinh_khac) && quy_trinh_khac.length ? [`Còn có: ${quy_trinh_khac.join(", ")}`] : [])].join("\n"),
       notes.length ? `GHI NHỚ:\n${notes.join("\n")}` : "",
+      recalled.length ? `TỪ NHẬT KÝ CŨ (tìm thêm: tools.context_recall({query}), đọc trọn: ({id})):\n${recalled.join("\n")}` : "",
       Object.keys(more).length ? this.object(more, Infinity) : "",
     ].filter(Boolean).join("\n\n");
   }

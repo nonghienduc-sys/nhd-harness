@@ -7,6 +7,7 @@ import { DEFAULT_TOOL_CATALOG_CORE_TOOLS, type ToolCatalogSettings } from "./too
 import { DEFAULT_CONTEXT_DIET, type ContextDietSettings } from "./context-diet.js";
 import { DEFAULT_COMPOSER_DRAFT_GUARD, type ComposerDraftGuardSettings } from "./composer-draft-guard.js";
 import type { ClientProfileSettings } from "./client-profile.js";
+import { DEFAULT_LONG_MEMORY, resolveLongMemory, type LongMemorySettings } from "./long-memory.js";
 
 export type AppConfig = {
   instanceId: string;
@@ -47,6 +48,8 @@ export type AppConfig = {
   structuredOnlyClients?: string[];
   toolCatalog?: ToolCatalogSettings;
   contextDiet?: ContextDietSettings;
+  /** 0.43.0: tệp nào là trí nhớ dài hạn, và công tắc quay về cách nhớ cũ. */
+  longMemory?: LongMemorySettings;
   composerDraftGuard?: ComposerDraftGuardSettings;
   accessMode?: AccessModeSettings;
   codeOnly?: CodeOnlySettings;
@@ -136,6 +139,7 @@ function defaults(): AppConfig {
     structuredOnlyClients: [],
     toolCatalog: { mode: "full", clients: [], coreTools: [...DEFAULT_TOOL_CATALOG_CORE_TOOLS] },
     contextDiet: { ...DEFAULT_CONTEXT_DIET },
+    longMemory: { ...DEFAULT_LONG_MEMORY },
     composerDraftGuard: { ...DEFAULT_COMPOSER_DRAFT_GUARD, hosts: [...DEFAULT_COMPOSER_DRAFT_GUARD.hosts] },
     accessMode: { ...DEFAULT_ACCESS_MODE },
     codeOnly: { ...DEFAULT_CODE_ONLY, exposedTools: [...DEFAULT_CODE_ONLY.exposedTools], exemptClients: [...DEFAULT_CODE_ONLY.exemptClients] },
@@ -171,6 +175,7 @@ export function loadConfig(): AppConfig {
   if (typeof config.scratchRoot !== "string") config.scratchRoot = "";
   if (typeof config.browserProfileAliasesPath !== "string") config.browserProfileAliasesPath = "";
   if (!Array.isArray(config.tokenStages)) config.tokenStages = [];
+  config.longMemory = resolveLongMemory(config.longMemory);
   const projectCloudflared = resolve(process.cwd(), "runtime", "cloudflared.exe");
   const configuredCloudflared = String(config.cloudflaredPath ?? "");
   if (existsSync(projectCloudflared) && !existsSync(configuredCloudflared)) config.cloudflaredPath = projectCloudflared;

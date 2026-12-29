@@ -9,7 +9,7 @@ type Chat = { at: number; runs: Recent[]; done: Done[] };
 const KEEP = 3, KEEP_DONE = 8, IDLE_MS = 60 * 60 * 1000, MAX_CHATS = 200, MAX_CHARS = 60_000, PROOF_CHARS = 2_000;
 const byChat = new Map<string, Chat>();
 /** Những lệnh hỏi thăm: script chỉ gọi chúng thì không phải một việc đáng lưu. */
-const ASKING = new Set(["brain_start", "code_job", "code_job_wait", "tool_describe", "tool_search", "context_bootstrap"]);
+const ASKING = new Set(["brain_start", "code_job", "code_job_wait", "tool_describe", "tool_search", "context_bootstrap", "context_recall"]);
 
 function chatOf(key: string, now: number): Chat {
   const chat = byChat.get(key) ?? { at: now, runs: [], done: [] };

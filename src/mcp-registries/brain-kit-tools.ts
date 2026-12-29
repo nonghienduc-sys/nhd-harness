@@ -39,8 +39,14 @@ export function registerBrainKitTools(ctx: ToolRegistryContext) {
       max_chars: z.number().int().min(300).max(50000).optional(),
     }, annotations: readOnly,
   }, async (input) => {
-    try { return result(brainStart(input, roots())); }
-    catch (e) { return failure(e); }
+    try {
+      const started = brainStart(input, roots()), memory = runtime.longMemory;
+      const room = Math.min(900, (input.max_chars ?? Infinity) - JSON.stringify(started).length);
+      if (!memory?.options.enabled || !memory.options.brain || room < 300) return result(started);
+      // Trí nhớ chỉ là phần thêm: hỏng thì brain_start vẫn phải trả luật và quy trình.
+      const tri_nho = await memory.forTask(input.yeu_cau, new Set(started.memory.map((x: { id: string }) => x.id)), room).catch(() => []);
+      return result(tri_nho.length ? { ...started, tri_nho } : started);
+    } catch (e) { return failure(e); }
   });
   server.registerTool("tri_thuc", {
     description: "Local knowledge facade. op=list|get|search are read-only. op=write_memory writes only to private memory after preview then one-time apply, rejecting secrets, contact numbers, identity numbers and email; never approves lessons.",

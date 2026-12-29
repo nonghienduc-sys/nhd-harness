@@ -2,7 +2,7 @@
 
 > GENERATED FILE. Do not maintain tool counts or capability policy by hand. Regenerate with `npm run docs:architecture` and verify with `npm run docs:architecture:check`.
 
-- Version: 0.42.12
+- Version: 0.43.0
 - Registered tools: 178
 - Registration source: `src/mcp-registries/*.ts`
 - Capability policy source: `src/capability-registry.ts`
@@ -74,7 +74,7 @@
 | `context_find_project` | Context | Context | mixed | background | read-only | no | no | none | Find previously registered projects by project name, path, or project id. Use this before context_bootstrap when the user names an existing project but its exact root is not already known. |
 | `context_image_memory` | Context | Context | mixed | background | read-only | no | no | none | Persist and retrieve explicit image memory for the active project. Binary images are stored locally as SHA-256 content-addressed assets while searchable caption/OCR/tags and project/task/chat links stay in workspace memory. File or screen capture storage uses preview/apply confirmation; search/list/read are read-only. Images are never auto-saved merely because they were visible. |
 | `context_payload_artifact` | Context | Context | mixed | background | read-only | no | no | none | Read or search a bounded raw artifact created by the Result Payload Gateway after a large read-only tool result was compacted. Artifact IDs are content-addressed SHA-256 values; this tool cannot read arbitrary filesystem paths. |
-| `context_recall` | Context | Context | mixed | background | read-only | no | no | none | Retrieve the most relevant bounded memory items for a specific question across structured facts, semantic/operational checkpoints, project chat journal, episodic events, decisions and durable tasks. Prefer this over loading broad memory when the user asks about a particular prior detail. |
+| `context_recall` | Context | Context | mixed | background | read-only | no | no | none | Long-term memory: exact passages on an earlier fact, decision, price or unfinished job from all shared logs, rule pages and notes. query: the question in the user's words; other wordings or questions one per line. id: a whole entry. Neither: newest entries, by source (part of a log name) or since ('20/12', 'hôm qua'). root: only that project's saved chats and documents. Source chua_ghi_nhat_ky: a job nobody logged, only its request, time and files are known. |
 | `context_working_state` | Context | Context | mixed | background | mutation | yes | no | none | Store a bounded working-document pointer/status without copying document contents. Used for current application/path, last operation, QA status and generated artifact; file location can infer the registered project. |
 | `desktop_act` | Media | Desktop | desktop | either | mutation | yes | no | desktop | Press, fill or type in a Windows app window in the background, without the user's mouse or keyboard. Inside code_run use openApp and useApp instead. |
 | `desktop_action` | Media | Desktop | desktop | either | mutation | yes | no | desktop | Perform host desktop actions only inside a running durable task. Routine inspected navigation/editing requires task_run_id plus active task authorization. Send/Submit/Save/Delete/Upload and similar commits additionally require an app/action-scoped Capability Lease; credentials, payment, transfer, purchase, calls and script-protocol actions remain hard-denied. Only bounded PDF-region clicks and scroll inside NEU Reader are available; all other coordinate clicks remain blocked. |

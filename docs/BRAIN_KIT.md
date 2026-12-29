@@ -1,6 +1,6 @@
 # Brain Kit — tri thức chung và tri thức riêng
 
-Brain Kit trả về luật nền, quy trình phù hợp nhất, cổng kiểm, bài học đã duyệt, memory và trạng thái dự án bằng một lời gọi `brain_start`.
+Brain Kit trả về luật nền, quy trình phù hợp nhất, cổng kiểm, bài học đã duyệt, memory và trạng thái dự án bằng một lời gọi `brain_start`. Từ 0.43.0, khi yêu cầu khớp chắc với một việc cũ, trường `tri_nho` kèm một hai đoạn nhật ký về việc ấy: xem [LONG_MEMORY.md](LONG_MEMORY.md).
 
 ## Hai kho
 

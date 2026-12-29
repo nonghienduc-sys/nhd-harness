@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.42.12",
+  "version": "0.43.0",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
@@ -732,7 +732,7 @@
       "openWorld": false,
       "runtimeRequirements": [],
       "annotation": "readOnly",
-      "description": "Retrieve the most relevant bounded memory items for a specific question across structured facts, semantic/operational checkpoints, project chat journal, episodic events, decisions and durable tasks. Prefer this over loading broad memory when the user asks about a particular prior detail."
+      "description": "Long-term memory: exact passages on an earlier fact, decision, price or unfinished job from all shared logs, rule pages and notes. query: the question in the user's words; other wordings or questions one per line. id: a whole entry. Neither: newest entries, by source (part of a log name) or since ('20/12', 'hôm qua'). root: only that project's saved chats and documents. Source chua_ghi_nhat_ky: a job nobody logged, only its request, time and files are known."
     },
     {
       "name": "context_working_state",

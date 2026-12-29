@@ -16,6 +16,7 @@ import type { BrowserService } from "./browser.js";
 import type { TerminalSessionCoordinator } from "./terminal-session-coordinator.js";
 import type { TaskRunManager } from "./task-runtime.js";
 import type { WorkspaceContextService } from "./workspace-memory.js";
+import type { LongMemory } from "./long-memory.js";
 import type { VideoService } from "./video.js";
 import type { CocCocBridgeService } from "./coc-coc-bridge.js";
 import type { LocalIntelligenceService } from "./local-intelligence.js";
@@ -55,6 +56,7 @@ export type WorkstationRuntime = Readonly<{
   terminalSessions?: TerminalSessionCoordinator;
   taskRuns?: TaskRunManager;
   workspaceMemory?: WorkspaceContextService;
+  longMemory?: LongMemory;
   video?: VideoService;
   cocCocBridge?: CocCocBridgeService;
   localIntelligence?: LocalIntelligenceService;
