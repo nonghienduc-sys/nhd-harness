@@ -122,7 +122,8 @@ function localAbsoluteUploadPath(value: string) {
     && (process.platform !== "win32" || (/^[A-Za-z]:[\\/]/.test(value) && !value.slice(2).includes(":")));
 }
 
-export async function validateUploadPath(input: string, method: UploadMethod = "auto") {
+/** anyType: tệp gửi qua ứng dụng nhắn tin (Zalo...) được mọi định dạng; tải lên web vẫn chỉ ảnh và video. */
+export async function validateUploadPath(input: string, method: UploadMethod = "auto", anyType = false) {
   const fail = (error: string) => ({ ok: false as const, error });
   if (!localAbsoluteUploadPath(input)) return fail("path_not_allowed");
   const roots = mediaFolders().filter(localAbsoluteUploadPath).map(root => path.resolve(root));
@@ -131,7 +132,7 @@ export async function validateUploadPath(input: string, method: UploadMethod = "
   let canonical: string;
   try { canonical = await realpath(requested); } catch { return fail("file_not_found"); }
   if (!localAbsoluteUploadPath(canonical) || !roots.some(root => uploadPathInside(canonical, root))) return fail("path_not_allowed");
-  if (!UPLOAD_EXTENSIONS.has(path.extname(requested).toLowerCase()) || !UPLOAD_EXTENSIONS.has(path.extname(canonical).toLowerCase())) return fail("extension_not_allowed");
+  if (!anyType && (!UPLOAD_EXTENSIONS.has(path.extname(requested).toLowerCase()) || !UPLOAD_EXTENSIONS.has(path.extname(canonical).toLowerCase()))) return fail("extension_not_allowed");
   let info;
   try { info = await stat(canonical); } catch { return fail("file_not_found"); }
   if (!info.isFile()) return fail("file_not_found");

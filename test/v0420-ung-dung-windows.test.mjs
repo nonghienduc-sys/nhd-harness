@@ -393,6 +393,15 @@ test("file dialogs: no secret files, and what a chat app sends must lie in Downl
   await assert.rejects(chat.service.act({ op: "set", w: 1, id: cid, i: 1, value: join(home, "b.jpg") }), /path_not_allowed.*Zalo/);
   await assert.rejects(chat.service.act({ op: "click", w: 1, id: cid, i: 3, how: "double" }), /path_not_allowed/);
   await chat.service.act({ op: "set", w: 1, id: cid, i: 1, value: join(home, "Downloads", "a.jpg") });
+  // 0.42.12: gửi qua ứng dụng nhắn tin thì được mọi định dạng, kể cả nhiều tệp một lượt.
+  const names = ["goi 17.zip", "báo giá.docx", "bảng.xlsx", "ban ve.pdf", "nha.dwg", "cai dat.exe", "phim.mkv", "khong duoi"];
+  for (const name of names) { writeFileSync(join(home, "Downloads", name), "x"); await chat.service.act({ op: "set", w: 1, id: cid, i: 1, value: join(home, "Downloads", name) }); }
+  await chat.service.act({ op: "set", w: 1, id: cid, i: 1, value: names.map((name) => `"${join(home, "Downloads", name)}"`).join(" ") });
+  const ready = dialog("Zalo", "1148", join(home, "Downloads", names[0])); await ready.service.act({ op: "click", w: 1, id: await ready.look(), i: 2 });
+  writeFileSync(join(home, "ngoai.zip"), "x"); writeFileSync(join(home, "Downloads", "mat-khau.password.zip"), "x");
+  await assert.rejects(chat.service.act({ op: "set", w: 1, id: cid, i: 1, value: join(home, "ngoai.zip") }), /path_not_allowed.*mọi định dạng/);
+  await assert.rejects(chat.service.act({ op: "set", w: 1, id: cid, i: 1, value: join(home, "Downloads", "mat-khau.password.zip") }), /Sensitive or excluded/);
+  await assert.rejects(chat.service.act({ op: "set", w: 1, id: cid, i: 1, value: join(home, "Downloads", "thieu.zip") }), /file_not_found/);
   const typed = dialog("Zalo", "1148", "kế hoạch.docx");
   await assert.rejects(typed.service.act({ op: "click", w: 1, id: await typed.look(), i: 2 }), /path_not_allowed/);
   await assert.rejects(typed.service.act({ op: "keys", w: 1, value: "ENTER" }), /path_not_allowed/);

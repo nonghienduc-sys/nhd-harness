@@ -68,7 +68,7 @@ export function appOffLimits(app: string, title = ""): string | null {
   return OFF_LIMITS.find(([name]) => name.test(app.toLowerCase()))?.[1] ?? null;
 }
 const READ_ONLY = /^(?:outlook|olk|hxoutlook)$/i;
-/** Tệp chọn trong các ứng dụng này là tệp gửi ra ngoài: cùng cổng với tải tệp lên web. */
+/** Tệp chọn trong các ứng dụng này là tệp gửi ra ngoài: cùng những thư mục với tải tệp lên web, nhưng được mọi định dạng. */
 const OUTBOUND = /^(?:zalo|telegram|messenger|viber|skype|teams|ms-teams|slack|discord|whatsapp(?:\.root)?|wechat|weixin|line|signal|thunderbird)$/i;
 
 const SCRIPT_FILE = /\.(?:ps1|psm1|psd1|bat|cmd|com|vbs|vbe|js|mjs|cjs|jse|wsf|wsh|hta|msi|msp|msix|appx|msc|reg|scr|pif|cpl|jar|py|pyw|sh|inf|scf|lnk|url|appref-ms|application)$/i;
@@ -382,8 +382,10 @@ export class DesktopAppService {
       if (!path) continue;
       if (isBlockedPath(win32.normalize(path))) throw new Error("Sensitive or excluded path is blocked.");
       if (!opening || !OUTBOUND.test(win.app)) continue;
-      const checked = await validateUploadPath(path);
-      if (!checked.ok) throw new Error(`${checked.error}: tệp gửi qua ${win.app} phải là ảnh hoặc video nằm trong ${mediaFolderNames()}. Chép tệp vào đó, rồi w.choose('đường dẫn đầy đủ').`);
+      const checked = await validateUploadPath(path, "auto", true);
+      if (!checked.ok) throw new Error(checked.error === "file_not_found" ? `file_not_found: không có tệp "${short(path)}". Thư mục thì nén thành .zip trước.` : checked.error === "file_too_large" ? `file_too_large: tệp gửi qua ${win.app} tối đa 1 GB.`
+        : `${checked.error}: tệp gửi qua ${win.app} được mọi định dạng (zip, docx, pdf...) nhưng phải nằm trong ${mediaFolderNames()}. Chép tệp vào đó, rồi w.choose('đường dẫn đầy đủ').`);
+      if (isBlockedPath(checked.canonical)) throw new Error("Sensitive or excluded path is blocked.");
     }
   }
 

@@ -1,3 +1,11 @@
+## 0.42.12 (29/12/2026)
+
+Gửi tệp .zip qua Zalo bị chặn: ứng dụng nhắn tin dùng chung luật "chỉ ảnh và video" với phần tải ảnh lên Facebook.
+
+- Tệp chọn trong Zalo và các ứng dụng nhắn tin khác nay được mọi định dạng: zip, docx, xlsx, pdf, bản vẽ, tệp cài đặt..., tối đa 1 GB, một hay nhiều tệp một lượt.
+- Giữ như cũ: tệp phải nằm trong Downloads hoặc Videos, và tệp mang tên mật khẩu, token, cookie thì không gửi. Tải lên web (Facebook, Business Suite) vẫn chỉ nhận ảnh và video.
+- Câu báo lỗi nói rõ là sai thư mục, không có tệp hay quá cỡ, và việc cần làm tiếp.
+
 ## 0.42.11 (29/12/2026)
 
 Đối chiếu tên trường mà 242 lệnh trả ra với tên tham số mà các lệnh nhận: 68 tên lệch cách viết, như coc_coc_inspect trả `selectorId` còn coc_coc_click nhận `selector_id`. Lệnh vẫn chạy vì Harness sửa ngầm, nên không bài thử nào thấy. Bản này sửa tận gốc.

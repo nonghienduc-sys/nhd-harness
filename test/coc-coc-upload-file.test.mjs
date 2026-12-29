@@ -49,6 +49,9 @@ test('upload path allowlist rejects traversal, UNC, wrong suffix, non-file, miss
   await expect('\\\\server\\share\\x.png','auto','path_not_allowed');
   await expect('relative.png','auto','path_not_allowed');
   await expect(alien,'auto','extension_not_allowed');
+  // Ứng dụng nhắn tin được mọi định dạng, còn tải lên web (Facebook) vẫn chỉ ảnh và video.
+  assert.equal((await validateUploadPath(alien,'auto',true)).ok,true);
+  assert.equal((await validateUploadPath(bad,'auto',true)).error,'path_not_allowed');
   await expect(path.join(allowed,'missing.png'),'auto','file_not_found');
   const folder=path.join(allowed,'folder.png'); mkdirSync(folder);
   await expect(folder,'auto','file_not_found');
