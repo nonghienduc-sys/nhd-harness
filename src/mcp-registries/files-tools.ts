@@ -7,6 +7,8 @@ import { DECISION_STATUSES } from "../project.js";
 import { receiptWrite } from "../receipt-write.js";
 import { applyEdits, readEditable } from "../fs-edit.js";
 import { deleteMany } from "../housekeeping.js";
+import { errorLine, errorLogPath, fixedLine, openErrors, readErrorLog, seenBefore } from "../error-log.js";
+import { VERSION } from "../version.js";
 import { redact } from "../security.js";
 import { recentFilesInstance } from "../recent-files.js";
 import { resolveTaskRunId } from "../resource-guard.js";
@@ -117,6 +119,29 @@ export function registerFilesTools(ctx: ToolRegistryContext) {
   server.registerTool("fs_preview_delete", { description: "Preview deletion of one regular file. This never changes the file.", inputSchema: { path: z.string(), task_run_id: z.string().max(256).optional() }, annotations: preview }, async (input) => { try { return result(files.preview("delete", input, input.task_run_id)); } catch (e) { return failure(e); } });
   // v0.28.5: nối thêm nhật ký; xóa hàng loạt phải liệt kê trước rồi mới cho vào Thùng rác.
   server.registerTool("fs_append", { description: "Append text to a file. Shared logs are append-only.", inputSchema: { path: z.string(), text: z.string().min(1).max(1_000_000) }, annotations: destructive }, async ({ path, text }) => { try { return result(files.append(path, text)); } catch (e) { return failure(e); } });
+  // v0.45.0: sổ lỗi chung của Harness. Ghi một lỗi thì biết luôn nó đã gặp mấy lần và cách tạm lần trước.
+  server.registerTool("so_loi", {
+    description: "The shared log of Harness faults. ghi: log one (cong_cu, loi; also boi_canh, cach_tam) and learn whether it was seen before and the workaround. xem: open faults, most repeated first; read before changing Harness. xong: mark ma as fixed.",
+    inputSchema: { op: z.enum(["ghi", "xem", "xong"]).optional(), cong_cu: z.string().max(300).optional(), loi: z.string().max(4000).optional(), boi_canh: z.string().max(2000).optional(), cach_tam: z.string().max(2000).optional(),
+      ai: z.string().max(80).optional(), query: z.string().max(200).optional(), ma: z.union([z.string(), z.array(z.string()).max(200)]).optional(), cach_sua: z.string().max(2000).optional() },
+    annotations: destructive,
+  }, async ({ op, cong_cu, loi, boi_canh, cach_tam, ai, query, ma, cach_sua }) => {
+    try {
+      const path = errorLogPath(config), errors = readErrorLog(path);
+      if ((op ?? (loi ? "ghi" : "xem")) === "xem") { const open = openErrors(errors, query); return result({ so_loi_mo: open.length, loi_mo: open.slice(0, 40), tep: path }); }
+      if (op === "xong") {
+        const codes = [ma ?? []].flat().map(x => x.replace(/^#/, "").trim()).filter(Boolean), unknown = codes.filter(x => !errors.some(e => e.ma === x));
+        if (!codes.length || !cach_sua?.trim()) throw new Error("xong cần ma (lấy từ op xem) và cach_sua: sửa gì, ở bản nào, đã thử ra sao.");
+        if (unknown.length) throw new Error("Không có mã này trong phần sổ đang mở: " + unknown.join(", "));
+        files.append(path, fixedLine(codes, cach_sua, VERSION) + "\n");
+        return result({ da_ghi: true, ma: codes, con_mo: openErrors(readErrorLog(path)).length });
+      }
+      if (!cong_cu?.trim() || !loi?.trim()) throw new Error("ghi cần cong_cu (tool hay script nào) và loi (nguyên văn báo lỗi, đã làm gì).");
+      const note = { cong_cu, loi, boi_canh, cach_tam, ai }, before = seenBefore(errors, note), entry = errorLine(note, VERSION);
+      files.append(path, entry.line + "\n");
+      return result({ da_ghi: true, ma: entry.ma, ...(before ? { da_gap: before } : {}), tep: path });
+    } catch (e) { return failure(e); }
+  });
   // v0.41.0: chỉ gửi chỗ cần sửa; ghi qua đúng đường fs_apply_write nên vẫn có bản sao lưu và mọi hàng rào.
   server.registerTool("fs_edit", {
     description: "Change parts of a UTF-8 text file in place. Each old text must match exactly once, or pass all:true. Keeps line endings. Returns the changed lines, so there is no need to read the file again.",

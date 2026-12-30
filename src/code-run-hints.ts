@@ -77,6 +77,9 @@ export function tipOnce(key: string, id: string, text: string, now = Date.now())
   return text;
 }
 
+/** Lỗi của công cụ, không phải của script: trình duyệt không trả lời, mất cầu nối, quá giờ, đọc lại không khớp. Sai tham số hay sai đường dẫn thì không nhắc. */
+const HARNESS_FAULT = /page_slow|bridge_|paste_mismatch|not_sent|Resource is busy|did not return|timed? ?out|quá giờ|PAYMENT_BLOCKED|Chưa thấy|không khớp|ECONN|EBUSY|internal error/i;
+
 export function hintFor(key: string, input: Input, run: CodeRunResult, now = Date.now()): string | null {
   const chat = chatOf(key, now), asked = /\byeu_cau\s*:\s*(["'`])([\s\S]*?)\1/.exec(input.code);
   if (asked) chat.look = wantsToSee(fold(asked[2]));
@@ -85,6 +88,12 @@ export function hintFor(key: string, input: Input, run: CodeRunResult, now = Dat
   // Một script Python dài cũng chỉ là một lệnh python_run, nên chỉ đếm script ngắn.
   // Chờ việc nền thì một lượt một lệnh là đúng cách: không tính, cũng không xóa số đã đếm.
   if (run.callCount !== 1 || run.calls[0]?.name !== "code_job_wait") chat.single = run.callCount === 1 && input.code.length < 500 ? chat.single + 1 : 0;
+  // 31/12/2026: lỗi của Harness chỉ vào sổ khi AI nhớ ra. Nhắc một lần cho một chat, đúng lúc một công cụ vừa hỏng.
+  const broken = run.ok ? undefined : [...run.calls].reverse().find(call => call.status === "err");
+  if (broken && !chat.told.has("fault") && !/so_loi/.test(input.code) && HARNESS_FAULT.test(String(run.error ?? ""))) {
+    chat.told.add("fault");
+    return `If ${broken.name} itself is at fault, one line in your next script tells every AI: tools.so_loi({cong_cu,loi,cach_tam}); it answers with the workaround when this was seen before.`;
+  }
   const rule = run.ok ? RULES.find(r => !chat.told.has(r.id) && r.when(input, run, chat)) : undefined;
   if (!rule) return null;
   chat.told.add(rule.id);

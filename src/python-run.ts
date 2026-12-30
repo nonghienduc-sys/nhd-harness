@@ -131,7 +131,7 @@ export async function runPython(input: PythonRunInput): Promise<PythonRunResult>
   const { code, cwd, signal } = input;
   if (!code.trim()) throw new Error("code rỗng");
   if (code.length > PYTHON_LIMITS.maxCodeChars) throw new Error(`code dài quá ${PYTHON_LIMITS.maxCodeChars} ký tự.`);
-  assertPaymentAction(code, "command");
+  assertPaymentAction(code, "python");
   if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error("cwd phải là thư mục đang có.");
   const payload = JSON.stringify({ code: code.replace(/^﻿/, ""), args: input.args ?? null, ...(input.file ? { file: input.file, dir: dirname(input.file), argv: input.argv ?? [] } : {}) });
   if (payload.length > code.length * 6 + PYTHON_LIMITS.maxArgsChars) throw new Error(`args dài quá ${PYTHON_LIMITS.maxArgsChars} ký tự; ghi ra tệp rồi truyền đường dẫn.`);

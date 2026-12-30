@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "version": "0.44.1",
+  "version": "0.45.0",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
     "executionPlan": "src/execution-planner.ts"
   },
-  "toolCount": 178,
+  "toolCount": 179,
   "registryDomains": {
     "Browser": 30,
     "Context": 17,
     "Delegation": 4,
     "Execution": 42,
-    "Files": 36,
+    "Files": 37,
     "Media": 21,
     "Office": 23,
     "Self-Evolution": 5
@@ -23,7 +23,7 @@
     "Desktop": 6,
     "Document": 7,
     "Execution": 5,
-    "Filesystem": 16,
+    "Filesystem": 17,
     "Intake": 1,
     "Isolated Agent": 15,
     "Local AI": 4,
@@ -48,15 +48,15 @@
     "skills": 6,
     "terminal": 6,
     "video": 9,
-    "write": 26
+    "write": 27
   },
   "lanes": {
-    "background": 102,
+    "background": 103,
     "either": 61,
     "isolated": 15
   },
   "risks": {
-    "destructive": 14,
+    "destructive": 15,
     "dynamic": 3,
     "mutation": 38,
     "read-only": 119,
@@ -1255,6 +1255,22 @@
       "runtimeRequirements": [],
       "annotation": "readOnly",
       "description": "Read metadata and SHA-256 for a local path."
+    },
+    {
+      "name": "so_loi",
+      "registryDomain": "Files",
+      "group": "Filesystem",
+      "permission": "write",
+      "lane": "background",
+      "risk": "destructive",
+      "mutation": false,
+      "destructive": true,
+      "openWorld": false,
+      "runtimeRequirements": [
+        "write"
+      ],
+      "annotation": "destructive",
+      "description": "The shared log of Harness faults. ghi: log one (cong_cu, loi; also boi_canh, cach_tam) and learn whether it was seen before and the workaround. xem: open faults, most repeated first; read before changing Harness. xong: mark ma as fixed."
     },
     {
       "name": "intake_files",

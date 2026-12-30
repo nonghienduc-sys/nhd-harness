@@ -924,6 +924,8 @@ app.patch("/api/config", (request, response) => {
   if (typeof request.body?.projectWorkspaceRoot === "string" && request.body.projectWorkspaceRoot.trim()) config.projectWorkspaceRoot = files.resolvePath(request.body.projectWorkspaceRoot.trim());
   // v0.30.0: where the browser profile names live (an ordinary file the AIs may edit).
   if (typeof request.body?.browserProfileAliasesPath === "string") config.browserProfileAliasesPath = request.body.browserProfileAliasesPath.trim() ? resolve(request.body.browserProfileAliasesPath.trim()) : "";
+  // v0.45.0: where the shared Harness error log lives; takes effect on the next call.
+  if (typeof request.body?.errorLogPath === "string") config.errorLogPath = request.body.errorLogPath.trim() ? files.resolvePath(request.body.errorLogPath.trim()) : "";
   if (typeof request.body?.openAiSecureTunnelProfile === "string" && request.body.openAiSecureTunnelProfile.trim()) config.openAiSecureTunnelProfile = request.body.openAiSecureTunnelProfile.trim().slice(0,120);
   if (typeof request.body?.openAiTunnelClientPath === "string" && request.body.openAiTunnelClientPath.trim()) config.openAiTunnelClientPath = resolve(request.body.openAiTunnelClientPath.trim());
   saveConfig(config);

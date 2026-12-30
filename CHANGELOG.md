@@ -1,3 +1,13 @@
+## 0.45.0 (31/12/2026)
+
+Sổ lỗi chung thành một phần của Harness, và luật chặn thanh toán thôi bắt nhầm.
+
+- Công cụ mới `so_loi`: AI nào đang làm việc cũng ghi được một lỗi của Harness bằng một dòng (`ghi`), và biết ngay lỗi ấy đã gặp mấy lần, lần trước tránh bằng cách nào. `xem` trả các lỗi còn mở, lỗi lặp nhiều đứng trước; `xong` đánh dấu đã sửa. Tệp chữ vẫn là bản gốc, chỉ nối thêm; mục ghi tay kiểu cũ vẫn được đọc. Nơi để tệp: `errorLogPath` (PATCH /api/config), trống thì nằm trong thư mục dữ liệu.
+- Công cụ vừa hỏng vì lý do của nó (trình duyệt không trả lời, đọc lại không khớp, bị chặn nhầm) thì câu trả lời nhắc AI ghi sổ, một lần cho một chat. Sai tham số hay sai đường dẫn thì không nhắc.
+- Chuỗi base64 dài (ảnh, tệp nén) không còn bị đọc thành từ "pay". Base64 mà giải ra chữ thì vẫn bị đọc như thường, nên lệnh giấu trong đó vẫn bị chặn.
+- Mã Python chỉ tính toán và ghi tệp thì chữ trong chuỗi là dữ liệu: ghi nhật ký có nhắc "thanh toán", soạn hợp đồng, danh sách tên tệp đều chạy. Chỉ áp dụng khi mọi thư viện được gọi nằm trong danh sách thư viện tệp và mã không gọi mạng, chương trình khác hay công cụ nào của Harness; còn lại chặn như cũ.
+- Tìm một từ trong mã nguồn (`git grep`, `findstr`, `Select-String`, `rg`) không còn bị chặn vì chính từ đang tìm.
+
 ## 0.44.1 (30/12/2026)
 
 Sửa những chỗ kể chưa chuẩn của 0.44.0, thấy khi đọc lại các việc thật trong ngày. Bộ câu hỏi đo trí nhớ không tụt câu nào.

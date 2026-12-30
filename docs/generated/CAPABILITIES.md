@@ -2,8 +2,8 @@
 
 > GENERATED FILE. Do not maintain tool counts or capability policy by hand. Regenerate with `npm run docs:architecture` and verify with `npm run docs:architecture:check`.
 
-- Version: 0.44.1
-- Registered tools: 178
+- Version: 0.45.0
+- Registered tools: 179
 - Registration source: `src/mcp-registries/*.ts`
 - Capability policy source: `src/capability-registry.ts`
 - Runtime truth: `/api/tools` and `tool_governor action=capabilities`
@@ -17,7 +17,7 @@
 | Desktop | 6 |
 | Document | 7 |
 | Execution | 5 |
-| Filesystem | 16 |
+| Filesystem | 17 |
 | Intake | 1 |
 | Isolated Agent | 15 |
 | Local AI | 4 |
@@ -110,6 +110,7 @@
 | `fs_recent` | Files | Filesystem | read | background | read-only | no | no | none | Find files the user saved: newest first, or by name words (accents optional). Instant, from a background index; use before any drive scan. |
 | `fs_search` | Files | Filesystem | read | background | read-only | no | no | none | Search the local SQLite file index. Run fs_index when results are empty or stale. |
 | `fs_stat` | Files | Filesystem | read | background | read-only | no | no | none | Read metadata and SHA-256 for a local path. |
+| `so_loi` | Files | Filesystem | write | background | destructive | no | no | write | The shared log of Harness faults. ghi: log one (cong_cu, loi; also boi_canh, cach_tam) and learn whether it was seen before and the workaround. xem: open faults, most repeated first; read before changing Harness. xong: mark ma as fixed. |
 | `intake_files` | Media | Intake | intake | background | read-only | no | no | intake | Inspect approved read-only document inboxes, list recent completed files, or wait for a new stable file. This never exposes the whole user profile. |
 | `isolated_agent_start` | Execution | Isolated Agent | mixed | isolated | read-only | no | no | isolated-agent | Start the preconfigured Windows Sandbox Isolated Agent and wait for guest heartbeat. This never falls back to host GUI. Windows Sandbox must already be enabled; the tool does not bypass UAC or reboot Windows. |
 | `isolated_agent_status` | Execution | Isolated Agent | mixed | isolated | read-only | no | no | isolated-agent | Report Windows Sandbox Isolated Agent provider/configuration/heartbeat/browser state. Read-only and safe to call while the guest is offline. |

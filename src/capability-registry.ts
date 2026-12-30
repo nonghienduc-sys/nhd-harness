@@ -70,7 +70,7 @@ const EVOLUTION_MUTATIONS = new Set(["self_evolution_record_feedback", "self_evo
 const FACADE_MUTATIONS = new Set(["desktop_act", "isolated_browser_act", "isolated_agent_control", "screen_capture", "project_open", "execution_control"]);
 const PROJECT_PARTIAL_TOOLS = new Set(["project_open", "project_memory", "project_decision", "project_sources", "project_snapshot"]);
 const WRITE_TOOLS = new Set([
-  "fs_preview_write", "fs_preview_move", "fs_preview_delete", "fs_append", "fs_delete_many",
+  "fs_preview_write", "fs_preview_move", "fs_preview_delete", "fs_append", "fs_delete_many", "so_loi",
   "office_preview_edit", "office_apply_edit", "office_preview_export_pdf", "office_apply_export_pdf",
   "office_live_preview_edit", "office_live_apply_edit", "office_live_close", "office_live_insert_at_cursor", "office_live_append",
   "document_edit_preview", "document_edit_apply",
@@ -95,7 +95,7 @@ export function capabilityGroup(name: string): string {
   if (name.startsWith("screen_")) return "Screen";
   if (name.startsWith("project_")) return "Project";
   if (name.startsWith("document_")) return "Document";
-  if (name.startsWith("fs_")) return "Filesystem";
+  if (name.startsWith("fs_") || name === "so_loi") return "Filesystem";
   if (name.startsWith("terminal_")) return "Terminal";
   if (name.startsWith("office_") || name.startsWith("outlook_")) return "Office";
   return "Workstation";

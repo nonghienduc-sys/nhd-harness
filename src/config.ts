@@ -32,6 +32,8 @@ export type AppConfig = {
   tempDir: string;
   /** v0.28.5: thư mục tạm theo việc của AI; trống thì D:\\_nhd_tmp\\viec. */
   scratchRoot: string;
+  /** 0.45.0: sổ lỗi chung của Harness, mọi AI ghi vào; trống thì <dataDir>/SO_LOI_HARNESS.md. */
+  errorLogPath: string;
   /** v0.30.0: JSON file naming browser profiles ({aliases, macDinh}); trống thì <dataDir>/browser-profile-aliases.json. */
   browserProfileAliasesPath: string;
   tokenStages: { name: string; pattern: string }[];
@@ -121,6 +123,7 @@ function defaults(): AppConfig {
     codeScriptsDir: "",
     tempDir: "",
     scratchRoot: "",
+    errorLogPath: "",
     browserProfileAliasesPath: "",
     tokenStages: [],
     knowledgeLocalDir: resolve(DATA_DIR, "knowledge-local"),
@@ -173,6 +176,7 @@ export function loadConfig(): AppConfig {
   if (typeof config.codeScriptsDir !== "string") config.codeScriptsDir = "";
   if (typeof config.tempDir !== "string") config.tempDir = "";
   if (typeof config.scratchRoot !== "string") config.scratchRoot = "";
+  if (typeof config.errorLogPath !== "string") config.errorLogPath = "";
   if (typeof config.browserProfileAliasesPath !== "string") config.browserProfileAliasesPath = "";
   if (!Array.isArray(config.tokenStages)) config.tokenStages = [];
   config.longMemory = resolveLongMemory(config.longMemory);
