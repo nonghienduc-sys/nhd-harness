@@ -222,3 +222,8 @@ export function readQuery(input: string, now = Date.now(), max = 48): Query {
   const part = PART.find(([name]) => name.test(folded))?.[1];
   return { counted: noun, part, slots, pairs, expansions, days, range: relativeDays(folded, now), intent: intentOf(text, plain), plain, long: slots.length > 14 };
 }
+
+// "token: 2.954" là số token đã tốn, không phải khóa: khóa thật dài và có cả chữ lẫn số.
+const SECRET = /\b(?:bearer\s+[A-Za-z0-9._~+/=-]{16,}|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b|((?:password|passwd|mật khẩu|mat khau|mã otp|otp|(?:api[_ -]?key|token|secret)(?=\s*[:=]\s*(?=\S*\d)(?=\S*[a-z])\S{12}))\s*[:=]\s*)(?!\S*(?:\/|…))\S{4,}/giu;
+/** Số căn cước (12 chữ số, bắt đầu bằng 0) và khóa bí mật không rời khỏi máy, dù ai đó đã lỡ ghi vào nhật ký. */
+export const hideSecrets = (text: string) => text.replace(SECRET, (_all, label) => `${label ?? ""}[đã ẩn]`).replace(/(?<![\d./-])0\d{11}(?![\d./-])/g, "[số căn cước đã ẩn]");

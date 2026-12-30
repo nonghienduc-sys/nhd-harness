@@ -69,7 +69,7 @@ import { ResultPayloadGatewayService } from "./result-payload-gateway.js";
 import { SbceProcess, resolveSbceMode } from "./sbce-process.js";
 import { ProjectRagService } from "./project-rag.js";
 import { ProjectRagWatcher, ragWatchStatePath } from "./project-rag-watch.js";
-import { startRecentFiles } from "./recent-files.js";
+import { recentFilesInstance, startRecentFiles } from "./recent-files.js";
 import { brainModeFile, isBrainOnlyTransport, readBrainMode, writeBrainMode } from "./brain-only.js";
 
 const config = loadConfig();
@@ -190,7 +190,7 @@ const healthSnapshot = new HealthSnapshotService(async () => {
   return null;
 } });
 healthSnapshot.start();
-const longMemory = new LongMemory(() => resolveLongMemory(config.longMemory), () => config.knowledgeLocalDir, jobTrail(store.db));
+const longMemory = new LongMemory(() => resolveLongMemory(config.longMemory), () => config.knowledgeLocalDir, jobTrail(store.db, () => { const files = recentFilesInstance(); return files ? (from, to, limit) => files.between(from, to, limit) : undefined; }));
 // Đọc sẵn khi máy đã khởi động xong, để lượt brain_start đầu tiên không phải chờ.
 setTimeout(() => { void longMemory.refresh(); }, 20_000).unref();
 const workstationRuntime = createWorkstationRuntime({

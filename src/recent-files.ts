@@ -233,6 +233,11 @@ export class RecentFiles {
     };
   }
 
+  /** 0.44.0: tên và giờ lưu của những tệp vừa lưu trong một khoảng giờ, mới nhất trước. Tệp nay đã xóa thì không còn trong bảng. */
+  between(from: number, to: number, limit = 3_000): { path: string; t: number }[] {
+    return this.db.prepare("SELECT path, t FROM files WHERE t >= ? AND t <= ? AND dir = 0 ORDER BY t DESC LIMIT ?").all(from, to, limit) as { path: string; t: number }[];
+  }
+
   /**
    * Tìm tệp. Không có query: tệp lưu trong `hours` giờ gần đây (mặc định 48), mới nhất trước.
    * Có query: mọi chữ (không dấu cũng được) phải có trong tên tệp hoặc tên thư mục chứa nó; có * ? thì so cả tên.

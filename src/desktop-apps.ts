@@ -16,6 +16,7 @@ import { isBlockedPath } from "./files.js";
 import { mediaFolderNames } from "./media-folders.js";
 import { assertPaymentAction, paymentBlockedMessage } from "./payment-policy.js";
 import { PersistentJsonWorker } from "./persistent-json-worker.js";
+import { noticed, pressed } from "./run-witness.js";
 import { currentTabOwner } from "./tab-ownership.js";
 import { safeProcessEnvironment } from "./terminal.js";
 
@@ -245,13 +246,24 @@ export class DesktopAppService {
     try {
       const { label: _label, replace: _replace, ...rest } = input, own = this.opened.get(win.w);
       if (own && input.op !== "scroll" && input.op !== "show") own.plan = undefined;
+      const wrote = this.composing.has(win.w);
       const done = await this.ask<{ look?: AppLook; closed?: boolean; gone?: boolean }>({ ...rest, ...(input.op === "close" && this.isMine(win) ? { pid: win.pid } : {}) }, input.ms);
       if (input.op === "set" || input.op === "type") this.remember(win.w, input.value ?? "");
       if (node && (input.op === "set" || input.op === "click")) { if (isTall(node)) this.composing.add(win.w); else if (node.f) this.composing.delete(win.w); }
       if (done.closed || done.gone) this.forget(win.w); else if (done.look) this.keep(done.look);
       log("success", node);
+      this.tell(win, input, node, wrote);
       return done;
     } catch (error) { log("failed", node); throw await this.explainGone(error, win); }
+  }
+
+  /** Kể lại điều vừa làm xong trong cửa sổ, cho trí nhớ về việc này. */
+  private tell(win: AppWindow, input: ActInput, node: AppNode | undefined, wrote: boolean) {
+    const value = input.value ?? "";
+    if (input.op === "click" || input.op === "menu") pressed(node?.n || node?.l || value.split(">").pop()!, win.app);
+    else if (input.op === "set" && node && isFileField(node)) noticed(`chọn tệp ${win32.basename(value)} trong ${win.app}`);
+    else if (input.op === "keys" && (/^ctrl\+s$/i.test(value) || wrote && /^enter$/i.test(value))) noticed(`nhấn ${value.toUpperCase()} trong ${win.app}`);
+    else if (input.op === "cells" || input.op === "edit") noticed(`ghi vào cửa sổ "${short(win.title)}"`);
   }
 
   /** Hai việc không cùng bấm một cửa sổ: việc đang dùng giữ nó thêm một lúc sau mỗi lệnh. */

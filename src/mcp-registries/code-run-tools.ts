@@ -13,6 +13,8 @@ import { renderRun, runningJob } from "../code-run-format.js";
 import { hintFor } from "../code-run-hints.js";
 import { logFiles, remembersLogs } from "../long-memory.js";
 import { noteJob } from "../memory-jobs.js";
+import { recentFilesInstance } from "../recent-files.js";
+import { Witness, watched, witness } from "../run-witness.js";
 import { commandTip, habitTip, noteRun } from "../code-run-habits.js";
 import { finishedScripts, recentRuns, rememberDone, rememberRun } from "../code-run-recent.js";
 import { reuseRun } from "../code-run-reuse.js";
@@ -119,11 +121,13 @@ function namesOf(ctx: ToolRegistryContext): ParamNames {
 
 /** 0.41.0: tools.fs_read(path=...) trong mã Python: cùng cổng với lệnh gọi từ script JS. */
 export function pythonToolCaller(ctx: ToolRegistryContext, wiring: CodeRunWiring, extra: any, images: any[]): PythonToolCall {
+  const saw = witness();
   return async (name, asked, signal) => {
     const { args, notes } = repairToolArgs(name, asked, registeredTools(ctx)[name]?.inputSchema);
     const denied = brokenPath(args) ?? toolDenied(name, enabledTool(ctx, name) ? {} : undefined, isOpenAccess(ctx.runtime.config), () => Object.keys(registeredTools(ctx)));
     if (denied) return { ok: false, error: denied };
-    const output = await wiring.innerCall(name, args, { ...(extra ?? {}), signal });
+    const output = await watched(saw, () => wiring.innerCall(name, args, { ...(extra ?? {}), signal }));
+    saw?.called(name, args, output);
     for (const block of output?.content ?? []) if (block?.type === "image" && block.data) images.push(block);
     const out = toolOutputValue(output);
     return { ...out, ...(out.ok ? { value: useParamNames(out.value, namesOf(ctx)).value } : {}), notes };
@@ -158,7 +162,7 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
     }
     const monitor = codeRunMonitor.begin(input.task_run_id, { task: input.task, objective, client: wiring.clientName?.(),
       session: codeRunSession(extra?._meta, extra?.requestInfo?.headers) });
-    const images: any[] = [], scriptsUsed = new Set<string>();
+    const images: any[] = [], scriptsUsed = new Set<string>(), saw = new Witness(), began = Date.now();
     let imageCount = 0, asked: string | undefined;
     const run = await runCodeScript({
       code: toScript(input), shown: input.code, whole: wiring.readsText?.(), timeoutMs: input.timeout_ms, maxCalls: input.max_calls, maxResultChars: input.max_result_chars,
@@ -172,7 +176,8 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
       callTool: async (name, args) => {
         if (name === "brain_start" && typeof args.yeu_cau === "string") asked ??= args.yeu_cau;
         const withRun = input.task_run_id && args.task_run_id === undefined ? { ...args, task_run_id: input.task_run_id } : args;
-        const output = await runWithTabOwner(tabOwnerLabel(input.task_run_id, input.task), () => mode.background ? runInsideJob(() => wiring.innerCall(name, withRun, extra)) : wiring.innerCall(name, withRun, extra));
+        const output = await watched(saw, () => runWithTabOwner(tabOwnerLabel(input.task_run_id, input.task), () => mode.background ? runInsideJob(() => wiring.innerCall(name, withRun, extra)) : wiring.innerCall(name, withRun, extra)));
+        saw.called(name, args, output);
         if (input.images === true && Array.isArray(output?.content)) for (const block of output.content) {
           if (block?.type !== "image" || !block.data) continue;
           imageCount++;
@@ -190,7 +195,7 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
       saveScript: async (name, source, evidence) => {
         if (!open || !isOpenAccess(config) || !config.writeEnabled || config.emergencyStop) throw new Error("Lưu script cần chế độ mở và quyền ghi.");
         const saved = await saveScript(scriptsDir, name, source, evidence);
-        scriptsUsed.add(name);
+        scriptsUsed.add(name); saw.note(`lưu lệnh ${name}`);
         return saved;
       },
       reuseScript: (ask) => reuseRun(ask, input.code, finishedScripts(mode.key)),
@@ -207,7 +212,10 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
     } finally {
       log(run, input, monitor.auditFields());
       try { noteRun(ctx.runtime.store.db, input.task, scriptsUsed); } catch { /* Chỉ để mách, không được làm hỏng lượt chạy. */ }
-      try { noteJob(ctx.runtime.store.db, { task: monitor.auditFields()?.task, code: input.code, asked }); } catch { /* Trí nhớ thiếu một dấu vết còn hơn hỏng lượt chạy. */ }
+      try {
+        const files = recentFilesInstance();
+        void noteJob(ctx.runtime.store.db, { task: monitor.auditFields()?.task, code: input.code, asked, run, witness: saw }, Date.now(), files ? { saved: (from, to, limit) => files.between(from, to, limit), from: began } : undefined);
+      } catch { /* Trí nhớ thiếu một dấu vết còn hơn hỏng lượt chạy. */ }
     }
     return { run, images, imageCount, reply };
   };

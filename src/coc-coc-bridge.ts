@@ -8,6 +8,7 @@ import { classifyComposerText, composerChangedMessage, composerHasDraftMessage, 
 import { normalizeKey, ruleForTask, type BrowserProfile, type ProjectRule } from "./browser-profiles.js";
 import { mediaFolders } from "./media-folders.js";
 import { InputLanes, TabOwnership, currentTabOwner, describeOwner, tabOwnerLabel } from "./tab-ownership.js";
+import { noticed, pressed } from "./run-witness.js";
 import { canonicalizeBrowserResource, createEphemeralOwnerId, resolveEphemeralOwnerId, resolveTaskRunId, runWithIndependentResourceContext } from "./resource-guard.js";
 import { HARD_DENY_CAPABILITIES, isHardDeniedCapability, TaskAuthorizationService, TaskCapabilityAction, TaskCapabilityLeaseView, TaskCapabilityUse } from "./task-authorization.js";
 
@@ -854,6 +855,9 @@ export class CocCocBridgeService {
     return { page: raw?.page ?? { title: tab.title, url: tab.url }, controls: normalized, total: Number(raw?.total ?? normalized.length), truncated: Boolean(raw?.truncated) };
   }
 
+  /** Tên trang để kể lại đã bấm ở đâu. */
+  private siteOf(tabId: number): string { try { return new URL(this.tabs.get(tabId)?.url ?? "").hostname.replace(/^www\./, ""); } catch { return ""; } }
+
   assessClick(selectorId: string): CocCocClickRisk {
     const cached = this.resolveSelector(selectorId);
     return this.assessClickMeta(cached.meta);
@@ -886,6 +890,7 @@ export class CocCocBridgeService {
         capabilityUseId: capabilityUse?.useId ?? null,
         control: { tag: cached.meta.tag, role: cached.meta.role, name: cached.meta.name, text: cached.meta.text.slice(0, 200) },
       });
+      pressed(cached.meta.text || cached.meta.name, this.siteOf(cached.tabId));
       const result = response.result && typeof response.result === "object" ? response.result as Record<string, unknown> : { ok: true };
       return {
         ...result,
@@ -1321,6 +1326,7 @@ export class CocCocBridgeService {
         }
         if (isSend) this.composerFills.delete(tab.tabId);
         success = true;
+        pressed(selector?.meta.text || selector?.meta.name || "", this.siteOf(tab.tabId));
         return { ok: true, real: true, action: "click", clicked: true, changed: outcome.changed ?? null, before: outcome.before ?? null, after: outcome.after ?? null, ...(outcome.note ? { note: outcome.note } : {}), risk };
       }
       // 32 characters at the public schema; no background command exceeds
@@ -1347,6 +1353,7 @@ export class CocCocBridgeService {
         }
       }
       success = true;
+      if (input.action === "press" && key === "ENTER" && selector?.meta.contentEditable) noticed(`nhấn Enter trong ô soạn ở ${this.siteOf(tab.tabId)}`);
       return { ok: true, real: true, action: input.action, keysSent, after, risk, ...(nativeText ? { verified: !nativeMismatch, strategy: nativeSearch ? "search-input-native-v1" : "contenteditable-native-v1", ...(nativeMismatch ? { mismatch: "Text was inserted once but does not read back exactly; inspect before sending." } : { actual: input.value }) } : {}) };
     } catch (error) {
       if (clickOnly || !(error instanceof Error)) throw error;
@@ -1437,6 +1444,8 @@ export class CocCocBridgeService {
       const response = await this.issue(tab.tabId, input.action, payload, 8_000);
       if (!response.ok) throw new Error(response.error || `Cốc Cốc ${input.action} failed.`);
       if (["select", "press"].includes(input.action)) this.clearTabSelectors(tab.tabId);
+      // Enter trong ô soạn (khung bình luận, khung chat) là gửi; trong ô tìm thì không phải ô soạn.
+      if (input.action === "press" && key === "ENTER" && selector?.meta.contentEditable) noticed(`nhấn Enter trong ô soạn ở ${this.siteOf(tab.tabId)}`);
       this.store.audit("coc_coc_action", "success", { tabId: tab.tabId, action: input.action, selectorId: input.selectorId ?? null, risk, taskRunId: effectiveTaskRunId ?? null, taskAuthorizationId: authorization?.id ?? null });
       return { ...(response.result && typeof response.result === "object" ? response.result as Record<string, unknown> : { ok: true }), risk };
     } finally {
@@ -1533,6 +1542,7 @@ export class CocCocBridgeService {
         ...(op === "wheel" ? { deltaX: input.deltaX ?? 0, deltaY: input.deltaY ?? 0 } : {}),
         modifiers: input.modifiers, grid, compare: input.compare, mark: input.mark, waitMs: input.waitMs }, 30_000), op);
       success = true;
+      if (op === "click") pressed(String(targets[0]?.text || targets[0]?.name || ""), this.siteOf(tab.tabId));
       const vw = Number(act.vw), vh = Number(act.vh), url = String(act.url || expectedUrl);
       const shotId = this.savePointShot(tab.tabId, url, vw, vh);
       this.clearTabSelectors(tab.tabId);

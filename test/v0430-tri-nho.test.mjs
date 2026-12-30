@@ -328,15 +328,15 @@ test("lời nhờ và tệp đọc ra từ mã của script, bỏ chỗ để t�
 
 test("mỗi việc một dòng: nghỉ quá nửa ngày là việc khác, lời nhờ thật thắng lời đọc từ mã", async () => {
   const db = auditDb(), at = NOW - 40 * HOUR, trail = jobTrail(db);
-  for (let i = 0; i < 4; i++) ran(db, at + i * MINUTE, "Vẽ biển hiệu", i ? "return 1" : 'tools.brain_start({yeu_cau:"vẽ biển hiệu gỗ"})');
+  for (let i = 0; i < 5; i++) ran(db, at + i * MINUTE, "Vẽ biển hiệu", i ? "return 1" : 'tools.brain_start({yeu_cau:"vẽ biển hiệu gỗ"})');
   noteJob(db, { task: "Vẽ biển hiệu", code: "return 1" }, at + 5 * MINUTE);
   const [first, ...none] = await trail.jobs();
-  assert.deepEqual([first.runs, first.asked, none.length], [4, ["vẽ biển hiệu gỗ"], 0], "chưa lấy xong sổ cũ thì chưa ghi thêm, khỏi tính hai lần");
+  assert.deepEqual([first.runs, first.asked, none.length], [5, ["vẽ biển hiệu gỗ"], 0], "chưa lấy xong sổ cũ thì chưa ghi thêm, khỏi tính hai lần");
   noteJob(db, { task: "vẽ biển hiệu", code: "tools.brain_start({yeu_cau: x})", asked: "vẽ thêm mũi tên" }, at + 6 * MINUTE);
-  for (let i = 0; i < 3; i++) noteJob(db, { task: "Vẽ biển hiệu", code: 'tools.fs_append({path:"D:/Quan/NHAT_KY_QUAN.md"})' }, at + 20 * HOUR + i);
+  for (let i = 0; i < 5; i++) noteJob(db, { task: "Vẽ biển hiệu", code: 'tools.fs_append({path:"D:/Quan/NHAT_KY_QUAN.md"})' }, at + 20 * HOUR + i);
   const jobs = await trail.jobs();
-  assert.deepEqual(jobs.map(j => [j.runs, j.asked, j.logged]), [[5, ["vẽ biển hiệu gỗ", "vẽ thêm mũi tên"], false], [3, [], true]]);
-  assert.deepEqual((await jobTrail(db).jobs()).map(j => j.runs), [5, 3], "mở lại không lấy sổ cũ lần nữa");
+  assert.deepEqual(jobs.map(j => [j.runs, j.asked, j.logged]), [[6, ["vẽ biển hiệu gỗ", "vẽ thêm mũi tên"], false], [5, [], true]]);
+  assert.deepEqual((await jobTrail(db).jobs()).map(j => j.runs), [6, 5], "mở lại không lấy sổ cũ lần nữa");
 });
 
 test("hỏi tới việc không có nhật ký thì được lời nhờ, giờ làm và tệp; đã có nhật ký hay còn đang làm thì không kể", async () => {
@@ -350,7 +350,7 @@ test("hỏi tới việc không có nhật ký thì được lời nhờ, giờ 
   const [sign] = await find("biển hiệu gỗ làm hôm nào, tệp ở đâu");
   assert.equal(sign.title, "Vẽ biển hiệu mặt tiền");
   assert.equal(sign.date, "27/11 20:00");
-  assert.match(sign.text, /Lời nhờ: vẽ biển hiệu gỗ lim khắc chữ Sao Mai, khổ 2 mét \(6 lượt, xong 20:05\) \/\/ Tệp: D:\\Quan\\bien_hieu_go\.dwg/);
+  assert.match(sign.text, /Lời nhờ: vẽ biển hiệu gỗ lim khắc chữ Sao Mai, khổ 2 mét \(6 lượt, tới 20:05\) \/\/ Tệp nhắc tới: D:\\Quan\\bien_hieu_go\.dwg/);
   assert.equal(remember.status().jobs, 1, JSON.stringify(remember.status()));
   assert.deepEqual(await find("hợp đồng thuê mặt bằng"), [], "đã có mục nhật ký ngày ấy");
   assert.deepEqual(await find("sân phơi hoa cúc"), [], "còn đang làm");
@@ -365,13 +365,14 @@ test("hỏi tới việc không có nhật ký thì được lời nhờ, giờ 
   assert.equal(remember.status().jobs, 0, "không khai nhật ký nào thì không giữ dấu vết");
 });
 
-test("chat đã mười lượt mà chưa ghi nhật ký thì được nhắc một lần, kèm đúng chỗ ghi", () => {
+test("chat đã sáu lượt mà chưa ghi kết luận thì được nhắc, kèm đúng chỗ ghi; quên tiếp thì nhắc thêm một lần", () => {
   const run = { ok: true, value: 1, logs: [], calls: [{ name: "a" }, { name: "b" }], callCount: 2 }, logs = ["D:\\Quan\\*\\NHAT_KY_DU_AN.md"];
-  const told = (chat, code = "return 1", where = logs) => Array.from({ length: 14 }, (_, i) => hintFor(chat, { code: i === 4 ? code : "return 1", logs: where }, run)).map((tip, i) => tip && /written nothing to a shared log/.test(tip) ? i + 1 : 0).filter(Boolean);
-  assert.deepEqual(told("ghi-a"), [10]);
+  const told = (chat, code = "return 1", where = logs) => Array.from({ length: 30 }, (_, i) => hintFor(chat, { code: i === 4 ? code : "return 1", logs: where }, run)).map((tip, i) => tip && /KQ: what came out/.test(tip) ? i + 1 : 0).filter(Boolean);
+  assert.deepEqual(told("ghi-a"), [6, 24]);
+  assert.deepEqual(told("ghi-e", "// KQ: đã xuất tờ rơi, còn chờ in\nreturn 1"), [], "đã báo kết quả bằng một dòng chú thích");
   assert.deepEqual(told("ghi-b", 'await tools.fs_append({path:"D:/Quan/Tra/NHAT_KY_DU_AN.md",text})'), []);
   assert.deepEqual(told("ghi-c", "return 1", []), []);
-  for (let i = 0; i < 9; i++) hintFor("ghi-d", { code: "return 1", logs }, run);
+  for (let i = 0; i < 5; i++) hintFor("ghi-d", { code: "return 1", logs }, run);
   assert.match(hintFor("ghi-d", { code: "return 1", logs }, run), /D:\\Quan\\\*\\NHAT_KY_DU_AN\.md/);
 });
 

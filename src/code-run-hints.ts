@@ -3,6 +3,7 @@ import type { CodeRunResult } from "./code-run.js";
 import { fold } from "./brain-kit.js";
 import { mediaFolderNames } from "./media-folders.js";
 import { writesLog } from "./memory-jobs.js";
+import { reportsIn } from "./memory-seen.js";
 
 type Input = { code: string; lang?: string; /** Nhật ký chung đã nằm trong trí nhớ dài hạn. */ remembers?: boolean; /** Nơi nối mục nhật ký. */ logs?: string[] };
 type Rule = { id: string; text: string | ((input: Input) => string); when: (input: Input, run: CodeRunResult, chat: Chat) => boolean };
@@ -48,9 +49,12 @@ const RULES: Rule[] = [
     text: "Send plain Python with lang:'py'. It can call tools too: tools.fs_read(path=...)." },
   { id: "ps", when: ({ code, lang }, run) => lang !== "ps" && run.callCount === 1 && run.calls[0]?.name === "terminal_execute" && code.length > 400,
     text: "Send plain PowerShell with lang:'ps'." },
-  // Đếm 14 đến 29/12/2026: 71 trên 295 việc từ tám lượt trở lên không có mục nhật ký nào, nên về sau không ai biết kết quả ra sao.
-  { id: "log", when: ({ logs }, _run, chat) => !!logs?.length && (chat.runs ?? 0) >= 10 && !chat.logged,
-    text: ({ logs }) => `This chat has written nothing to a shared log yet, and later chats remember only what a log says. When the job is done, fs_append one entry to its project's log (${logs!.join(" or ")}): "### YYYY-MM-DD HH:MM – your name – short job title", then what was done, files, what is left.` },
+  // Đếm 14 đến 29/12/2026: 156 việc từ năm lượt trở lên không có mục nhật ký nào, một nửa trong số ấy chỉ có năm tới chín lượt. Harness tự giữ
+  // điều nó thấy (memory-seen.ts), nhưng câu kết luận thì chỉ AI biết: một dòng `// KQ:` là đủ, không tốn thêm lượt nào.
+  { id: "log", when: ({ logs }, _run, chat) => !!logs?.length && (chat.runs ?? 0) >= 6 && !chat.logged,
+    text: ({ logs, lang }) => `Later chats will know what this PC saw here (files saved, buttons pressed, what the last scripts returned) but not your conclusion. When the job is done, fs_append one entry to its project's log (${logs!.join(" or ")}): "### YYYY-MM-DD HH:MM – your name – short job title", then what was done, files, what is left. Small job: a comment line in a script you run anyway will do: ${lang === "py" || lang === "ps" ? "#" : "//"} KQ: what came out, where, what is left.` },
+  { id: "log2", when: ({ logs }, _run, chat) => !!logs?.length && (chat.runs ?? 0) >= 24 && !chat.logged,
+    text: ({ lang }) => `${24} runs and still no conclusion recorded: fs_append it to the shared log, or put it in your next script as ${lang === "py" || lang === "ps" ? "#" : "//"} KQ: what came out, where, what is left.` },
   { id: "batch", when: (_input, _run, chat) => chat.single >= 3,
     text: "Three runs in a row made one call each. Put steps that need no look in between into one script: every extra run re-sends the whole chat." },
 ];
@@ -77,7 +81,7 @@ export function hintFor(key: string, input: Input, run: CodeRunResult, now = Dat
   const chat = chatOf(key, now), asked = /\byeu_cau\s*:\s*(["'`])([\s\S]*?)\1/.exec(input.code);
   if (asked) chat.look = wantsToSee(fold(asked[2]));
   chat.runs = (chat.runs ?? 0) + 1;
-  chat.logged ||= writesLog(input.code);
+  chat.logged ||= writesLog(input.code) || reportsIn(input.code).length > 0;
   // Một script Python dài cũng chỉ là một lệnh python_run, nên chỉ đếm script ngắn.
   // Chờ việc nền thì một lượt một lệnh là đúng cách: không tính, cũng không xóa số đã đếm.
   if (run.callCount !== 1 || run.calls[0]?.name !== "code_job_wait") chat.single = run.callCount === 1 && input.code.length < 500 ? chat.single + 1 : 0;

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "0.43.1",
+  "version": "0.44.0",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
@@ -732,7 +732,7 @@
       "openWorld": false,
       "runtimeRequirements": [],
       "annotation": "readOnly",
-      "description": "Long-term memory: exact passages on an earlier fact, decision, price or unfinished job from all shared logs, rule pages and notes. query: the question in the user's words; other wordings or questions one per line. id: a whole entry. Neither: newest entries, by source (part of a log name) or since ('20/12', 'hôm qua'). root: only that project's saved chats and documents. Source chua_ghi_nhat_ky: a job nobody logged, only its request, time and files are known."
+      "description": "Long-term memory: exact passages on an earlier fact, decision, price or unfinished job from all shared logs, rule pages and notes. query: the question in the user's words; other wordings or questions one per line. id: a whole entry. Neither: newest entries, by source (part of a log name) or since ('20/12', 'hôm qua'). root: only that project's saved chats and documents. Source chua_ghi_nhat_ky: a job nobody logged; this PC saw what \"Đã thấy\" and \"trả về\" say, \"AI báo\" and \"Có lẽ\" are unconfirmed."
     },
     {
       "name": "context_working_state",

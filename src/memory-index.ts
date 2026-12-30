@@ -47,12 +47,18 @@ export type IndexOptions = {
   onDay: number; offDay: number;
   /** Con số đứng ngay trước danh từ được hỏi số lượng. */
   counted: number;
+  /** Số ký tự dành cho kết quả của một việc không ai ghi nhật ký khi nó đứng đầu; đứng sau thì một phần ba. */
+  told: number;
+  /** Chữ máy in ra tính bao nhiêu khi đếm một chữ hiếm hay không: độ hiếm phải theo lời người ta ghi. */
+  machine: number;
+  /** Câu hỏi nêu từ chừng này tên một việc trở lên là hỏi đúng việc ấy: dấu vết của nó đứng ngang mục nhật ký. */
+  named: number;
 };
 /** Chỉnh trên khoảng 300 câu hỏi có đáp án và 50 câu không có, soạn từ nhật ký thật; quanh các mức này kết quả gần như phẳng. */
 export const INDEX_DEFAULTS: IndexOptions = {
   head: 0.92, near: 0.3, label: 0.25, part: 0.7, pair: 0.57, alone: 0.65, loosePair: 0.4, newPair: 0.5, aloneCover: 0.6, newCover: 1,
   k: 0.6, b: 0.3, cover: 0.75, recent: 0.2, recentNow: 0.7, days: 15, page: 1.1, note: 1, other: 0.75, state: 1.6, pageAge: 1, noteAge: 0.5, job: 0.7, top: 0.7,
-  project: 0.05, whole: 650, enough: 0.42, floor: 0.3, weak: 0.57, second: 0.5, fresh: 0.75, onDay: 1.9, offDay: 0.6, counted: 1.35,
+  project: 0.05, whole: 650, enough: 0.42, floor: 0.3, weak: 0.57, second: 0.5, fresh: 0.75, onDay: 1.9, offDay: 0.6, counted: 1.35, told: 700, machine: 0.25, named: 0.8,
 };
 
 const DAY = 86_400_000;
@@ -82,6 +88,8 @@ export class MemoryIndex {
   private readonly folds = new Words(); private readonly accs = new Words();
   private readonly files = new Map<string, MemoryEntry[]>();
   private readonly fields = new WeakMap<object, Field>(); private readonly labels = new Map<string, Field>();
+  /** Tên việc có mấy chữ mang nghĩa. */
+  private readonly nameSize = new WeakMap<MemoryEntry, number>();
   private entries: MemoryEntry[] = [];
   readonly options: IndexOptions;
   constructor(options: Partial<IndexOptions> = {}) { this.options = { ...INDEX_DEFAULTS, ...options }; }
@@ -94,6 +102,7 @@ export class MemoryIndex {
       if (e.kind === "log" || e.kind === "job") title.push({ fold: date, acc: date, loose: false, at: 0, end: 0 });
       for (const u of e.units) { const tokens = tokenize(u.text), f = this.field(tokens, isUnaccented(tokens)); f.marks = marksOf(u.text); this.fields.set(u, f); }
       if (!this.labels.has(e.source)) this.labels.set(e.source, this.field(tokenize(e.source.normalize("NFC")).map(t => ({ ...t, part: false, loose: t.acc === t.fold })), false));
+      if (e.kind === "job") this.nameSize.set(e, readQuery(e.title, e.time).slots.filter(s => s.fold[0] !== "@").length);
       this.fields.set(e, this.field(title, plain));
     }
   }
@@ -168,10 +177,10 @@ export class MemoryIndex {
       const head = scan(this.fields.get(e)!); heads.push(head);
       if (!tags.has(e.source)) tags.set(e.source, scan(this.labels.get(e.source)!));
       return e.units.map(u => {
-        const f = this.fields.get(u)!, row = scan(f);
-        units++; words += f.fold.length;
-        for (let s = 0; s < S; s++) if ((row && row.tf[s] >= 0.5) || (head && head.tf[s] >= 0.5)) df[s]++;
-        for (let p = 0; p < P; p++) if ((row && row.pf[p] > 0) || (head && head.pf[p] > 0)) dfPair[p]++;
+        const f = this.fields.get(u)!, row = scan(f), one = u.told ? this.options.machine : 1;
+        units += one; words += one * f.fold.length;
+        for (let s = 0; s < S; s++) if ((row && row.tf[s] >= 0.5) || (head && head.tf[s] >= 0.5)) df[s] += one;
+        for (let p = 0; p < P; p++) if ((row && row.pf[p] > 0) || (head && head.pf[p] > 0)) dfPair[p] += one;
         return row;
       });
     });
@@ -209,7 +218,8 @@ export class MemoryIndex {
       around.fill(0); aroundPair.fill(0);
       for (const row of rows[n]) if (row) { for (let s = 0; s < S; s++) if (row.tf[s] > around[s]) around[s] = row.tf[s]; for (let p = 0; p < P; p++) if (row.pf[p] > aroundPair[p]) aroundPair[p] = row.pf[p]; }
       const day = new Date(e.time), sameDay = q.days.some(d => d.day === day.getDate() && d.month === day.getMonth() + 1 && (!d.year || d.year === day.getFullYear()));
-      const kind = (living ? o.page : e.kind === "note" ? o.note : e.kind === "page" ? o.other : e.kind === "job" ? o.job : e.line === 1 ? o.top : 1) * (living && (q.intent.now || q.intent.open) && STATE.test(e.file) ? o.state : 1) * (1 + o.project * Math.min(1, hints.get(e.source)!));
+      const said = e.kind === "job" && head ? q.slots.reduce((n, s, i) => n + (s.fold[0] !== "@" && head.tf[i] >= 0.5 ? 1 : 0), 0) : 0;
+      const kind = (living ? o.page : e.kind === "note" ? o.note : e.kind === "page" ? o.other : e.kind === "job" ? said >= 3 && said >= o.named * this.nameSize.get(e)! ? 1 : o.job : e.line === 1 ? o.top : 1) * (living && (q.intent.now || q.intent.open) && STATE.test(e.file) ? o.state : 1) * (1 + o.project * Math.min(1, hints.get(e.source)!));
       e.units.forEach((u, at) => {
         const row = rows[n][at];
         if (!row && !head) return;
@@ -269,12 +279,15 @@ export class MemoryIndex {
       else hits.set(x.n, { entry, score: x.score, coverage: x.cover, units: [{ at: x.at, score: x.score, text }], alike: 0 });
       return true;
     };
+    // Dấu vết của một việc: điều nó để lại đi kèm lời nhờ, vì người ta hỏi "xong chưa" mà kết quả thì không trùng chữ nào với câu hỏi.
+    const tell = (n: number, most: number) => { const stop = Math.min(room, used + Math.min(most, room / 2)); entries[n].units.forEach((u, at) => { if (u.told) put({ n, at, score: 0, cover: 0 }, 420, stop); }); };
     let lead = scored[0];
     // Dấu vết việc chỉ có lời nhờ, mà lời nhờ thì giống câu hỏi hơn mọi câu trả lời: không lấy nó làm mốc để loại các mục khác.
     const told = entries[lead.n].kind === "job" && scored.find(x => entries[x.n].kind !== "job");
-    if (told && told.score >= lead.score * 0.6) { put(lead, 420, room); lead = told; }
+    if (told && told.score >= lead.score * 0.6) { put(lead, 420, room); tell(lead.n, o.told); lead = told; }
     const entry = entries[lead.n];
     put(lead, 420, room);
+    tell(lead.n, o.told);
     // Quanh ý khớp nhất: ưu tiên ý cũng khớp hay có chữ mà ý ấy còn thiếu, rồi ý ngay sau, rồi ý có đúng loại điều được hỏi (số, ngày, đường dẫn).
     const mine = new Map(scored.filter(x => x.n === lead.n).map(x => [x.at, x.score])), rows = c.rows[lead.n], all = worth.reduce((n, w) => n + w, 0) || 1;
     const adds = (at: number) => worth.reduce((n, w, s) => n + ((rows[at]?.tf[s] ?? 0) >= 0.5 && (rows[lead.at]?.tf[s] ?? 0) < 0.5 ? w : 0), 0) / all;
@@ -286,7 +299,9 @@ export class MemoryIndex {
       const had = hits.get(x.n);
       // Mục đứng đầu đã trả rộng: chỗ còn thừa chỉ dành cho ý khớp gần bằng ý đầu của nó.
       if (x.n === lead.n ? x.score < lead.score * 0.8 : had ? had.units.length >= per : hits.size >= limit) continue;
-      if (!put(x, 340, room) || had || !asked || marks(x) & asked) continue;
+      if (!put(x, 340, room) || had) continue;
+      tell(x.n, o.told / 3);
+      if (!asked || marks(x) & asked) continue;
       // Ý khớp chữ nhất của mục này không có loại điều được hỏi (con số kèm đơn vị, ngày giờ, đường dẫn) mà ý khác của nó có.
       const answer = scored.find(y => y.n === x.n && marks(y) & asked && y.score >= x.score / 2);
       if (answer) put(answer, 220, room);
@@ -296,7 +311,7 @@ export class MemoryIndex {
       const latest = Math.max(...[...hits.values()].map(h => h.entry.time));
       const newer = scored.filter(({ n, cover, score }) => cover >= lead.cover * o.fresh && score >= lead.score * 0.3 && entries[n].time > latest + DAY / 2 && (entries[n].source === entry.source || entries[n].kind === "job" || STATE.test(entries[n].file)))
         .sort((a, b) => entries[b.n].time - entries[a.n].time || b.score - a.score)[0];
-      if (newer) put(newer, 260, room + 300);
+      if (newer && put(newer, 260, room + 300)) tell(newer.n, o.told / 3);
     }
     return { hits: [...hits.values()], coverage, sure, missing };
   }
@@ -364,8 +379,9 @@ function oneOff(a: string, b: string): boolean {
 }
 /** Ý dài hơn `max` thì chỉ lấy đoạn liền nhau có nhiều chữ được hỏi nhất, và không cắt ngay sau chữ ấy: câu trả lời thường đứng liền đó. */
 function focus(unit: MemoryUnit, q: Query, max: number, worth: number[]): string {
-  const text = unit.text;
-  if (text.length <= max * 1.12) return text;
+  // Câu kể kết quả mở bằng độ chắc của nó ("Có lẽ", "chưa ai kiểm"): cắt ở đâu cũng phải còn phần ấy.
+  const label = unit.told ? /^.{1,90}?: /.exec(unit.text)?.[0] ?? "" : "", text = unit.text.slice(label.length); max -= label.length;
+  if (text.length <= max * 1.12) return unit.text;
   const tokens = tokenize(text), plain = isUnaccented(tokens), starts = [0];
   for (const m of text.matchAll(/[.;!?]\s+|,\s+|\s[-–·|]\s+/g)) starts.push(m.index! + m[0].length);
   const marks = tokens.flatMap(t => { const key = q.slots.findIndex(s => s.loose || t.loose || plain ? s.fold === t.fold : s.acc === t.acc); return key < 0 ? [] : [{ at: t.at, end: t.end, key }]; });
@@ -377,5 +393,5 @@ function focus(unit: MemoryUnit, q: Query, max: number, worth: number[]): string
   }
   let end = Math.min(text.length, best + max);
   if (end < text.length) { const cut = Math.max(text.lastIndexOf(". ", end), text.lastIndexOf("; ", end), text.lastIndexOf(", ", end)); end = cut > best + max * 0.6 && cut > last + 40 ? cut + 1 : text.lastIndexOf(" ", end); }
-  return `${best ? "… " : ""}${text.slice(best, end).trim()}${end < text.length ? " …" : ""}`;
+  return `${label}${best ? "… " : ""}${text.slice(best, end).trim()}${end < text.length ? " …" : ""}`;
 }

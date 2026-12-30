@@ -39,8 +39,8 @@ export const remembersLogs = (config: { longMemory?: Partial<LongMemorySettings>
 export const logFiles = (config: { longMemory?: Partial<LongMemorySettings> }) => remembersLogs(config) ? resolveLongMemory(config.longMemory).sources.filter(isLogFile) : [];
 
 const MAX_FILES = 600, MAX_BYTES = 4 * 1024 * 1024;
-/** Việc dưới năm lượt là xem thử hay hỏi vặt. Vừa chạy trong nửa giờ qua thì coi là còn đang làm. */
-const JOBS = "job:", MIN_RUNS = 5, HOUR = 3_600_000, BUSY_MS = HOUR / 2;
+/** Việc vừa chạy trong nửa giờ qua thì coi là còn đang làm. */
+const JOBS = "job:", HOUR = 3_600_000, BUSY_MS = HOUR / 2;
 /** Mọi tệp khớp một mẫu. Tên bắt đầu bằng "_" hay "." là chỗ để tạm hay bản sao, chỉ đọc khi mẫu ghi rõ tên ấy. */
 export async function expandSource(pattern: string): Promise<string[]> {
   if (!isAbsolute(pattern)) return [];
@@ -147,9 +147,9 @@ export class LongMemory {
     // Nhật ký, trang luật, quy trình: việc nào cũng mở ra đọc, không nói lên việc ấy làm gì.
     const plain = (path: string) => path.replace(/\//g, "\\").toLowerCase(), read = new Set([...this.seen.keys()].map(plain)), home = plain(this.knowledgeDir());
     const common = (path: string) => read.has(plain(path)) || !!home && plain(path).startsWith(home);
-    let due = Infinity;
+    let due = on ? this.trail.due() : Infinity;
     for (const job of all) {
-      if (job.logged || job.runs < MIN_RUNS) continue;
+      if (job.logged) continue;
       if (job.last > now - BUSY_MS) { due = Math.min(due, job.last + BUSY_MS); continue; }
       if (!logs.tell(job)) entries.push(jobEntry(job, known, common));
     }
@@ -222,7 +222,7 @@ export class LongMemory {
     const list = this.index.all().filter(e => e.time <= now + 86_400_000 && (source ? plainName(e.source).includes(source) : e.kind === "log" || e.kind === "job") && (since === undefined || e.time >= since))
       .sort((a, b) => b.time - a.time || b.line - a.line).slice(0, limit), each = Math.max(120, Math.floor(room / Math.max(1, list.length)) - 60);
     return { ...(list.length ? {} : { note: "No entries." }), results: list.map(e => {
-      const open = e.units.find(u => OPEN.test(u.text)), first = e.units[0];
+      const open = e.units.find(u => u.told) ?? e.units.find(u => OPEN.test(u.text)), first = e.units[0];
       return { id: e.id, date: dateOf(e, now), source: e.source, title: e.title, text: open && open !== first ? `${cut(first.text, each * 0.45)} // ${cut(open.text, each * 0.55)}` : cut(first.text, each) };
     }) };
   }

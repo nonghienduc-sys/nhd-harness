@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { foldText } from "./brain-rank.js";
 import type { Job } from "./memory-jobs.js";
+import { outcomeOf } from "./memory-seen.js";
+import { hideSecrets } from "./memory-text.js";
 
 /**
  * Đọc nhật ký, trang luật, ghi nhớ và quy trình thành từng mục, mỗi mục gồm nhiều ý nguyên văn. Không tóm tắt, không nhờ AI
  * viết lại: chữ gốc là thứ duy nhất trả lời đúng được những câu chưa ai nghĩ tới lúc ghi.
  */
-export type MemoryUnit = { text: string; time: number };
+export type MemoryUnit = { text: string; time: number; /** Nói việc ấy ra sao: đi kèm mục của nó dù không trùng chữ nào với câu hỏi. */ told?: true };
 export type MemoryEntry = {
   id: string; /** Băm cả mục: mục không đổi thì dùng lại, khỏi tách chữ lần nữa. */ key: string;
   file: string; source: string; line: number; title: string;
@@ -20,11 +22,7 @@ export type MemoryEntry = {
 };
 
 const DAY = 86_400_000;
-// "token: 2.954" là số token đã tốn, không phải khóa: khóa thật dài và có cả chữ lẫn số.
-const SECRET = /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b|((?:password|passwd|mật khẩu|mat khau|mã otp|otp|(?:api[_ -]?key|token)(?=\s*[:=]\s*(?=\S*\d)(?=\S*[a-z])\S{12}))\s*[:=]\s*)(?!\S*(?:\/|…))\S{4,}/giu;
-/** Số căn cước (12 chữ số, bắt đầu bằng 0) và khóa bí mật không rời khỏi máy, dù ai đó đã lỡ ghi vào nhật ký. */
-const hide = (text: string) => text.replace(SECRET, (_all, label) => `${label ?? ""}[đã ẩn]`).replace(/(?<![\d./-])0\d{11}(?![\d./-])/g, "[số căn cước đã ẩn]");
-const clean = (text: string) => hide(text.normalize("NFC").replace(/<!--.*?-->/g, " ").replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_a, label, link) => label === link ? link : `${label} (${link})`)
+const clean = (text: string) => hideSecrets(text.normalize("NFC").replace(/<!--.*?-->/g, " ").replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_a, label, link) => label === link ? link : `${label} (${link})`)
   .replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim());
 
 type Stamp = { time: number; clock: string; rest: string };
@@ -164,12 +162,16 @@ export function readEntries(file: string, source: string, input: string, opts: R
   return out;
 }
 
-/** Tên nguồn nói luôn cho AI biết đây chỉ là dấu vết: việc đã làm nhưng không ai ghi lại kết quả. */
+/** Tên nguồn nói luôn cho AI biết đây chỉ là dấu vết: việc đã làm nhưng không ai ghi lại kết luận. */
 export const JOB_SOURCE = "chua_ghi_nhat_ky";
 export function jobEntry(job: Job, reuse?: ReadonlyMap<string, MemoryEntry>, skip: (path: string) => boolean = () => false): MemoryEntry {
   const two = (n: number) => String(n).padStart(2, "0"), at = (t: number) => { const d = new Date(t); return { day: `${two(d.getDate())}/${two(d.getMonth() + 1)}`, clock: `${two(d.getHours())}:${two(d.getMinutes())}` }; };
-  const start = at(job.first), end = at(job.last), files = job.files.flatMap(([path]) => skip(path) ? [] : [path]).slice(0, 4), done = `${job.runs} lượt, xong ${start.day === end.day ? "" : `${end.day} `}${end.clock}`;
-  const texts = [clean(job.asked.length ? `Lời nhờ: ${job.asked.join(" / ")} (${done})` : `Chỉ còn dấu vết: ${done}.`), ...(files.length ? [clean(`Tệp: ${files.join("; ")}`)] : [])];
-  const key = hash(`job\n${job.first}\n${job.task}\n${texts.join("\n")}`, 24), title = clean(job.task).slice(0, 160);
-  return reuse?.get(key) ?? { id: hash(`job\n${job.first}\n${job.task}`, 6), key, file: "", source: JOB_SOURCE, line: 0, title, keys: "", time: job.first, clock: start.clock, kind: "job", units: texts.map(text => ({ text, time: job.first })) };
+  const start = at(job.first), when = (t: number) => { const { day, clock } = at(t); return day === start.day ? clock : `${day} ${clock}`; };
+  // Việc làm trước 0.44.0 thì không ai theo dõi: không nói gì về kết quả, chứ không nói là không thấy gì.
+  const { told, more } = job.seen ? outcomeOf(job.seen, when, skip) : { told: [], more: "" }, said = JSON.stringify(job.seen ?? "").replace(/\\\\/g, "\\").toLowerCase();
+  const files = job.files.flatMap(([path]) => skip(path) || said.includes(path.toLowerCase()) ? [] : [path]).slice(0, 4), done = `${job.runs} lượt, tới ${when(job.last)}`;
+  const units: MemoryUnit[] = [job.asked.length ? `Lời nhờ: ${job.asked.join(" / ")} (${done})` : `Chỉ còn dấu vết: ${done}.`, ...told, ...(more ? [more] : []), ...(files.length ? [`Tệp nhắc tới: ${files.join("; ")}`] : [])]
+    .map((text, i) => ({ text: clean(text), time: job.first, ...(i > 0 && i <= told.length ? { told: true as const } : {}) }));
+  const key = hash(`job\n${job.first}\n${job.task}\n${units.map(u => u.text).join("\n")}`, 24), title = clean(job.task).slice(0, 160);
+  return reuse?.get(key) ?? { id: hash(`job\n${job.first}\n${job.task}`, 6), key, file: "", source: JOB_SOURCE, line: 0, title, keys: "", time: job.first, clock: start.clock, kind: "job", units };
 }

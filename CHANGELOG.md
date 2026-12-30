@@ -1,3 +1,16 @@
+## 0.44.0 (30/12/2026)
+
+Việc không AI nào ghi nhật ký nay nhớ được cả kết quả. Từ 0.43.0 Harness giữ lời nhờ, giờ làm và tệp nhắc tới của những việc ấy, nên hỏi "xong chưa, ra gì" thì chịu. Đo bằng câu hỏi soạn từ việc thật: bộ 42 câu dùng để chỉnh từ đúng 36% lên 90%, bộ 24 câu chưa dùng để chỉnh từ 38% lên 96% ngay lần chạy đầu. Các bộ câu hỏi cũ không tụt câu nào.
+
+- Harness giữ điều nó thấy: lệnh ghi, xuất, in, tải, chuyển, xóa đã báo thành công; nút làm thay đổi thật đã bấm ("Đăng", "Lên lịch", "Gửi", "Lưu"); tệp lưu đúng lúc việc chạy; vài dòng đáng giữ của ba lượt cuối.
+- Điều chưa chắc thì nói là chưa chắc. Tệp chỉ giống tên việc ghi "Có lẽ là kết quả". Lời AI tự báo ghi "chưa ai kiểm". Câu AI viết sẵn trong script như `return "Đã xong"` thì không tính là điều đã thấy. Không thấy gì thì nói là không thấy.
+- AI báo kết quả bằng một dòng `// KQ: ...` trong script đằng nào cũng chạy, không tốn thêm lượt. Chat đã sáu lượt mà chưa ghi kết luận ở đâu thì được nhắc, trước là mười lượt.
+- Lượt đọc tin nhắn, hộp thư, bình luận, danh sách khách thì không giữ chữ nào, chỉ giữ việc đã làm. Số điện thoại, căn cước, số tài khoản, thư điện tử và khóa bí mật bị che trước khi ghi.
+- Việc một hai lượt mà có để lại kết quả cũng được nhớ, trước đây phải từ năm lượt.
+- Câu hỏi nêu đúng tên một việc thì việc ấy đứng ngang mục nhật ký, không bị xếp sau các mục chỉ trùng vài chữ.
+
+Bảng `memory_jobs` tự thêm cột khi mở, không phải làm gì. Bản cũ vẫn đọc được bảng ấy. Xem `docs/LONG_MEMORY.md`.
+
 ## 0.43.1 (30/12/2026)
 
 - Chat mới không còn được kể "việc đang làm dở" đã cũ. Dòng "NHD context" lấy từ điểm lưu của dự án mở gần nhất; trên máy đang dùng, nó vẫn kể một kế hoạch của 0.24.33 lưu từ 18 ngày trước cho mọi chat mở ra, mỗi lần khoảng 170 token. Nay điểm lưu quá ba ngày mà không còn task nào mở thì bỏ dòng ấy; việc cũ đã có `context_recall` và `brain_start`. Tắt trí nhớ dài hạn thì dòng ấy hiện như trước.
