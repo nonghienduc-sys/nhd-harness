@@ -12,25 +12,29 @@ import { consoleText, renderValue } from "./code-run-format.js";
 import { hideSecrets } from "./memory-text.js";
 import { fileName, isPassing, isScratch, winPath, type Witness } from "./run-witness.js";
 
+/** [đường dẫn, lúc lưu, 1 nếu script và kết quả chỉ nhắc tới thư mục chứa nó]. */
+type Kept = [string, number, 1?][];
 export type Seen = {
   /** Việc công cụ đã làm xong: [chữ, lúc, mấy lần]. */
   did: [string, number, number][];
-  /** Tệp được lưu trong lúc một lượt chạy, mà script hay kết quả của lượt ấy có nhắc tới: [đường dẫn, lúc]. */
-  saved: [string, number][];
+  /** Tệp được lưu trong lúc một lượt chạy, mà script hay kết quả của lượt ấy có nhắc tới. */
+  saved: Kept;
   /** Vài lượt cuối trả về gì: [lúc, chữ, 1 nếu lượt ấy hỏng]. */
   out: [number, string, 1?][];
   /** Lời AI tự báo: [lúc, chữ]. */
   said: [number, string][];
   /** Tài liệu lưu ở chỗ để tạm: chỉ kể khi việc không để lại gì khác. */
-  temp?: [string, number][];
+  temp?: Kept;
   /** Tài liệu được cất bản cũ sang một chỗ riêng: việc ấy sắp sửa hay thay chính chúng. */
-  old?: [string, number][];
+  old?: Kept;
   /** Tệp mang tên giống tên việc, lưu trong lúc làm hay ngay sau đó: có lẽ là kết quả. */
   like?: [string, number][];
   /** Có lượt đọc tin nhắn riêng nên không giữ chữ. */
   quiet?: 1;
 };
 export const nothingSeen = (): Seen => ({ did: [], saved: [], out: [], said: [] });
+/** Việc đã có mục nhật ký thì nhật ký kể thay. Chỉ giữ tên những tệp nó làm ra, để tệp ấy không bị đoán là của việc khác. */
+export const claimed = (s: Seen): Seen => ({ ...nothingSeen(), did: s.did.filter(([effect]) => /[A-Za-z]:\\/.test(effect)), saved: s.saved, ...(s.old ? { old: s.old } : {}) });
 /** Việc có để lại thứ gì không, hay chỉ đọc và tra cứu. */
 export const leftSomething = (s: Seen | undefined): boolean => !!s && (s.did.length > 0 || s.saved.length > 0 || s.said.length > 0 || !!s.old?.length || !!s.like?.length);
 
@@ -51,7 +55,9 @@ const NOISE = /^(?:\[(?:exit|image|tip)\b.*|(?:elapsed_?ms|ms|giay|exit_?code|co
 /** Dòng chỉ có mã băm, số thứ tự, ngày giờ: không ai đọc ra điều gì. */
 const DAYS = /^(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|may|june|july|august|september|october|november|december|am|pm)$/i;
 const PROGRAM = /^"?[a-z]:\\(?:users\\[^\\]+\\appdata|program files[^\\]*|programdata|windows)\\[^|]*$/i;
-const speaks = (line: string) => !PROGRAM.test(line) && (line.match(/[\p{L}\p{N}]+/gu) ?? []).some(word => /\p{L}{2}/u.test(word) && !/^(?=.*\d)[0-9a-f]{6,}$/i.test(word) && !DAYS.test(word));
+/** Dòng mã nguồn và "sha256: 0a1b2c…" là thứ việc ấy đọc qua, không phải kết quả của nó. */
+const SOURCE = /(?:^|[\s:(])(?:const|let|var)\s+[\w$[{][^=]*=|\)\s*=>|=>\s*\{|\bfunction\b.*[({]|\bawait\s+\w|^\s*(?:import|export|def|class)\s+\S.*[{(:;'"]|[\w)\]"']\s*[!=]==\s*[\w("'`-]|&&|\|\||(?<![\w-])\w+\s*=\s*[A-Za-z_][\w.]*\(|^["']?[\w .-]{0,40}["']?\s*[:=]\s*["']?(?:sha\d+[:-])?[0-9a-fA-F]{24,}["']?,?$/;
+const speaks = (line: string) => !PROGRAM.test(line) && !SOURCE.test(line) && (line.match(/[\p{L}\p{N}]+/gu) ?? []).some(word => /\p{L}{2}/u.test(word) && !/^(?=.*\d)[0-9a-f]{6,}$/i.test(word) && !DAYS.test(word));
 /** Dòng JSON in liền: bỏ ngoặc và dấu nháy cho đỡ tốn chữ. */
 const bare = (line: string) => /[{[]\s*"/.test(line) && /"\s*:/.test(line) ? line.replace(/\\\\/g, "\\").replace(/[{}[\]"]/g, "").replace(/,(?=\S)/g, ", ") : line;
 /** Chữ có dấu bị in thành mã: "Hợp" in ra là "H\\u1ee3p", "nguyên" là "nguy\\xean". */
@@ -105,9 +111,19 @@ export const reportsIn = (code: string): string[] => [...code.normalize("NFC").m
 export type SeenRun = { code: string; run?: Pick<CodeRunResult, "ok" | "value" | "error" | "logs"> & { calls?: { name: string }[] }; witness?: Witness };
 const wordSet = (value: string) => new Set(foldText(value).split(/[^a-z0-9]+/).filter(Boolean));
 const near = (a: string, b: string) => { const x = wordSet(a), y = wordSet(b); let same = 0; for (const w of x) if (y.has(w)) same++; return same / (x.size + y.size - same || 1); };
+const sameFile = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+/** "xóa D:\\A\\x.pdf" rồi xuất lại đúng tệp ấy thì tệp vẫn còn đó: đừng kể là đã xóa. Ngược lại, tệp đã xóa hay chuyển đi thì thôi kể là đã lưu ở chỗ cũ. */
+function settleFile(seen: Seen, effect: string): void {
+  const [, verb, rest] = /^(xóa|ghi thêm|ghi|xuất|sửa|tải về|chuyển) (.+)$/su.exec(effect) ?? [];
+  if (!verb) return;
+  const moved = verb === "chuyển" ? /^(.+) tới ([A-Za-z]:\\.+)$/su.exec(rest) : null, path = moved ? moved[2] : rest;
+  if (verb !== "xóa") seen.did = seen.did.filter(([known]) => !sameFile(known, `xóa ${path}`));
+  if (verb === "xóa" || moved) seen.saved = seen.saved.filter(([p]) => moved ? !sameFile(fileName(p), moved[1]) || sameFile(p, path) : !sameFile(p, path));
+}
 /** Cộng một lượt vừa xong vào điều đã thấy của cả việc. */
 export function addSeen(seen: Seen, { code, run, witness }: SeenRun, at: number): Seen {
   for (const [effect, n] of witness?.did ?? []) {
+    settleFile(seen, effect);
     const words = clip(mask(effect), 260), had = seen.did.findIndex(([known]) => known === words), times = had < 0 ? 0 : seen.did.splice(had, 1)[0][2];
     seen.did.push([words, at, times + n]);
   }
@@ -115,15 +131,16 @@ export function addSeen(seen: Seen, { code, run, witness }: SeenRun, at: number)
   for (const words of [...(witness?.said ?? []), ...reportsIn(code)]) seen.said.push([at, mask(clip(words.replace(/\s+/g, " ").trim(), SAID_CHARS))]);
   seen.said = seen.said.slice(-MAX_SAID);
   if (!run) return seen;
-  // Đã đọc tin nhắn một lần thì lượt sau thường nhìn tiếp cùng cửa sổ ấy qua mã số của nó, hay hỏi lại câu trả lời vừa rồi.
-  if (readsPrivate(code) || seen.quiet && (/(?<![\w.])last\s*\(/.test(code) || run.calls?.some(c => /^(?:desktop_|coc_coc_|browser_|isolated_)/.test(c.name)))) { seen.quiet = 1; return seen; }
   // Lượt chỉ chờ việc nền: kết quả ấy chính việc nền đã ghi.
   if (run.calls?.length && run.calls.every(c => c.name === "code_job_wait" || c.name === "code_job")) return seen;
+  // Lỗi đã qua thì thôi, dù lượt sau không trả về chữ nào.
+  seen.out = seen.out.filter(([, , bad]) => !bad);
+  // Đã đọc tin nhắn một lần thì lượt sau thường nhìn tiếp cùng cửa sổ ấy qua mã số của nó, hay hỏi lại câu trả lời vừa rồi.
+  if (readsPrivate(code) || seen.quiet && (/(?<![\w.])last\s*\(/.test(code) || run.calls?.some(c => /^(?:desktop_|coc_coc_|browser_|isolated_)/.test(c.name)))) { seen.quiet = 1; return seen; }
   const words = gist(run, code), last = seen.out[seen.out.length - 1];
   if (!words) return seen;
-  // Lỗi đã qua thì thôi. Hỏi thăm một thứ nhiều lần ("còn 3 bài chờ in", "còn 0") thì chỉ lần cuối là kết quả.
-  seen.out = seen.out.filter(([, , bad]) => !bad);
-  if (run.ok && last && !last[2] && near(last[1], words) >= 0.6) seen.out.pop();
+  // Hỏi thăm một thứ nhiều lần ("còn 3 bài chờ in", "còn 0") thì chỉ lần cuối là kết quả.
+  if (run.ok && last && near(last[1], words) >= 0.6) seen.out.pop();
   seen.out.push(run.ok ? [at, words] : [at, words, 1]);
   seen.out = seen.out.slice(-MAX_OUT);
   return seen;
@@ -131,10 +148,14 @@ export function addSeen(seen: Seen, { code, run, witness }: SeenRun, at: number)
 
 // ---- Tệp ổ đĩa ghi nhận ----
 
-export type SavedFile = { path: string; t: number };
+export type SavedFile = { path: string; t: number; /** Lượt ấy chỉ nhắc tới thư mục chứa nó. */ loose?: 1 };
 const KEEP = /\.(?:docx?|xls[xmb]?|pptx?|pdf|csv|mp4|mov|mkv|webm|mp3|wav|zip|rar|7z|exe|msi|apk|html?|md|txt|dwg|dxf|skp|stl|step|png|jpe?g|webp|gif|svg|psd|ai|epub|srt|py|m?[jt]s|ps1|json)$/i;
 /** Tài liệu và phim trước, rồi ảnh, rồi mã nguồn và tệp phụ. */
 const rank = (path: string) => /\.(?:docx?|xls[xmb]?|pptx?|pdf|csv|mp4|mov|zip|rar|7z|exe|msi|apk|dwg|dxf|skp|epub)$/i.test(path) ? 0 : /\.(?:html?|md|png|jpe?g|webp|svg|psd|mp3)$/i.test(path) ? 1 : 2;
+/** Kho của máy đặt tên tệp bằng mã băm ("0a1b2c3d4e5f6071.pdf"): không ai đi tìm lại theo tên ấy. */
+const HASHED = /\\(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{12,}(?:\.[^\\]*)?$/i;
+/** "C:\Users\X" và "C:\Users\X\Videos" mở đầu cho cả nghìn đường dẫn chẳng dính gì tới nhau: tệp nằm sâu trong đó thì phải được nhắc rõ hơn. */
+const WIDE = /^[a-z]:\\users\\[^\\]+(\\[^\\]+)?$/;
 const LINK_CHARS = 60_000;
 const linkable = (value: unknown): string => typeof value === "string" ? value.slice(-LINK_CHARS)
   : value && typeof value === "object" && typeof (value as { stdout?: unknown }).stdout === "string" ? (value as { stdout: string }).stdout.slice(-LINK_CHARS)
@@ -147,25 +168,33 @@ function mentions(link: string, name: string): boolean {
   for (let at = link.indexOf(name); at >= 0; at = link.indexOf(name, at + 1)) if (!/[\p{L}\p{N}_]/u.test(link[at + name.length] ?? "") && !/[\p{L}\p{N}_]/u.test(link[at - 1] ?? "")) return true;
   return false;
 }
-/** Trong những tệp vừa lưu, tệp nào là của lượt này: script hay kết quả của nó nhắc tới tên tệp, hay tới thư mục chứa nó. Tệp để tạm và bản cất đi thì chỉ lấy tài liệu. */
-export function savedBy(files: SavedFile[], link: string): SavedFile[] {
+/**
+ * Trong những tệp vừa lưu, tệp nào là của lượt này: script hay kết quả của nó nhắc tới tên tệp, hay tới thư mục chứa nó. Tệp để tạm và bản cất đi thì
+ * chỉ lấy tài liệu. `byName`: tệp lưu lúc không lượt nào chạy thì phải gọi đúng tên mới tính, và mã nguồn thì thôi: đó là script AI chép vào để chạy.
+ */
+export function savedBy(files: SavedFile[], link: string, byName = false): SavedFile[] {
   const known = new Map<string, boolean>(), named = (dir: string) => { let yes = known.get(dir); if (yes === undefined) known.set(dir, yes = mentions(link, dir)); return yes; };
-  return files.filter(({ path }) => {
-    const p = winPath(path).normalize("NFC").toLowerCase(), parts = p.split("\\");
-    if (!KEEP.test(p) || isPassing(p) && rank(p) > 0) return false;
-    if (mentions(link, parts[parts.length - 1])) return true;
-    for (let n = parts.length - 1; n >= 3; n--) if (named(parts.slice(0, n).join("\\"))) return true;
-    return false;
+  return files.flatMap(({ path, t }): SavedFile[] => {
+    const p = winPath(path).normalize("NFC").toLowerCase(), parts = p.split("\\"), own = parts.length - 1;
+    if (!KEEP.test(p) || HASHED.test(p) || rank(p) > (isPassing(p) ? 0 : byName ? 1 : 2)) return [];
+    if (mentions(link, parts[own])) return [{ path, t }];
+    for (let n = byName ? 0 : own; n >= 3; n--) {
+      const dir = parts.slice(0, n).join("\\"), wide = WIDE.exec(dir);
+      if (!(wide && (n < own || !wide[1])) && named(dir)) return [{ path, t, loose: 1 }];
+    }
+    return [];
   });
 }
 export function addSaved(seen: Seen, files: SavedFile[]): Seen {
-  const join = (had: [string, number][] | undefined, more: SavedFile[], most: number) => {
-    const all = new Map(had);
-    for (const { path, t } of more) all.set(path, Math.max(t, all.get(path) ?? 0));
-    return [...all].sort((a, b) => rank(a[0]) - rank(b[0]) || b[1] - a[1]).slice(0, most);
+  const join = (had: Kept | undefined, more: SavedFile[], most: number): Kept => {
+    const all = new Map((had ?? []).map(x => [x[0], x]));
+    for (const { path, t, loose } of more) { const old = all.get(path), at = Math.max(t, old?.[1] ?? 0); all.set(path, loose && (!old || old[2]) ? [path, at, 1] : [path, at]); }
+    return [...all.values()].sort((a, b) => rank(a[0]) - rank(b[0]) || b[1] - a[1]).slice(0, most);
   };
   const kept: SavedFile[] = [], temp: SavedFile[] = [], old: SavedFile[] = [];
   for (const file of files) (!isPassing(file.path) ? kept : isScratch(file.path) ? temp : old).push(file);
+  // Chỉ mục chỉ còn những tệp đang có trên đĩa: tệp vừa xóa mà lại thấy ở đây là đã được làm lại.
+  for (const { path } of kept) seen.did = seen.did.filter(([effect]) => !sameFile(effect, `xóa ${path}`));
   seen.saved = join(seen.saved, kept, MAX_SAVED);
   if (temp.length) seen.temp = join(seen.temp, temp, MAX_TEMP);
   if (old.length) seen.old = join(seen.old, old, MAX_OLD);
@@ -175,15 +204,23 @@ const LOOKS = /^(?:xem|đọc|kiểm|tìm|tra|trả|mở|in|soi|nghe|đo|đếm|
 /** Bao lâu sau khi việc xong thì một tệp mang tên giống nó vẫn có thể là của nó. Việc chỉ xem, tìm, in thì tệp lưu lâu sau là của việc khác. */
 export const handedMs = (task: string): number => { const name = task.normalize("NFC").trim(); return LOOKS.test(name) || foldText(name) === name.toLowerCase() && LOOKS_PLAIN.test(name.toLowerCase()) ? 600_000 : 3_600_000; };
 const nameWords = (value: string) => [...wordSet(value)].filter(w => w.length > 1 || /\d/.test(w));
-/** Tệp mang gần đủ chữ trong tên việc: thường là bản AI giao trong khung chat rồi người dùng tải về, chỗ mà Harness không thấy. */
-export function namedLike(task: string, files: SavedFile[]): SavedFile[] {
+/** Tệp mang gần đủ chữ trong tên việc. */
+const namesake = (task: string) => {
   const want = nameWords(task);
-  if (want.length < 3) return [];
-  return files.filter(({ path }) => {
-    if (!KEEP.test(path) || isPassing(path) || rank(path) > 1) return false;
-    const have = new Set(nameWords(fileName(path).replace(/\.[^.]+$/, ""))), same = want.filter(w => have.has(w)).length;
-    return same >= 3 && same / want.length >= 0.5;
-  }).sort((a, b) => b.t - a.t).slice(0, 3);
+  return (path: string) => { const have = new Set(nameWords(fileName(path).replace(/\.[^.]+$/, ""))), same = want.filter(w => have.has(w)).length; return same >= 3 && same / want.length >= 0.5; };
+};
+/** Trang quy trình nói về cách làm việc ấy (có trang do máy tự viết theo tên việc), không phải thứ việc ấy làm ra. */
+const GUIDE = /\\quy_trinh[^\\]*\\/i;
+/** Tệp mang tên việc thì thường là bản AI giao trong khung chat rồi người dùng tải về, chỗ mà Harness không thấy. */
+export function namedLike(task: string, files: SavedFile[]): SavedFile[] {
+  const same = namesake(task);
+  return files.filter(({ path }) => KEEP.test(path) && !HASHED.test(path) && !GUIDE.test(path) && !isPassing(path) && rank(path) < 2 && same(path)).sort((a, b) => b.t - a.t).slice(0, 3);
+}
+/** Hai việc chạy cùng lúc trong một thư mục: tệp mà việc kia gọi đúng tên, việc này chỉ nhắc tới thư mục, thì là của việc kia, trừ khi nó mang tên việc này. */
+export function notTheirs(task: string, seen: Seen, others: Seen[]): Seen {
+  const same = namesake(task), close = (a: number, b: number) => Math.abs(a - b) < 600_000;
+  const mine = (list: Kept) => list.filter(([path, t, loose]) => !loose || same(path) || !others.some(o => [...o.saved, ...(o.old ?? [])].some(([p, at, weak]) => p === path && !weak && close(at, t)) || o.did.some(([effect, at]) => effect.includes(path) && close(at, t))));
+  return { ...seen, saved: mine(seen.saved), ...(seen.old ? { old: mine(seen.old) } : {}) };
 }
 
 // ---- Kể lại ----
@@ -224,7 +261,9 @@ export function outcomeOf(seen: Seen, clock: (t: number) => string, skip: (path:
   const old = [...new Set((seen.old ?? []).map(([path]) => fileName(path)))];
   if (old.length) told.push(`Đã thấy cất bản cũ của: ${old.join(", ")}.`);
   if (like.length) told.push(`Có lẽ là kết quả, vì tên giống việc này: ${like.map(([path, t]) => `${path} (lưu ${clock(t)})`).join("; ")}.`);
-  if (!told.length && seen.temp) told.push(`Đã thấy tệp để tạm, có thể nay đã xóa: ${seen.temp.map(([path, t]) => `${path} (lưu ${clock(t)})`).join("; ")}.`);
+  // Việc chỉ để lại vài script thì tài liệu nằm ở chỗ để tạm mới là thứ nó làm ra.
+  const made = like.length > 0 || old.length > 0 || saved.some(([path]) => rank(path) < 2) || seen.did.some(([effect]) => { const on = ON_FILE.exec(effect); return !on || rank(on[3]) < 2; });
+  if (!made && seen.temp) told.push(`Đã thấy tệp để tạm, có thể nay đã xóa: ${seen.temp.map(([path, t]) => `${path} (lưu ${clock(t)})`).join("; ")}.`);
   for (const [at, words] of seen.said.slice(-1)) told.push(`AI báo lúc ${clock(at)}, chưa ai kiểm: ${words}`);
   for (const [n, [at, words, bad]] of [...seen.out].reverse().entries()) told.push(`${bad ? "Lượt có lỗi sau cùng" : n ? "Lượt" : "Lượt cuối"} ${clock(at)}${bad ? "" : " trả về"}: ${words}`);
   if (!told.length) told.push(seen.quiet ? "Có đọc tin nhắn riêng nên không giữ nội dung; không thấy gửi, ghi hay lưu gì trên máy này." : "Chỉ thấy đọc và tra cứu, không thấy ghi hay lưu gì trên máy này; kết quả, nếu có, nằm trong khung chat của việc ấy.");

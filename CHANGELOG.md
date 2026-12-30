@@ -1,3 +1,16 @@
+## 0.44.1 (30/12/2026)
+
+Sửa những chỗ kể chưa chuẩn của 0.44.0, thấy khi đọc lại các việc thật trong ngày. Bộ câu hỏi đo trí nhớ không tụt câu nào.
+
+- Xóa bản cũ rồi xuất lại đúng tệp ấy thì kể là đã lưu, không kể là "đã xóa". Tệp đã xóa hay chuyển đi thì thôi kể ở chỗ cũ.
+- Hai việc chạy cùng lúc trong một thư mục: tệp mà việc kia gọi đúng tên thì là của việc kia, trừ khi nó mang tên việc này. Trước đây khoảng 3 trên 100 tệp bị nhận nhầm.
+- Nhắc tới một thứ trong `C:\Users\<tên>` không còn kéo theo mọi tệp vừa lưu ở nơi khác trong thư mục người dùng.
+- Tệp AI chép vào máy giữa hai lượt chạy (thường là bản Word soạn trên mây) nay được tính cho việc ấy khi lượt sau gọi đúng tên: chín ngày có 83 tệp như thế, gần hết là sản phẩm của chính việc đó. Script chép vào để chạy và tệp trong Downloads thì không tính.
+- Việc đã ghi nhật ký vẫn giữ tên những tệp nó làm ra, để việc khác có tên giống khỏi nhận nhầm.
+- Lỗi mà lượt sau đã chạy qua được thì thôi kể, dù lượt sau không trả về chữ nào.
+- Dòng mã nguồn, mã băm, tệp máy tự đặt tên bằng mã băm, trang quy trình máy tự viết theo tên việc và ba lượt mẫu của Harness sau khi khởi động không còn bị coi là kết quả.
+- Việc chỉ để lại script thì kể thêm tài liệu nó để ở chỗ tạm. Hỏi bằng chính tên việc thì câu kể vẫn mở từ đầu, nơi có tệp đáng nói nhất.
+
 ## 0.44.0 (30/12/2026)
 
 Việc không AI nào ghi nhật ký nay nhớ được cả kết quả. Từ 0.43.0 Harness giữ lời nhờ, giờ làm và tệp nhắc tới của những việc ấy, nên hỏi "xong chưa, ra gì" thì chịu. Đo bằng câu hỏi soạn từ việc thật: bộ 42 câu dùng để chỉnh từ đúng 36% lên 90%, bộ 24 câu chưa dùng để chỉnh từ 38% lên 96% ngay lần chạy đầu. Các bộ câu hỏi cũ không tụt câu nào.

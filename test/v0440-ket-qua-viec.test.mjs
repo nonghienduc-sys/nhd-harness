@@ -10,8 +10,10 @@ import { CocCocBridgeService } from "../dist/coc-coc-bridge.js";
 import { DesktopAppService } from "../dist/desktop-apps.js";
 import { LongMemory, resolveLongMemory } from "../dist/long-memory.js";
 import { registerCodeRunTool } from "../dist/mcp-registries/code-run-tools.js";
+import { jobEntry } from "../dist/memory-entries.js";
+import { MemoryIndex } from "../dist/memory-index.js";
 import { jobTrail, noteJob } from "../dist/memory-jobs.js";
-import { addSaved, addSeen, byFolder, gist, handedMs, linkText, namedLike, nothingSeen, outcomeOf, readsPrivate, reportsIn, savedBy } from "../dist/memory-seen.js";
+import { addSaved, addSeen, byFolder, claimed, gist, handedMs, linkText, namedLike, nothingSeen, notTheirs, outcomeOf, readsPrivate, reportsIn, savedBy } from "../dist/memory-seen.js";
 import { RecentFiles } from "../dist/recent-files.js";
 import { Witness, commits, effectOf, isPassing, isScratch, noticed, pressed, watched } from "../dist/run-witness.js";
 
@@ -260,4 +262,82 @@ test("bấm thật trong Chrome và trong ứng dụng Windows: bấm xong mới
   assert.deepEqual(await act({ op: "menu", value: "Tệp > Lưu" }), ['bấm "Lưu" trong SoQuan']);
   assert.deepEqual(await act({ op: "keys", value: "CTRL+S" }), ["nhấn CTRL+S trong SoQuan"]);
   assert.deepEqual(await act({ op: "keys", value: "TAB" }), []);
+});
+
+test("0.44.1: xóa rồi xuất lại đúng tệp ấy thì tệp vẫn còn, đừng kể là đã xóa; tệp xóa hay chuyển đi sau khi lưu thì thôi kể ở chỗ cũ", () => {
+  const path = name => `D:\\Quan\\In\\${name}`, step = (seen, effects, files = []) => { const w = new Witness(); for (const e of effects) w.note(e); return addSaved(addSeen(seen, { code: "x", witness: w }, NOW), files.map(name => ({ path: path(name), t: NOW }))); };
+  const told = seen => outcomeOf(seen, clock).told.join("\n"), first = step(nothingSeen(), [`xóa ${path("phieu.pdf")}`], ["phieu.pdf"]);
+  assert.equal(told(first), `Đã thấy tệp lưu trong lúc làm, tới 20:00: ${path("phieu.pdf")}.`, "xóa bản cũ rồi xuất bản mới trong cùng một lượt");
+  assert.equal(told(step(step(nothingSeen(), [`xóa ${path("a.pdf")}`]), [`xuất ${path("a.pdf")}`])), `Đã thấy: xuất ${path("a.pdf")} 20:00.`, "xuất lại ở lượt sau");
+  assert.equal(told(step(first, [`xóa ${path("phieu.pdf")}`])), `Đã thấy: xóa ${path("phieu.pdf")} 20:00.`, "xóa thật thì nói là xóa");
+  assert.equal(told(step(step(nothingSeen(), [], ["bia.png"]), ["chuyển bia.png tới D:\\Quan\\Kho\\bia.png"])), "Đã thấy: chuyển bia.png tới D:\\Quan\\Kho\\bia.png 20:00.");
+});
+
+test("0.44.1: lỗi đã qua, dòng mã nguồn, mã băm và tệp máy tự đặt tên thì không phải kết quả", () => {
+  const seen = addSeen(nothingSeen(), { code: "x", run: bad("Không mở được máy in") }, NOW);
+  assert.match(outcomeOf(seen, clock).told[0], /^Lượt có lỗi sau cùng 20:00: Không mở được máy in/);
+  assert.deepEqual(addSeen(seen, { code: "x", run: ok(undefined) }, NOW + MINUTE).out, [], "lượt sau chạy được, dù không trả về chữ nào");
+  const waits = addSeen(addSeen(nothingSeen(), { code: "x", run: bad("Hết giấy") }, NOW), { code: "y", run: { ...ok({ trang_thai: "chờ" }), calls: [{ name: "code_job_wait" }] } }, NOW);
+  assert.equal(waits.out[0][1], "Hết giấy", "lượt chỉ ngồi chờ thì không xóa được lỗi");
+  const shown = text => gist(ok({ stdout: text }), "");
+  for (const code of ["in.js: const khay = `${ten} ${so}`;", "if (a === b) dung();", "return ds.filter(x => x.ok && x.t > 5)", "gia = tinh(5)", "sha256: 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567", "import { a } from './b.js';", "def lam(x):"]) assert.equal(shown(code), "", code);
+  for (const line of ["=== 5 món đạt ===", "bia.docx => bia.pdf", "Import completed: 12 rows", "Tổng = 12.500.000 đồng (đã khớp sổ)", "tong = 45 bai (dat 45)"]) assert.equal(shown(line), line);
+  const names = ["0a1b2c3d4e5f6071.pdf", "9f8e7d6c5b4a3021.trang.json", "202611301945.pdf", "thuc_don.docx"].map(name => ({ path: `D:\\Quan\\Kho\\${name}`, t: NOW }));
+  assert.deepEqual(savedBy(names, linkText("D:/Quan/Kho")).map(f => f.path.slice(12)), ["202611301945.pdf", "thuc_don.docx"]);
+  assert.deepEqual(namedLike("Soạn thực đơn mùa đông", [{ path: "D:\\Kien thuc\\quy_trinh_nhap\\tu_soan_thuc_don_mua_dong.md", t: 3 }, { path: "D:\\Quan\\thuc_don_mua_dong.pdf", t: 2 }, { path: "D:\\Quan\\SOAT_thuc_don_mua_dong.md", t: 1 }]).map(f => f.path.slice(8)), ["thuc_don_mua_dong.pdf", "SOAT_thuc_don_mua_dong.md"], "trang quy trình máy tự viết theo tên việc thì không phải kết quả");
+});
+
+test("0.44.1: tệp chép vào máy giữa hai lượt là của việc ấy khi lượt sau gọi đúng tên; script chép vào để chạy và tệp trong Downloads thì không", async () => {
+  const db = auditDb(), at = NOW - 4 * HOUR, saved = [["D:\\Quan\\menu_tet.docx", 60], ["D:\\Quan\\so_thu_chi.xlsx", 61], ["C:\\Users\\X\\Downloads\\mau_menu.docx", 62], ["D:\\Quan\\cu.docx", -3_000], ["D:\\Quan\\_script\\xuat_menu.py", 63]].map(([path, s]) => ({ path, t: at + s * 1_000 }));
+  await jobTrail(db).jobs();
+  const go = (s, code) => noteJob(db, { task: "Soạn menu Tết", code, run: ok(undefined) }, at + s * 1_000, { saved: (from, to) => saved.filter(f => f.t >= from && f.t <= to), from: at + s * 1_000 - 2_000, waitMs: 1 });
+  await go(0, "xem()"); await go(90, 'chay("D:/Quan/_script/xuat_menu.py"); xuat_pdf("D:/Quan/menu_tet.docx"); xem("D:/Quan"); doc("C:/Users/X/Downloads/mau_menu.docx", "cu.docx")');
+  assert.deepEqual(JSON.parse(db.prepare("SELECT seen FROM memory_jobs WHERE key <> ''").get().seen).saved.map(x => x[0]), ["D:\\Quan\\menu_tet.docx"]);
+});
+
+test("0.44.1: việc đã ghi nhật ký vẫn giữ tên tệp nó làm ra, để việc khác khỏi nhận nhầm; lượt mẫu của Harness không thành việc", async () => {
+  const db = auditDb(), at = NOW - 4 * HOUR, path = "D:\\Quan\\Phieu_nhap_kho_tra_01.docx", saved = [{ path, t: at + 9 * MINUTE }], files = (from, to) => saved.filter(f => f.t >= from && f.t <= to);
+  await jobTrail(db).jobs();
+  const go = (task, i, code) => noteJob(db, { task, code, run: ok({ so: i }) }, at + i * MINUTE + 1_000, { saved: files, from: at + i * MINUTE - 5_000, waitMs: 1 });
+  for (let i = 0; i < 5; i++) await go("Tìm phiếu nhập kho trà", i, "xem()");
+  await go("Lập phiếu nhập kho trà", 8, 'fs_append({path:"D:/NHAT_KY_QUAN.md"})'); await go("Lập phiếu nhập kho trà", 9, `luu(${JSON.stringify(path)})`);
+  for (let i = 0; i < 6; i++) await go("Thử sau khởi động", 10 + i, "return 1");
+  const jobs = await jobTrail(db, () => files).jobs(), [look, made] = ["Tìm phiếu nhập kho trà", "Lập phiếu nhập kho trà"].map(task => jobs.find(j => j.task === task));
+  assert.equal(look.seen.like, undefined, "phiếu là của việc lập phiếu");
+  assert.deepEqual([made?.logged ?? true, JSON.parse(db.prepare("SELECT seen FROM memory_jobs WHERE task LIKE 'Lập%'").get().seen)], [true, claimed({ ...nothingSeen(), saved: [[path, at + 9 * MINUTE]] })], "nhật ký kể thay, chỉ còn tên tệp");
+  assert.ok(!jobs.some(j => /khởi động/.test(j.task)));
+});
+
+test("0.44.1: việc chỉ để lại script thì kể thêm tài liệu nó để ở chỗ tạm", () => {
+  const temp = [["D:\\Quan\\_tmp_xem\\menu_2.pdf", NOW]], told = saved => outcomeOf({ ...nothingSeen(), saved, temp }, clock).told.join("\n");
+  assert.match(told([["D:\\Quan\\_script\\xuat_menu.py", NOW]]), /xuat_menu\.py\.\nĐã thấy tệp để tạm, có thể nay đã xóa: D:\\Quan\\_tmp_xem\\menu_2\.pdf/);
+  assert.doesNotMatch(told([["D:\\Quan\\menu.docx", NOW]]), /để tạm/, "có bản chính rồi thì thôi");
+});
+
+test("0.44.1: hỏi bằng chính tên việc thì câu kể vẫn mở từ đầu, nơi có tệp đáng nói nhất", () => {
+  const folder = "D:\\Quan\\HO_SO_NHA_CUNG_CAP_CHOT_2026\\_IN_HOM_NAY\\", files = ["01_Giay_de_nghi_bao_gia_va_thanh_toan.docx", "GUI_DUYET\\04_Phu_luc_hop_dong_tra_sua_dai_han.docx", "GUI_DUYET\\THANH_LY_SOM_24-12\\02_Bien_ban_ban_giao_ly_coc_dot_hai_kem_bang_ke.docx", "GUI_DUYET\\THANH_LY_SOM_24-12\\03_Bien_ban_ban_giao_ong_hut_dot_hai_kem_bang_ke.docx", "GUI_DUYET\\TACH_IN_KY_TUNG_BO\\05_Bang_ke_chi_tiet_nguyen_lieu_dot_hai_ngay_21-12-2026.docx", "GHI_CHU_DOI_CHIEU\\_script\\doi_nha_cung_cap_tra.py"];
+  const seen = { ...nothingSeen(), saved: files.map((name, i) => [folder + name, NOW - i * 1_000]) }, index = new MemoryIndex();
+  index.setFile("viec", [jobEntry({ task: "Đổi nhà cung cấp trà", first: NOW - HOUR, last: NOW, runs: 9, asked: ["đổi nhà cung cấp trà sang bên mới"], files: [], logged: false, seen })]);
+  const line = index.search("đổi nhà cung cấp trà, tệp nào đã sửa", { now: NOW }).hits[0].units.map(u => u.text).find(text => /tệp lưu/.test(text));
+  assert.match(line, /01_Giay_de_nghi_bao_gia_va_thanh_toan\.docx/);
+});
+
+test("0.44.1: nhắc tới một thứ khác trong thư mục người dùng thì tệp nằm sâu trong đó không phải của lượt này", () => {
+  const files = ["Videos\\Khach\\phoi_canh.jpg", "Downloads\\menu_moi.docx", "ghi_chu.txt"].map(name => ({ path: `C:\\Users\\X\\${name}`, t: NOW })), got = code => savedBy(files, linkText(code)).map(f => [f.path.slice(11), f.loose ?? 0]);
+  assert.deepEqual(got('doc("C:/Users/X/AppData/Local/a.log"); xem("C:/Users/X/Videos/Quan/khai_truong.mp4")'), []);
+  assert.deepEqual(got('doc("C:/Users/X/Downloads/mau.docx"); dung("C:/Users/X/Videos/Khach/nha_a.jpg")'), [["Videos\\Khach\\phoi_canh.jpg", 1], ["Downloads\\menu_moi.docx", 1]], "cùng thư mục với thứ được nhắc thì có thể là của nó");
+  assert.deepEqual(got('luu("C:/Users/X/ghi_chu.txt")'), [["ghi_chu.txt", 0]]);
+});
+
+test("0.44.1: hai việc chạy cùng lúc trong một thư mục, việc nào gọi đúng tên tệp thì tệp là của việc ấy", async () => {
+  const db = auditDb(), at = NOW - 4 * HOUR, saved = ["so_1.docx", "so_2.docx", "bang_chung.xlsx", "_SAO_LUU\\so_2.docx"].map(name => ({ path: `D:\\Quan\\Bo_ho_so\\${name}`, t: at + 2 * MINUTE })), files = (from, to) => saved.filter(f => f.t >= from && f.t <= to);
+  await jobTrail(db).jobs();
+  const go = (task, code) => noteJob(db, { task, code, run: ok(undefined) }, at + 3 * MINUTE, { saved: files, from: at, waitMs: 1 });
+  await go("Rà thể thức sổ một", 'sua("D:/Quan/Bo_ho_so/so_1.docx")'); await go("Rà thể thức sổ hai", 'cat("D:/Quan/Bo_ho_so/_SAO_LUU"); sua("D:/Quan/Bo_ho_so/so_2.docx")');
+  const [one, two] = (await jobTrail(db, () => files).jobs()).map(j => j.seen), names = list => (list ?? []).map(([path]) => path.slice(17));
+  assert.deepEqual([names(one.saved), names(one.old), names(two.saved), names(two.old)], [["so_1.docx", "bang_chung.xlsx"], [], ["so_2.docx", "bang_chung.xlsx"], ["_SAO_LUU\\so_2.docx"]], "tệp không việc nào gọi tên thì cả hai cùng giữ");
+  const later = { ...nothingSeen(), saved: [["D:\\Quan\\Bo_ho_so\\so_1.docx", at + 30 * 24 * HOUR]] };
+  assert.equal(notTheirs("Đếm sổ", { ...nothingSeen(), saved: [["D:\\Quan\\Bo_ho_so\\so_1.docx", at, 1]] }, [later]).saved.length, 1, "việc khác lưu lại tệp ấy vào tháng sau thì không liên quan");
+  const cover = "D:\\Quan\\Bo_ho_so\\00_Bia_ho_so_vay_von.pdf", printed = { ...nothingSeen(), saved: [[cover, at]] };
+  assert.deepEqual(["Làm bìa hồ sơ vay vốn", "Đóng quyển sổ quỹ"].map(task => notTheirs(task, { ...nothingSeen(), saved: [[cover, at, 1]] }, [printed]).saved.length), [1, 0], "việc in nó cùng lúc có gọi tên, nhưng tệp mang đúng tên việc này");
 });

@@ -18,18 +18,18 @@ Từ 0.44.0 còn giữ cả kết quả, và nói rõ độ chắc của từng 
 | Câu trong trí nhớ | Lấy ở đâu | Chắc tới đâu |
 | --- | --- | --- |
 | `Đã thấy: xuất D:\...\a.pdf 14:05; bấm "Lên lịch" trong business.facebook.com 14:07` | lệnh ghi, xuất, in, tải, chuyển, xóa và cú bấm nút đã báo thành công (`run-witness.ts`) | Harness thấy |
-| `Đã thấy tệp lưu trong lúc làm: ...` | chỉ mục tệp của `fs_recent`: tệp lưu đúng lúc một lượt chạy, mà script hay kết quả của lượt ấy có nhắc tới tên hay thư mục của nó | Harness thấy |
+| `Đã thấy tệp lưu trong lúc làm: ...` | chỉ mục tệp của `fs_recent`: tệp lưu đúng lúc một lượt chạy, mà script hay kết quả của lượt ấy có nhắc tới tên hay thư mục của nó; tệp chép vào máy giữa hai lượt (trừ Downloads và script) thì lượt sau phải gọi đúng tên; tệp mà một việc khác chạy cùng lúc gọi đúng tên, còn việc này chỉ nhắc tới thư mục, thì là của việc kia, trừ khi nó mang tên việc này | Harness thấy |
 | `Lượt cuối 14:09 trả về: ...` | vài dòng đáng giữ của ba lượt cuối, bỏ những chữ AI viết sẵn trong script như `return "Đã xong"` | Harness thấy |
 | `Có lẽ là kết quả, vì tên giống việc này: ...` | tệp mang gần đủ chữ trong tên việc, lưu trong lúc làm hay trong một giờ sau (việc chỉ xem, tìm, in thì mười phút), và chưa thấy là của việc khác: thường là bản AI giao trong khung chat rồi người dùng tải về | chưa chắc |
 | `Đã thấy cất bản cũ của: ...` | tài liệu chép sang thư mục cất bản cũ (`99_BAN_CU`, `_BAN_GOC_truoc_...`, `_sao_luu`): việc ấy sắp sửa hay thay chính chúng | Harness thấy |
-| `Đã thấy tệp để tạm, có thể nay đã xóa: ...` | tài liệu lưu ở thư mục tạm; chỉ kể khi việc không để lại gì khác | Harness thấy lúc ấy |
+| `Đã thấy tệp để tạm, có thể nay đã xóa: ...` | tài liệu lưu ở thư mục tạm; chỉ kể khi việc không để lại gì khác, hoặc chỉ để lại script | Harness thấy lúc ấy |
 | `AI báo lúc 14:10, chưa ai kiểm: ...` | dòng chú thích `// KQ: ...` (Python, PowerShell: `# KQ: ...`) trong script, hoặc `context_checkpoint` | lời AI |
 
 Không thấy gì thì nói là không thấy. Không bao giờ tự suy ra "đã xong" từ việc một lượt chạy không báo lỗi.
 
 Lượt nào đọc tin nhắn, hộp thư, bình luận hay danh sách khách thì không giữ chữ nào của nó, chỉ giữ việc đã làm (`nhấn ENTER trong Zalo`). Số điện thoại, căn cước, số tài khoản, thư điện tử và khóa bí mật bị che trước khi ghi vào sổ.
 
-Việc từ năm lượt trở lên, hoặc ít lượt hơn mà có để lại thứ gì, nghỉ đã nửa giờ và không có mục nhật ký nào quanh lúc ấy mang tên nó thì thành một mục nhớ, nguồn `chua_ghi_nhat_ky`. Có mục nhật ký rồi thì mục ấy thôi hiện, nhật ký kể thay.
+Việc từ năm lượt trở lên, hoặc ít lượt hơn mà có để lại thứ gì, nghỉ đã nửa giờ và không có mục nhật ký nào quanh lúc ấy mang tên nó thì thành một mục nhớ, nguồn `chua_ghi_nhat_ky`. Có mục nhật ký rồi thì mục ấy thôi hiện, nhật ký kể thay; sổ chỉ còn giữ tên những tệp việc ấy làm ra, để việc khác có tên giống khỏi nhận nhầm.
 
 Chat đã chạy sáu lượt mà chưa ghi kết luận ở đâu thì được nhắc một lần, tới lượt 24 vẫn chưa thì nhắc thêm một lần: nối một mục vào nhật ký chung, hoặc chỉ một dòng `// KQ:` trong script đằng nào cũng chạy.
 

@@ -6,7 +6,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { setImmediate as breathe } from "node:timers/promises";
 import { foldText } from "./brain-rank.js";
-import { addSaved, addSeen, handedMs, leftSomething, linkText, namedLike, nothingSeen, savedBy, type SavedFile, type Seen, type SeenRun } from "./memory-seen.js";
+import { addSaved, addSeen, claimed, handedMs, leftSomething, linkText, namedLike, nothingSeen, notTheirs, savedBy, type SavedFile, type Seen, type SeenRun } from "./memory-seen.js";
 import { isPassing } from "./run-witness.js";
 
 export type Job = {
@@ -28,6 +28,10 @@ export type SavedFiles = (from: number, to: number, limit?: number) => SavedFile
 const GAP_MS = 12 * 3_600_000;
 /** Chỉ mục tệp ghi nhận chậm hơn ổ đĩa một nhịp. Tệp AI giao trong khung chat thì người dùng tải về sau khi việc đã xong. */
 const FLUSH_MS = 4_000, HANDED_MS = 3_600_000, IDLE_MS = 30 * 60_000;
+/** Giữa hai lượt, AI có thể chép tệp từ chỗ khác vào máy rồi lượt sau mới gọi tên nó. Tệp trong Downloads thì là của người dùng đưa vào. */
+const BETWEEN_MS = 30 * 60_000, HANDED_IN = /\\downloads\\/i;
+/** Ba lượt mẫu mà harness-guard chạy sau mỗi lần khởi động. */
+const OWN = "thu sau khoi dong";
 /** Việc dưới năm lượt là xem thử hay hỏi vặt, trừ khi nó có để lại thứ gì. */
 const MIN_RUNS = 5, MAX_JOBS = 3_000;
 const MAX_ASKED = 3, MAX_FILES = 12, ASKED_CHARS = 420, SLICE = 2_500;
@@ -88,9 +92,9 @@ function open(db: DatabaseSync): { edits: number } {
 const filled = (db: DatabaseSync) => { open(db); return !!db.prepare("SELECT 1 FROM memory_jobs WHERE key = '' LIMIT 1").get(); };
 const insert = (db: DatabaseSync, key: string, j: Job) => Number(db.prepare("INSERT INTO memory_jobs(key,task,first,last,runs,asked,files,logged,seen,settled,made) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
   .run(key, j.task, j.first, j.last, j.runs, JSON.stringify(j.asked), JSON.stringify(j.files), j.logged ? 1 : 0, "", 1, 0).lastInsertRowid);
-/** Việc đã có mục nhật ký thì nhật ký kể thay; bỏ phần đã thấy đi cho nhẹ sổ. */
-const keepSeen = (db: DatabaseSync, id: number, seen: Seen | undefined, settled = false) => {
-  db.prepare("UPDATE memory_jobs SET seen = ?, settled = ?, made = ? WHERE id = ?").run(seen ? JSON.stringify(seen) : "", settled || !seen ? 1 : 0, leftSomething(seen) ? 1 : 0, id);
+const keepSeen = (db: DatabaseSync, id: number, seen: Seen | undefined, { settled = false, logged = false } = {}) => {
+  const kept = logged && seen ? claimed(seen) : seen;
+  db.prepare("UPDATE memory_jobs SET seen = ?, settled = ?, made = ? WHERE id = ?").run(kept ? JSON.stringify(kept) : "", settled || logged || !kept ? 1 : 0, !logged && leftSomething(kept) ? 1 : 0, id);
   open(db).edits++;
 };
 
@@ -100,30 +104,35 @@ const keepSeen = (db: DatabaseSync, id: number, seen: Seen | undefined, settled 
  */
 export function noteJob(db: DatabaseSync, run: JobRun, now = Date.now(), files?: { saved: SavedFiles; from: number; waitMs?: number }): Promise<void> | undefined {
   const key = keyOf(run.task ?? "");
-  if (key.length < 6 || !filled(db)) return;
+  if (key.length < 6 || key === OWN || !filled(db)) return;
   const had = db.prepare("SELECT * FROM memory_jobs WHERE key = ? AND last > ? ORDER BY last DESC LIMIT 1").get(key, now - GAP_MS) as Row | undefined;
   // Việc đang dở lúc lên 0.44.0 thì từ đây trở đi mới thấy, vẫn giữ được kết quả các lượt cuối.
   const j = add({ seen: nothingSeen(), ...(had ? jobOf(had) : fresh(run.task!.trim(), now)) }, run, now), id = had ? had.id : insert(db, key, j);
   if (had) db.prepare("UPDATE memory_jobs SET last = ?, runs = ?, asked = ?, files = ?, logged = ? WHERE id = ?").run(j.last, j.runs, JSON.stringify(j.asked), JSON.stringify(j.files), j.logged ? 1 : 0, id);
-  keepSeen(db, id, j.logged ? undefined : j.seen);
-  if (!files || j.logged) return;
-  const link = linkText(run.code, run.run?.value);
-  return new Promise(done => { setTimeout(() => { try { addFiles(db, id, savedBy(files.saved(files.from - 1_000, now + FLUSH_MS / 2, 500), link)); } catch { /* Thiếu một tệp còn hơn hỏng lượt chạy. */ } done(); }, files.waitMs ?? FLUSH_MS).unref(); });
+  keepSeen(db, id, j.seen, { logged: j.logged });
+  if (!files) return;
+  const link = linkText(run.code, run.run?.value), named = linkText(run.code, undefined), began = files.from - 1_000, since = had ? Math.min(began, Math.max(had.last, began - BETWEEN_MS)) : began;
+  const find = () => {
+    const all = files.saved(since, now + FLUSH_MS / 2, 800), during = all.filter(f => f.t >= began), before = all.filter(f => f.t < began && !HANDED_IN.test(f.path));
+    addFiles(db, id, [...savedBy(during, link), ...savedBy(before, named, true)]);
+  };
+  return new Promise(done => { setTimeout(() => { try { find(); } catch { /* Thiếu một tệp còn hơn hỏng lượt chạy. */ } done(); }, files.waitMs ?? FLUSH_MS).unref(); });
 }
 function addFiles(db: DatabaseSync, id: number, files: SavedFile[]): void {
   if (!files.length) return;
   const row = db.prepare("SELECT * FROM memory_jobs WHERE id = ?").get(id) as Row | undefined;
-  if (row?.seen) keepSeen(db, id, addSaved(JSON.parse(row.seen), files), row.settled === 1);
+  if (row?.seen) keepSeen(db, id, addSaved(JSON.parse(row.seen), files), { settled: row.settled === 1, logged: row.logged === 1 });
 }
 /** Việc nghỉ được nửa giờ: tìm tệp mang tên nó, lưu trong lúc làm hay ngay sau đó, mà không phải của việc khác. Quá một giờ thì thôi tìm. */
 function settle(db: DatabaseSync, saved: SavedFiles | undefined, now: number): void {
   const holders = db.prepare("SELECT seen FROM memory_jobs WHERE id <> ? AND instr(seen, ?) > 0");
-  const taken = (id: number, path: string) => (holders.all(id, JSON.stringify(path).slice(1, -1)) as { seen: string }[]).some(row => { const seen = JSON.parse(row.seen) as Seen; return seen.saved.some(([p]) => p === path) || seen.did.some(([effect]) => effect.includes(path)); });
+  const taken = (id: number, path: string) => (holders.all(id, JSON.stringify(path).slice(1, -1)) as { seen: string }[]).some(row => { const seen = JSON.parse(row.seen) as Seen; return seen.saved.some(([p, , loose]) => p === path && !loose) || seen.did.some(([effect]) => effect.includes(path)); });
+  const beside = db.prepare("SELECT seen FROM memory_jobs WHERE id <> ? AND first < ? AND last > ? AND seen <> ''");
   for (const row of db.prepare("SELECT * FROM memory_jobs WHERE settled = 0 AND last < ? ORDER BY last DESC LIMIT 60").all(now - IDLE_MS) as Row[]) {
     const like = saved ? namedLike(row.task, saved(row.first, row.last + handedMs(row.task))).filter(({ path }) => !taken(row.id, path)).map(({ path, t }): [string, number] => [path, t]) : [];
-    const had: Seen = row.seen ? JSON.parse(row.seen) : nothingSeen(), seen = like.length ? { ...had, like } : had;
-    if (row.last < now - HANDED_MS) keepSeen(db, row.id, row.runs >= MIN_RUNS || leftSomething(seen) ? seen : undefined, true);
-    else if (like.length && JSON.stringify(like) !== JSON.stringify(had.like)) keepSeen(db, row.id, seen);
+    const had = row.seen || JSON.stringify(nothingSeen()), mine = notTheirs(row.task, JSON.parse(had), (beside.all(row.id, row.last + IDLE_MS, row.first - IDLE_MS) as { seen: string }[]).map(other => JSON.parse(other.seen))), seen = like.length ? { ...mine, like } : mine;
+    if (row.last < now - HANDED_MS) keepSeen(db, row.id, row.runs >= MIN_RUNS || leftSomething(seen) ? seen : undefined, { settled: true });
+    else if (JSON.stringify(seen) !== had) keepSeen(db, row.id, seen);
   }
 }
 
@@ -158,7 +167,7 @@ export function jobTrail(db: DatabaseSync, saved?: () => SavedFiles | undefined)
     async jobs() {
       if (!filled(db)) await (filling ??= fill(db).finally(() => { filling = undefined; }));
       try { settle(db, saved?.(), Date.now()); } catch { /* Chỉ mục tệp hỏng thì vẫn còn điều đã thấy. */ }
-      return (db.prepare("SELECT * FROM memory_jobs WHERE key <> '' AND (runs >= ? OR made = 1) ORDER BY last DESC LIMIT ?").all(MIN_RUNS, MAX_JOBS) as Row[]).map(jobOf).sort((a, b) => a.first - b.first);
+      return (db.prepare("SELECT * FROM memory_jobs WHERE key NOT IN ('', ?) AND (runs >= ? OR made = 1) ORDER BY last DESC LIMIT ?").all(OWN, MIN_RUNS, MAX_JOBS) as Row[]).map(jobOf).sort((a, b) => a.first - b.first);
     },
   };
 }

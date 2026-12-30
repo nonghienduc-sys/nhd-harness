@@ -272,7 +272,8 @@ export class MemoryIndex {
       const set = new Set([...this.fields.get(unit)!.fold].filter(id => exact || !/^[@\d]/.test(this.folds.list[id])));
       const twin = shown.find(other => alike(set, other.set) >= 0.62);
       if (twin) { if (!had && twin.n !== x.n) hits.get(twin.n)!.alike++; return false; }
-      const text = focus(unit, q, max, worth), cost = text.length + (had ? 4 : 46 + entry.title.length);
+      // Chữ của tên việc thì đoạn nào của việc ấy cũng nói tới: không để nó kéo khung nhìn đi khỏi đầu câu kể, nơi có thứ đáng nói nhất.
+      const title = unit.told ? c.heads[x.n] : undefined, text = focus(unit, q, max, title ? worth.map((w, s) => title.tf[s] >= 0.5 ? 0 : w) : worth), cost = text.length + (had ? 4 : 46 + entry.title.length);
       if (used && used + cost > cap) return false;
       used += cost; shown.push({ set, n: x.n });
       if (had) { had.units.push({ at: x.at, score: x.score, text }); had.units.sort((a, b) => a.at - b.at); }
@@ -384,7 +385,7 @@ function focus(unit: MemoryUnit, q: Query, max: number, worth: number[]): string
   if (text.length <= max * 1.12) return unit.text;
   const tokens = tokenize(text), plain = isUnaccented(tokens), starts = [0];
   for (const m of text.matchAll(/[.;!?]\s+|,\s+|\s[-–·|]\s+/g)) starts.push(m.index! + m[0].length);
-  const marks = tokens.flatMap(t => { const key = q.slots.findIndex(s => s.loose || t.loose || plain ? s.fold === t.fold : s.acc === t.acc); return key < 0 ? [] : [{ at: t.at, end: t.end, key }]; });
+  const marks = tokens.flatMap(t => { const key = q.slots.findIndex(s => s.loose || t.loose || plain ? s.fold === t.fold : s.acc === t.acc); return key < 0 || !worth[key] ? [] : [{ at: t.at, end: t.end, key }]; });
   let best = 0, bestScore = -1, last = 0;
   for (const start of starts) {
     if (start && text.length - start < max * 0.4) break;
