@@ -109,10 +109,15 @@ async function uploadPageOperation(operation, payload = {}) {
     return !parts.length || parts.some(x => x === '*/*' || x.startsWith('video/') || x === ext);
   };
   const isFile = node => node?.type === 'file' && !node.disabled && node.getAttribute('aria-disabled') !== 'true';
+  // A bare file-input selector means "the upload field", not one certain field.
+  const genericInput = selector => /^input\[type=(["']?)file\1\](?:\[accept[^\]]*\])?$/i.test(String(selector).trim());
   function findUploadTarget(selector) {
     const isFile = node => node?.matches?.('input[type=file]') && !node.disabled && node.getAttribute('aria-disabled') !== 'true' && (!isVideo || acceptsVideo(node));
     if (selector !== 'auto') {
       const nodes = document.querySelectorAll(selector);
+      // Several matches: only the enabled file inputs count, and there must be exactly one.
+      if (nodes.length > 1 && !genericInput(selector)) { const usable = Array.from(nodes).filter(isFile); return usable.length === 1 ? usable[0] : null; }
+      if (nodes.length > 1) return findUploadTarget('auto');
       if (nodes.length !== 1) return null;
       const node = nodes[0];
       if (node?.matches?.('input[type=file]')) return isFile(node) ? node : null;
@@ -205,11 +210,45 @@ async function uploadPageOperation(operation, payload = {}) {
     if (input) return { input, captured: false };
     // A generic file-input selector means "the upload field"; some pages (Business Suite)
     // only create it on click. A specific selector must match exactly as given.
-    const generic = selector === 'auto' || /^input\[type=(["']?)file\1\](?:\[accept[^\]]*\])?$/i.test(selector.trim());
+    const generic = selector === 'auto' || genericInput(selector);
     // Do not click a picker when DOM file inputs exist but the target is ambiguous.
     if (!generic || document.querySelectorAll('input[type=file]').length) return null;
     const capturedInput = await captureUploadInput();
     return capturedInput ? { input: capturedInput, captured: true } : null;
+  }
+  // 0.5.50: why no field was picked. Several candidates: name each one and give a selector that fits only it.
+  function explainTarget(selector) {
+    let nodes;
+    try { nodes = selector === 'auto' ? [] : Array.from(document.querySelectorAll(selector)); } catch { return { error: 'selector_invalid' }; }
+    const all = selector === 'auto' || genericInput(selector) ? Array.from(document.querySelectorAll('input[type=file]'))
+      : nodes.flatMap(node => node.matches('input[type=file]') ? [node] : Array.from(node.querySelectorAll('input[type=file]')));
+    const found = [...new Set(all)].filter(node => isFile(node) && (!isVideo || acceptsVideo(node)));
+    if (found.length < 2) return { error: 'file_input_not_found' };
+    const pathOf = node => {
+      const parts = [];
+      for (let el = node; el && el !== document.body && el.parentElement; el = el.parentElement) {
+        const id = el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1 ? '#' + CSS.escape(el.id) : '';
+        if (id) { parts.unshift(id); break; }
+        const same = Array.from(el.parentElement.children).filter(x => x.localName === el.localName);
+        parts.unshift(CSS.escape(el.localName) + (same.length > 1 ? ':nth-of-type(' + (same.indexOf(el) + 1) + ')' : ''));
+      }
+      const path = parts.join(' > ');
+      return path.startsWith('#') ? path : 'body > ' + path;
+    };
+    const near = node => {
+      const own = node.getAttribute('aria-label') || Array.from(node.labels || []).map(x => x.textContent).join(' ');
+      if (own.trim()) return own;
+      for (let el = node.parentElement, depth = 0; el && depth < 10; el = el.parentElement, depth++) {
+        const box = el.querySelector('[contenteditable]:not([contenteditable="false"]),textarea');
+        const text = (box && (box.getAttribute('aria-label') || box.getAttribute('aria-placeholder') || box.getAttribute('placeholder'))) || el.getAttribute('aria-label')
+          || (el.querySelector('[aria-label]')?.getAttribute('aria-label') || '');
+        if (text.trim()) return text + (box && (box.innerText || box.value || '').trim() ? ' (đang có chữ)' : '');
+      }
+      return '';
+    };
+    const shown = found.slice(0, 6).map(node => ({ near: near(node).replace(/\s+/g, ' ').trim().slice(0, 100), accept: String(node.accept || '').slice(0, 60), selector: pathOf(node) }))
+      .filter(x => { try { return x.selector.length <= 2000 && document.querySelectorAll(x.selector).length === 1; } catch { return false; } });
+    return { error: 'file_input_ambiguous', count: found.length, inputs: shown };
   }
   const media = () => Array.from(document.querySelectorAll('img,video'));
   const mediaSrc = el => String(el.currentSrc || el.src || '');
@@ -257,6 +296,7 @@ async function uploadPageOperation(operation, payload = {}) {
   if (operation === 'preview') return previewResult(payload.baseline);
   const selector = String(payload.selector || 'auto');
   if (operation === 'target') return resolveTarget(selector);
+  if (operation === 'explain') return JSON.stringify(explainTarget(selector));
   if (operation !== 'datatransfer') return fail('upload_method_invalid');
   const mime = { png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', gif:'image/gif', webp:'image/webp', mp4:'video/mp4', mov:'video/quicktime', m4v:'video/x-m4v', webm:'video/webm' };
   const name = String(payload.fileName || ''), ext = name.split('.').pop().toLowerCase();
@@ -279,7 +319,7 @@ async function uploadPageOperation(operation, payload = {}) {
       if (custom && !custom.matches('input,textarea,select,button,a') && !custom.querySelector('input[type=file]') && custom.getAttribute('aria-disabled') !== 'true') dropTarget = custom;
     }
   } catch { return fail('file_input_not_found'); }
-  if (!target && !dropTarget) return fail('file_input_not_found');
+  if (!target && !dropTarget) return { ...fail('file_input_not_found'), ...explainTarget(selector) };
   const before = previewBaseline();
   const input = target?.input;
   try {
@@ -334,7 +374,13 @@ async function uploadWithDebugger(command, tab) {
     resolvingTarget = true;
     selection = await evaluate('target');
     resolvingTarget = false;
-    if (!selection?.objectId || selection.subtype === 'null') return fail('file_input_not_found', true);
+    if (!selection?.objectId || selection.subtype === 'null') {
+      let why = null;
+      try { why = JSON.parse((await evaluate('explain')).value); } catch {}
+      // Trying the other method cannot settle which of several fields was meant.
+      if (why?.error === 'file_input_ambiguous') return { ...fail(why.error), count: why.count, inputs: why.inputs };
+      return fail('file_input_not_found', true);
+    }
     const input = await call(selection.objectId, 'function(){return this.input;}', [], false);
     if (input.exceptionDetails || !input.result?.objectId || input.result.subtype === 'null') return fail('file_input_not_found', true);
     const baseline = await evaluate('baseline');
@@ -1239,11 +1285,19 @@ async function ensureAgentVisibleIfOwned(tabId) {
 // reused Chrome window id after a browser restart. Never adopt a user's window.
 const AGENT_WINDOW_KEY = 'nhdAgentWindowId';
 const AGENT_TAB_IDS_KEY = 'nhdAgentTabIds';
+// 0.5.50: a window the harness left (a user's tab moved in) keeps its own tabs: { tabId: windowId }.
+// Without this they turned into "user tabs", could not be closed and fell asleep in the background.
+const AGENT_RETIRED_KEY = 'nhdAgentRetiredTabs';
+let retiredAgentTabs = {};
+let handoffOnce = null;
 async function getAgentWindow() {
+  // After this extension reloads itself, take the old window back before anyone opens a new one.
+  if (typeof adoptAgentHandoff === 'function') await (handoffOnce ??= adoptAgentHandoff());
   const local = await chrome.storage.local.get([AGENT_WINDOW_KEY]);
   const id = local[AGENT_WINDOW_KEY];
   if (!Number.isInteger(id)) return null;
-  const session = await chrome.storage.session.get([AGENT_WINDOW_KEY, AGENT_TAB_IDS_KEY]);
+  const session = await chrome.storage.session.get([AGENT_WINDOW_KEY, AGENT_TAB_IDS_KEY, AGENT_RETIRED_KEY]);
+  retiredAgentTabs = session[AGENT_RETIRED_KEY] || {};
   let win;
   try { win = await chrome.windows.get(id); } catch { return null; }
   if (session[AGENT_WINDOW_KEY] !== id) {
@@ -1261,12 +1315,38 @@ async function getAgentWindow() {
   return { ...win, ownedTabIds: new Set(Array.isArray(ids) ? ids.filter(Number.isInteger) : []) };
 }
 function isOwnedAgentTab(tab, win) {
-  return Boolean(win && tab.windowId === win.id && !tab.incognito && win.ownedTabIds?.has(tab.id));
+  if (!tab || tab.incognito) return false;
+  return Boolean(win && tab.windowId === win.id && win.ownedTabIds?.has(tab.id)) || (Number.isInteger(tab.windowId) && retiredAgentTabs[tab.id] === tab.windowId);
 }
 function agentTabMeta(tab, win) {
   return { ...tabMeta(tab), agentWindow: isOwnedAgentTab(tab, win) };
 }
+// Every change to the list of agent tabs runs in this queue: read, change, write back. Two jobs
+// opening and closing tabs at the same moment used to overwrite each other's list.
 let agentWindowQueue = Promise.resolve();
+function inAgentQueue(change) {
+  const work = agentWindowQueue.catch(() => {}).then(change);
+  agentWindowQueue = work;
+  return work;
+}
+async function retireAgentWindow(win, tabs) {
+  const open = new Map((await chrome.tabs.query({})).map(t => [t.id, t.windowId]));
+  const keep = Object.fromEntries(Object.entries(retiredAgentTabs).filter(([id, windowId]) => open.get(Number(id)) === windowId));
+  for (const t of tabs) if (win.ownedTabIds.has(t.id)) keep[t.id] = win.id;
+  retiredAgentTabs = keep;
+  await chrome.storage.session.set({ [AGENT_RETIRED_KEY]: keep });
+}
+// A page in an agent tab may open another tab (link, popup): it belongs to the same job.
+function adoptOpenedTab(tab) {
+  if (!Number.isInteger(tab?.openerTabId)) return Promise.resolve(false);
+  return inAgentQueue(async () => {
+    const win = await getAgentWindow();
+    if (!win || tab.incognito || tab.windowId !== win.id || !win.ownedTabIds.has(tab.openerTabId)) return false;
+    await chrome.storage.session.set({ [AGENT_TAB_IDS_KEY]: [...win.ownedTabIds, tab.id] });
+    return true;
+  }).catch(() => false);
+}
+const closingAgentTabs = new Set();
 // 0.5.27: never let the agent window close. Each new window flashes on screen and,
 // when it closes, Windows may hand the foreground to the user's own Chrome window
 // (seen 14/12 12:47 with withTab opening and closing a window every few seconds).
@@ -1274,25 +1354,30 @@ let agentWindowQueue = Promise.resolve();
 const AGENT_PARK_URL = 'about:blank#nhd-agent';
 function isParkTab(tab) { return (tab.url || tab.pendingUrl || '') === AGENT_PARK_URL; }
 async function keepAgentWindowAlive(tabId) {
-  try {
+  closingAgentTabs.add(tabId);
+  // A tab that stays open (unsent text) counts again after a while.
+  void sleep(15000).then(() => closingAgentTabs.delete(tabId));
+  const park = inAgentQueue(async () => {
     const tab = await chrome.tabs.get(tabId);
     const win = await getAgentWindow();
-    if (!isOwnedAgentTab(tab, win)) return;
-    const others = (await chrome.tabs.query({ windowId: win.id })).filter(t => t.id !== tabId);
+    if (!win || tab.windowId !== win.id || !isOwnedAgentTab(tab, win)) return;
+    const others = (await chrome.tabs.query({ windowId: win.id })).filter(t => !closingAgentTabs.has(t.id));
     if (others.length) return;
-    const park = await chrome.tabs.create({ windowId: win.id, url: AGENT_PARK_URL, active: false });
-    if (!Number.isInteger(park?.id) || park.windowId !== win.id) return;
-    await chrome.storage.session.set({ [AGENT_TAB_IDS_KEY]: [...win.ownedTabIds, park.id] });
-  } catch { /* Tab or window already gone: nothing to keep. */ }
+    const parked = await chrome.tabs.create({ windowId: win.id, url: AGENT_PARK_URL, active: false });
+    if (!Number.isInteger(parked?.id) || parked.windowId !== win.id) return;
+    await chrome.storage.session.set({ [AGENT_TAB_IDS_KEY]: [...win.ownedTabIds, parked.id] });
+  }).catch(() => { /* Tab or window already gone: nothing to keep. */ });
+  await Promise.race([park, sleep(4000)]);
 }
 function openAgentTab(url) {
-  const work = agentWindowQueue.catch(() => {}).then(async () => {
+  return inAgentQueue(async () => {
     let win = await getAgentWindow();
     let tab;
     // Do not reuse a window containing any user-created or moved-in tab.
     if (win) {
       const existing = await chrome.tabs.query({ windowId: win.id });
-      if (!existing.length || existing.some(t => !isOwnedAgentTab(t, win))) win = null;
+      if (!existing.length) win = null;
+      else if (existing.some(t => !isOwnedAgentTab(t, win))) { await retireAgentWindow(win, existing); win = null; }
       else win.ownedTabIds = new Set(existing.map(t => t.id));
     }
     if (!win) {
@@ -1323,8 +1408,6 @@ function openAgentTab(url) {
     const hold = await ensureAgentVisible(tab.id);
     return { tab: agentTabMeta(tab, win), ...hold };
   });
-  agentWindowQueue = work;
-  return work;
 }
 
 async function executeBackgroundCommand(command) {
@@ -1384,10 +1467,11 @@ async function executeBackgroundCommand(command) {
   if (payload.backgroundMode === true || (action === 'activate_tab' && payload.agentWindow === true)) {
     const tab = await chrome.tabs.get(tabId);
     const win = await getAgentWindow();
-    if (isOwnedAgentTab(tab, win)) agentWin = win;
+    if (isOwnedAgentTab(tab, win)) agentWin = win || { id: tab.windowId, ownedTabIds: new Set() };
     if (action === 'activate_tab' && (payload.agentWindow !== true || !agentWin)) throw new Error('not_in_agent_window');
     if (payload.backgroundMode === true && ['navigate_tab','reload_tab','back_tab','forward_tab','close_tab'].includes(action)) {
-      if (tab.active && !agentWin) throw new Error('background_active_host_tab');
+      // 0.5.50: ownTab = the server knows the harness opened this tab, or the user asked to close it.
+      if (tab.active && !agentWin && payload.ownTab !== true) throw new Error('background_active_host_tab');
       if (action === 'navigate_tab' && agentWin) payload.active = Boolean(tab.active);
     }
   }
@@ -1701,7 +1785,9 @@ function queueCommand(command) {
   const expiresAt = Math.max(ahead?.expiresAt || 0, command.expiresAt || Date.now() + 60000);
   const closing = command.type === 'browser_command' && command.payload?.action === 'close_tab';
   const turn = !ahead ? Promise.resolve() : closing ? settledBy(ahead.work, ahead.expiresAt) : ahead.work;
-  const work = turn.catch(() => {}).then(() => settledBy(dispatchCommand(command), expiresAt + HUNG_GRACE_MS));
+  // A read changes nothing on the page, so whoever waits behind a read that ran out of time may go on at once.
+  const reading = ['inspect', 'snapshot', 'page_info', 'wait_for'].includes(command.type);
+  const work = turn.catch(() => {}).then(() => settledBy(dispatchCommand(command), expiresAt + (reading ? 0 : HUNG_GRACE_MS)));
   const entry = { work, expiresAt };
   tabQueues.set(tabId, entry);
   void work.catch(() => {}).finally(() => { if (tabQueues.get(tabId) === entry) tabQueues.delete(tabId); });
@@ -1824,7 +1910,7 @@ chrome.tabs.onRemoved.addListener(tabId => {
 });
 chrome.tabs.onUpdated.addListener(() => { void syncTabs().catch(() => {}); });
 chrome.tabs.onActivated.addListener(() => { void syncTabs().catch(() => {}); });
-chrome.tabs.onCreated.addListener(() => { void syncTabs().catch(() => {}); });
+chrome.tabs.onCreated.addListener(tab => { void adoptOpenedTab(tab).then(() => syncTabs()).catch(() => {}); });
 // Unpacked extensions do not pick up new files until reloaded. When the manifest
 // on disk carries a newer version and no DOM command is in flight, reload once so
 // a harness release reaches Chrome without a manual click in chrome://extensions.
@@ -1838,9 +1924,9 @@ async function reloadIfDiskVersionChanged() {
     if (disk?.version && disk.version !== loaded) {
       // storage.session is wiped by reload: hand the agent window's tab ids to
       // the next instance (one-shot, 2 minutes, same window only).
-      const s = await chrome.storage.session.get([AGENT_WINDOW_KEY, AGENT_TAB_IDS_KEY]);
+      const s = await chrome.storage.session.get([AGENT_WINDOW_KEY, AGENT_TAB_IDS_KEY, AGENT_RETIRED_KEY]);
       if (Number.isInteger(s[AGENT_WINDOW_KEY]) && Array.isArray(s[AGENT_TAB_IDS_KEY])) {
-        await chrome.storage.local.set({ [AGENT_HANDOFF_KEY]: { windowId: s[AGENT_WINDOW_KEY], tabIds: s[AGENT_TAB_IDS_KEY].filter(Number.isInteger), at: Date.now() } });
+        await chrome.storage.local.set({ [AGENT_HANDOFF_KEY]: { windowId: s[AGENT_WINDOW_KEY], tabIds: s[AGENT_TAB_IDS_KEY].filter(Number.isInteger), retired: s[AGENT_RETIRED_KEY] || {}, at: Date.now() } });
       }
       chrome.runtime.reload();
     }
@@ -1865,7 +1951,7 @@ async function adoptAgentHandoff(maxAgeMs = 120000) {
     const present = new Set((await chrome.tabs.query({ windowId: h.windowId })).map(t => t.id));
     const tabIds = h.tabIds.filter(id => Number.isInteger(id) && present.has(id));
     if (!tabIds.length) return null;
-    await chrome.storage.session.set({ [AGENT_WINDOW_KEY]: h.windowId, [AGENT_TAB_IDS_KEY]: tabIds });
+    await chrome.storage.session.set({ [AGENT_WINDOW_KEY]: h.windowId, [AGENT_TAB_IDS_KEY]: tabIds, [AGENT_RETIRED_KEY]: h.retired || {} });
     return tabIds;
   } catch { return null; }
 }
@@ -1881,7 +1967,7 @@ chrome.alarms.onAlarm.addListener(alarm => {
 });
 chrome.debugger?.onDetach?.addListener(source => { if (Number.isInteger(source?.tabId)) visibilityHolds.delete(source.tabId); });
 chrome.tabs.onRemoved?.addListener(tabId => { visibilityHolds.delete(tabId); });
-chrome.runtime.onInstalled.addListener(() => { void adoptAgentHandoff(); void injectScriptsIntoOpenTabs(); startBridge(); });
+chrome.runtime.onInstalled.addListener(() => { void (handoffOnce ??= adoptAgentHandoff()); void injectScriptsIntoOpenTabs(); startBridge(); });
 chrome.runtime.onStartup.addListener(() => { void chrome.storage.local.remove(AGENT_HANDOFF_KEY).catch(() => {}); void injectScriptsIntoOpenTabs(); startBridge(); });
 void injectScriptsIntoOpenTabs();
 startBridge();

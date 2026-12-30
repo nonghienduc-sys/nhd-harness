@@ -21,7 +21,7 @@ export const isPassing = (path: string) => { const p = plain(path); return SCRAT
 
 const VERBS: Record<string, string> = {
   fs_apply_write: "ghi", doc_from_template: "ghi", fs_append: "ghi thêm", fs_edit: "sửa", fs_apply_move: "chuyển", fs_inbox_take: "chuyển", fs_apply_delete: "xóa",
-  office_word_job: "xuất", office_apply_export_pdf: "xuất", office_admin_release_apply: "xuất", docx_mail_merge: "xuất", fs_fetch_url: "tải về", coc_coc_save_image: "tải về",
+  office_word_job: "xuất", office_apply_export_pdf: "xuất", office_admin_release_apply: "xuất", docx_mail_merge: "xuất", fs_fetch_url: "tải về", coc_coc_save_image: "tải về", coc_coc_save_as: "tải về",
   coc_coc_upload_file: "tải lên", office_open_for_user: "mở cho xem", document_edit_apply: "sửa", office_apply_edit: "sửa", office_live_apply_edit: "sửa", office_live_transaction: "sửa",
   office_live_insert_at_cursor: "sửa", office_fix_runts: "sửa", docx_replace: "sửa", docx_doi_chieu: "sửa", docx_fill_signature: "sửa", docx_keep_together: "sửa", docx_fit_pages: "sửa",
 };

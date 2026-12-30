@@ -44,12 +44,12 @@ function fixture(){
       goBack:async id=>calls.push(['back',id]),
       goForward:async id=>calls.push(['forward',id]),
       remove:async id=>{calls.push(['close',id]);tabs.delete(id);},
-      onRemoved:{addListener(){}}
+      onRemoved:{addListener(){}},onActivated:{addListener(){},removeListener(){}}
     }
   };
-  const api=vm.runInContext(meta+src+'\n({run:executeBackgroundCommand,ensureAgentVisibleIfOwned,sharedDebuggerAttach,sharedDebuggerDetach,visibilityHolds})',vm.createContext({chrome,sleep:ms=>new Promise(r=>setTimeout(r,ms).unref())}));
+  const api=vm.runInContext(meta+src+'\n({run:executeBackgroundCommand,ensureAgentVisibleIfOwned,sharedDebuggerAttach,sharedDebuggerDetach,visibilityHolds,adoptOpenedTab})',vm.createContext({chrome,sleep:ms=>new Promise(r=>setTimeout(r,ms).unref())}));
   const cmd=(action,opts={})=>api.run({type:'browser_command',payload:{action,...opts}});
-  return {cmd,api,calls,tabs,windows,local,session,attached,debuggerCalls};
+  return {chrome,cmd,api,calls,tabs,windows,local,session,attached,debuggerCalls};
 }
 test('agent open creates a minimized nonfocused window, reuses it, never restores a minimized window',async()=>{
   const f=fixture(),url='https://example.test/agent';
@@ -216,7 +216,7 @@ test('extension reload hands agent tab ownership to the next instance once, same
       session:{get:async k=>pick(session,k),set:async o=>Object.assign(session,o)}},
       windows:{get:async id=>{if(!win||win.id!==id)throw Error('No window');return win;}},
       tabs:{query:async ({windowId})=>win&&windowId===win.id?tabIds.map(id=>({id,windowId})):[]}};
-    const ctx=vm.createContext({chrome,AGENT_WINDOW_KEY:'nhdAgentWindowId',AGENT_TAB_IDS_KEY:'nhdAgentTabIds'});
+    const ctx=vm.createContext({chrome,AGENT_WINDOW_KEY:'nhdAgentWindowId',AGENT_TAB_IDS_KEY:'nhdAgentTabIds',AGENT_RETIRED_KEY:'nhdAgentRetiredTabs'});
     return {adopt:vm.runInContext(fn+'\nadoptAgentHandoff',ctx),local,session};
   };
   const now=Date.now();
@@ -255,4 +255,47 @@ test('closing the last agent tab parks a blank tab so the window never closes; r
   f.local.nhdAgentWindowId=1;
   const fourth=(await f.cmd('create_tab',{agentWindow:true,url:url+'/4'})).tab;
   assert.notEqual(fourth.windowId,1);
+});
+
+test('two jobs opening and closing at the same moment keep every tab owned and closable',async()=>{
+  const f=fixture(),url='https://example.test/agent';
+  const first=(await f.cmd('create_tab',{agentWindow:true,url})).tab;
+  // Slow storage: read-change-write from two commands would interleave without the queue.
+  const {set}=f.chrome.storage.session;f.chrome.storage.session.set=async v=>{await new Promise(r=>setTimeout(r,5));return set(v);};
+  for(let round=0;round<4;round++){
+    const last=[...f.tabs.values()].filter(t=>t.windowId===first.windowId&&/^https/.test(t.url)).map(t=>t.id);
+    const done=await Promise.all([...last.map(tabId=>f.cmd('close_tab',{backgroundMode:true,tabId})),f.cmd('create_tab',{agentWindow:true,url:url+'/a'+round}),f.cmd('create_tab',{agentWindow:true,url:url+'/b'+round})]);
+    for(const x of done.slice(last.length)){assert.equal(x.tab.windowId,first.windowId);assert.ok(f.session.nhdAgentTabIds.includes(x.tab.tabId));}
+  }
+  assert.equal(f.windows.size,2);
+});
+test('two last tabs closed together still leave a parked tab, so the window stays',async()=>{
+  const f=fixture(),url='https://example.test/agent';
+  const a=(await f.cmd('create_tab',{agentWindow:true,url})).tab,b=(await f.cmd('create_tab',{agentWindow:true,url:url+'/2'})).tab;
+  await Promise.all([a,b].map(t=>f.cmd('close_tab',{backgroundMode:true,tabId:t.tabId})));
+  assert.deepEqual([...f.tabs.values()].filter(t=>t.windowId===a.windowId).map(t=>t.url),['about:blank#nhd-agent']);
+});
+test('a tab in a window the harness moved away from is still its own: awake, closable; the user tab there is not',async()=>{
+  const f=fixture();
+  const a=(await f.cmd('create_tab',{agentWindow:true,url:'https://example.test/agent'})).tab;
+  Object.assign(f.tabs.get(1),{windowId:a.windowId,active:false});
+  const next=(await f.cmd('create_tab',{agentWindow:true,url:'https://example.test/new'})).tab;
+  assert.notEqual(next.windowId,a.windowId);
+  assert.equal((await f.cmd('list_tabs')).tabs.find(t=>t.tabId===a.tabId).agentWindow,true);
+  assert.equal((await f.api.ensureAgentVisibleIfOwned(a.tabId)).visibilityHold,true);
+  assert.equal(await f.api.ensureAgentVisibleIfOwned(1),null);
+  await f.cmd('close_tab',{backgroundMode:true,tabId:a.tabId});assert.equal(f.tabs.has(a.tabId),false);
+  f.tabs.get(1).active=true;
+  await assert.rejects(f.cmd('close_tab',{backgroundMode:true,tabId:1}),/background_active_host_tab/);
+  // Unless the server vouches for it: opened by the harness, or the user asked to close it.
+  await f.cmd('close_tab',{backgroundMode:true,ownTab:true,tabId:1});assert.equal(f.tabs.has(1),false);
+});
+test('a tab opened by an agent page joins the job; one opened by a user tab does not',async()=>{
+  const f=fixture();
+  const a=(await f.cmd('create_tab',{agentWindow:true,url:'https://example.test/agent'})).tab;
+  const popup={id:50,windowId:a.windowId,url:'https://example.test/p',active:true,incognito:false,openerTabId:a.tabId};
+  f.tabs.set(50,popup);assert.equal(await f.api.adoptOpenedTab({...popup}),true);
+  assert.equal((await f.cmd('create_tab',{agentWindow:true,url:'https://example.test/2'})).tab.windowId,a.windowId);
+  assert.equal(await f.api.adoptOpenedTab({id:51,windowId:1,incognito:false,openerTabId:1}),false);
+  assert.equal(await f.api.adoptOpenedTab({id:52,windowId:a.windowId,incognito:false}),false);
 });

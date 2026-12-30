@@ -78,7 +78,14 @@ test('mở tab và liệt kê tab không xếp sau lệnh đang chạy của tab
 
 test('Tiện ích tự nạp bản mới sau khi lệnh treo hết thời gian, không nạp giữa chừng', async t => {
   const f = extension(t);
-  await f.queue('doc', 'snapshot');
+  await f.queue('go', 'edit_text');
   await f.alarm(); await f.pass(20000); await f.alarm(); assert.equal(f.reloads(), 0, 'còn lệnh đang chạy thì chưa nạp');
   await f.pass(15000); await f.alarm(); assert.equal(f.reloads(), 1);
+});
+
+test('lệnh đọc hết hạn thì lệnh sau được chạy ngay, không chờ thêm 30 giây', async t => {
+  const f = extension(t);
+  await f.queue('doc', 'snapshot'); await f.queue('doc-lai', 'inspect', {}, 41, 60000);
+  await f.pass(4000); assert.deepEqual(f.sent.map(([, id]) => id), ['doc']);
+  await f.pass(1000); await f.pass(100); assert.deepEqual(f.sent.map(([, id]) => id), ['doc', 'doc-lai']);
 });

@@ -12,6 +12,7 @@ export const VI_HINTS: Record<string, string> = {
   ke_toan_doc_chung_tu: "đọc hóa đơn, hóa đơn điện tử xml, chứng từ kế toán, sao kê ngân hàng, phiếu thu, phiếu chi, ủy nhiệm chi, đọc chứng từ, invoice, receipt, bank statement",
   ke_toan_so: "ghi sổ, sổ kế toán, sổ cái, nhật ký chung, sổ quỹ, sổ tiền gửi, cân đối phát sinh, khóa sổ, công nợ, tồn kho, bút toán, kết chuyển, kiểm tra sổ, báo cáo tài chính HTX, ledger, bookkeeping, journal entry",
   fs_recent: "tìm tệp vừa lưu, tệp mới tải, file mới tải về, tệp mới sửa gần đây, recent files, downloaded file",
+  coc_coc_save_as: "hộp Save As, Lưu thành, hỏi chỗ lưu khi tải, tải tệp Chrome, download prompt, save dialog",
   so_loi: "ghi lỗi harness, sổ lỗi, báo lỗi công cụ, lỗi còn mở, lỗi lặp lại, error log, report a bug",
   fs_read: "đọc tệp, đọc file, xem nội dung tệp",
   fs_list: "liệt kê thư mục, xem thư mục có gì",

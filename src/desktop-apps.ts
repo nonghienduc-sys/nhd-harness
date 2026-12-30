@@ -54,7 +54,7 @@ const short = (text: string, max = 80) => text.length > max ? text.slice(0, max)
 
 /** Ứng dụng AI không được điều khiển qua cửa sổ, kèm lối nên đi. So với tên tiến trình. */
 const OFF_LIMITS: Array<[RegExp, string]> = [
-  [/^(?:chrome|msedge|firefox|brave|opera|opera_gx|vivaldi|chromium|iexplore|edge|coccoc|coc coc|browser)$/, "là trình duyệt: dùng openTab(url) hoặc useTab()"],
+  [/^(?:chrome|msedge|firefox|brave|opera|opera_gx|vivaldi|chromium|iexplore|edge|coccoc|coc coc|browser)$/, "là trình duyệt: dùng openTab(url) hoặc useTab(); riêng hộp Save As khi tải tệp thì dùng coc_coc_save_as"],
   [/^(?:claude|chatgpt|codex|antigravity|cursor|windsurf|copilot|gemini|perplexity|grok|code|code - insiders)$/, "có AI làm việc bên trong: chỉ người dùng được bấm vào đó"],
   [/^(?:cmd|powershell|powershell_ise|pwsh|windowsterminal|openconsole|conhost|mintty|putty|kitty|wsl|alacritty|wezterm-gui)$/, "là cửa sổ dòng lệnh: dùng terminal_execute"],
   [/^(?:regedit|mmc|msconfig)$/, "là công cụ chỉnh hệ thống: dùng terminal_execute"],

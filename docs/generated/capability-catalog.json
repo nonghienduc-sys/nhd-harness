@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "version": "0.45.0",
+  "version": "0.46.0",
   "sourceOfTruth": {
     "registration": "src/mcp-registries/*.ts",
     "capabilityPolicy": "src/capability-registry.ts",
     "executionPlan": "src/execution-planner.ts"
   },
-  "toolCount": 179,
+  "toolCount": 180,
   "registryDomains": {
-    "Browser": 30,
+    "Browser": 31,
     "Context": 17,
     "Delegation": 4,
     "Execution": 42,
@@ -18,7 +18,7 @@
     "Self-Evolution": 5
   },
   "groups": {
-    "Browser": 30,
+    "Browser": 31,
     "Context": 10,
     "Desktop": 6,
     "Document": 7,
@@ -39,7 +39,7 @@
     "Workstation": 17
   },
   "permissions": {
-    "browser": 30,
+    "browser": 31,
     "desktop": 6,
     "intake": 2,
     "mixed": 38,
@@ -52,14 +52,14 @@
   },
   "lanes": {
     "background": 103,
-    "either": 61,
+    "either": 62,
     "isolated": 15
   },
   "risks": {
     "destructive": 15,
     "dynamic": 3,
     "mutation": 38,
-    "read-only": 119,
+    "read-only": 120,
     "reversible": 4
   },
   "backgroundLane": {
@@ -471,6 +471,23 @@
       ],
       "annotation": "webNavigation",
       "description": "Click/type by screenshot coordinates, for canvas apps (Canva). op=shot: JPEG whose pixels are the tab's CSS pixels (grid:100 draws labelled lines) + shot_id. Then with that shot_id: click|double_click|right_click|move (x,y), drag (x,y to to_x,to_y), wheel (x,y,delta_y), type (text; x,y optional, clicked first), key ('DELETE','ESCAPE','CTRL+Z', repeat). Runs in the background through the tab debugger, never the real mouse. Each action returns the after image, a new shot_id and so_sanh {doi, thay_doi_pct, vung, gan_diem}: gan_diem false means nothing changed near the point. Never repeat blindly when da_gui is unknown."
+    },
+    {
+      "name": "coc_coc_save_as",
+      "registryDomain": "Browser",
+      "group": "Browser",
+      "permission": "browser",
+      "lane": "either",
+      "risk": "read-only",
+      "mutation": false,
+      "destructive": false,
+      "openWorld": true,
+      "runtimeRequirements": [
+        "browser",
+        "coc-coc-extension"
+      ],
+      "annotation": "webNavigation",
+      "description": "The Windows \"Save As\" box Chrome/Cốc Cốc opens for a download when it asks where to save. list: boxes open now. save: put path in the box whose file name is name; never overwrites. cancel. No mouse, no focus change."
     },
     {
       "name": "coc_coc_save_image",

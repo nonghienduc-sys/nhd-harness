@@ -301,6 +301,7 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait, { plainer = false } =
     return (line) => raw(line).replace(/\b(\d{1,2}):(\d\d)(:\d\d)?\b/g, (all, h, m) => (h * 60 + Number(m) - from + 1440) % 720 <= span ? "#" : all)
       .replace(/\d+(?= ?(giây|phút|sec|min|[sm]\b|(giờ|hours?|hrs?|h) (trước|ago)))/g, "#");
   };
+  const DOWNLOAD = /(^|\s)(tải (xuống|về)|download)(\s|$)/i;
   const click = async (label, { waitText, ms = 15000, within = 5000 } = {}) => {
     const still = ticking(ms), wants = [waitText ?? []].flat(), fits = (line) => wants.some((w) => w instanceof RegExp ? line.search(w) >= 0 : clean(line).normalize("NFC").includes(clean(w).normalize("NFC")));
     const count = (list) => { const n = new Map(); for (const line of list) n.set(still(line), (n.get(still(line)) || 0) + 1); return n; };
@@ -318,7 +319,7 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait, { plainer = false } =
       }
     }
     const told = (r.thong_bao || []).map((x) => x.text), out = { clicked: name, ...(r.thong_bao ? { thong_bao: told } : {}), ...(r.loi_form ? { loi_form: r.loi_form } : {}) };
-    if (!wants.length) return out;
+    if (!wants.length) return DOWNLOAD.test(name) ? { ...out, note: "Tệp tải về nằm trong Downloads. Không thấy thì Chrome đang hỏi chỗ lưu: tools.coc_coc_save_as({op:'list',wait_ms:8000})." } : out;
     if (told.some(fits)) return { ...out, saw: short(told.find(fits), 300) };
     // Chữ chờ có thể đã nằm trên trang từ trước cú bấm: chỉ tin dòng mới có, hoặc khi đã sang trang khác.
     for (const until = Date.now() + ms; ;) {
@@ -336,6 +337,7 @@ export const FORM_BOOTSTRAP = String.raw`((callTool, wait, { plainer = false } =
   const upload = async (path, { method, selector, waitMs = 30000 } = {}) => {
     const r = await callTool("coc_coc_upload_file", { tab_id: t.tabId, path: String(path), wait_preview_ms: waitMs, ...(method ? { method } : {}), ...(selector ? { selector } : {}) });
     if (r.ok) return { uploaded: r.fileName, size: r.size, previews: r.previewCount };
+    if (r.inputs) throw new Error("t.upload: " + r.error + ". " + r.note + " " + JSON.stringify(r.inputs));
     throw new Error("t.upload: " + r.error + ". " + (r.nextStep || (r.error === "preview_not_seen" ? "Tệp có thể đã vào trang: đọc lại trang trước khi tải lần nữa." : "Chưa tải tệp nào.")));
   };
 

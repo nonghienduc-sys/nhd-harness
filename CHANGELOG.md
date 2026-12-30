@@ -1,3 +1,12 @@
+## 0.46.0 (31/12/2026)
+
+Bốn lỗi còn lại trong sổ lỗi, đều quanh Chrome.
+
+- Công cụ mới `coc_coc_save_as`: khi Chrome bật "hỏi chỗ lưu trước khi tải", mỗi lượt tải mở một hộp "Save As" của Windows mà Harness không với tới. Nay xem được hộp nào đang mở, ghi đúng chỗ lưu rồi lưu, hoặc hủy. Chỉ đụng hộp lưu tệp của trình duyệt có đúng tên tệp được nêu, không ghi đè, không dùng chuột hay bàn phím, và chỉ báo xong khi thấy tệp ở đúng chỗ. Cửa sổ trình duyệt vẫn không điều khiển được như trước.
+- Tab do Harness mở nay luôn đóng được. Trước đây khi có tab lạ lọt vào cửa sổ làm việc, Harness sang cửa sổ mới và các tab còn ở cửa sổ cũ bị coi là tab của người dùng: đóng thì báo `background_active_host_tab`, để nền thì ngủ. Tab mà trang tự mở ra cũng được tính cho việc ấy. Tiện ích 0.5.50.
+- Lệnh đọc trang chờ tới 20 giây thay cho 8 giây (đọc thông tin trang 12 giây thay cho 5). Đo lúc máy vừa xuất phim vừa mở sáu trang nhóm: một lượt đọc mất tới 7 giây, sáu lượt hụt hạn cũ. Lệnh đọc hết hạn không còn giữ tab thêm 30 giây.
+- Trang có nhiều ô chọn tệp: báo `file_input_ambiguous` kèm từng ô, chữ ở gần ô và selector riêng của nó, thay cho "không thấy ô chọn tệp". Selector khớp nhiều phần tử mà chỉ một ô dùng được thì dùng ô ấy.
+
 ## 0.45.0 (31/12/2026)
 
 Sổ lỗi chung thành một phần của Harness, và luật chặn thanh toán thôi bắt nhầm.

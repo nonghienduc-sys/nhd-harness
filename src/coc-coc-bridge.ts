@@ -23,6 +23,8 @@ function validNativeTabId(id: number) {
 }
 
 /** First extension build whose agent window stays visible (focus-emulation hold). */
+/** Đọc trang không đổi gì trên trang nên chờ được lâu: lúc máy vừa quét nhóm vừa xuất phim, một lượt đọc mất tới 7 giây (đo 31/12/2026), hạn 8 giây cũ hay hụt. */
+const READ_WAIT_MS = 20_000;
 export const MIN_AGENT_WINDOW_EXTENSION = "0.5.17";
 
 // A search/filter box is a read query, not a message draft, so typing into it never
@@ -834,7 +836,7 @@ export class CocCocBridgeService {
 
   async inspect(query = "", limit = 200, tabId?: number, browser?: string) {
     const tab = this.chooseSpecificTab(tabId, browser);
-    const response = await this.issue(tab.tabId, "inspect", { query: query.slice(0, 500), limit: Math.max(1, Math.min(limit, 500)) }, 8000);
+    const response = await this.issue(tab.tabId, "inspect", { query: query.slice(0, 500), limit: Math.max(1, Math.min(limit, 500)) }, READ_WAIT_MS);
     if (!response.ok) throw new Error(response.error || "Cốc Cốc DOM inspection failed.");
     const raw = response.result as { page?: Record<string, unknown>; controls?: Array<Record<string, unknown>>; total?: number; truncated?: boolean } | undefined;
     const controls = Array.isArray(raw?.controls) ? raw!.controls! : [];
@@ -1056,6 +1058,7 @@ export class CocCocBridgeService {
                   ? "verification_interrupted" as const : undefined
             : undefined;
           return { ok: confirmed, verified: confirmed, previewCount: count, error: reported && !confirmed ? "video_evidence_missing" : error,
+            ...(error === "file_input_ambiguous" ? { choices: { count: Number(result.count) || 0, inputs: Array.isArray(result.inputs) ? result.inputs.slice(0, 6) : [] } } : {}),
             fallbackSafe: result.fallbackSafe === true && !reported && reason === undefined,
             videoAccepted: confirmed && videoEvidence !== undefined, evidence: confirmed ? videoEvidence : undefined, reason };
         } catch (error) {
@@ -1101,7 +1104,7 @@ export class CocCocBridgeService {
       evidence = outcome?.evidence;
       unconfirmedReason = outcome?.reason;
       return verified ? { ok: true, method: actual, verified, previewCount, fileName, size,
-        ...(outcome?.videoAccepted ? { videoAccepted: true, status: "confirmed", evidence } : {}) } : fail(outcome?.error ?? "preview_not_seen");
+        ...(outcome?.videoAccepted ? { videoAccepted: true, status: "confirmed", evidence } : {}) } : { ...fail(outcome?.error ?? "preview_not_seen"), ...(outcome && "choices" in outcome && outcome.choices ? { ...outcome.choices, note: "Trang có nhiều ô chọn tệp nên chưa đính kèm gì. Chọn đúng ô trong inputs (near: chữ ở gần ô) rồi gọi lại với selector của ô đó." } : {}) };
     } finally {
       this.clearTabSelectors(tabId);
       try { this.store.audit("coc_coc_upload_file", verified ? "success" : "failure", { tabId, fileName, size, method: actual, verified, previewCount, evidence: evidence ?? null, reason: unconfirmedReason ?? null, taskRunId: effectiveTaskRunId ?? null }); }
@@ -1228,7 +1231,7 @@ export class CocCocBridgeService {
 
   async pageInfo(tabId?: number, browser?: string) {
     const tab = this.chooseSpecificTab(tabId, browser);
-    const response = await this.issue(tab.tabId, "page_info", {}, 5000);
+    const response = await this.issue(tab.tabId, "page_info", {}, 12_000);
     if (!response.ok) throw new Error(response.error || "Cốc Cốc page inspection failed.");
     return this.agentPageInfo(response.result, tab);
   }
@@ -1236,7 +1239,7 @@ export class CocCocBridgeService {
   async snapshot(tabId?: number, maxChars = 50_000, browser?: string, from = 0) {
     const tab = this.chooseSpecificTab(tabId, browser);
     const boundedMax = Math.max(1_000, Math.min(maxChars, 100_000));
-    const response = await this.issue(tab.tabId, "snapshot", { maxChars: boundedMax, ...(from > 0 ? { from: Math.floor(from) } : {}) }, 10_000);
+    const response = await this.issue(tab.tabId, "snapshot", { maxChars: boundedMax, ...(from > 0 ? { from: Math.floor(from) } : {}) }, READ_WAIT_MS);
     if (!response.ok) throw new Error(response.error || "Cốc Cốc page snapshot failed.");
     this.store.audit("coc_coc_snapshot", "success", { tabId: tab.tabId, url: tab.url, maxChars: boundedMax });
     const raw = response.result as Record<string, unknown> | undefined;
@@ -1707,7 +1710,7 @@ export class CocCocBridgeService {
     }
     try {
       const actionMap: Record<string, string> = { open: "create_tab", activate: "activate_tab", navigate: "navigate_tab", reload: "reload_tab", back: "back_tab", forward: "forward_tab", close: "close_tab" };
-      const send = () => this.issueTransport("browser_command", { action: actionMap[input.action], tabId: existing ? existing.native : undefined, url: input.url, active: input.active === true, ...(input.agentWindow === true ? { agentWindow: true } : {}), ...(input.backgroundMode === true ? { backgroundMode: true } : {}), ...(input.acceptDialog === true ? { acceptDialog: true } : {}) }, 10_000, targetBrowser);
+      const send = () => this.issueTransport("browser_command", { action: actionMap[input.action], tabId: existing ? existing.native : undefined, url: input.url, active: input.active === true, ...(input.agentWindow === true ? { agentWindow: true } : {}), ...(input.backgroundMode === true ? { backgroundMode: true } : {}), ...(existing && (this.tabOwners.openedByHarness(existing.global) || (input.action === "close" && input.allowUserTab === true)) ? { ownTab: true } : {}), ...(input.acceptDialog === true ? { acceptDialog: true } : {}) }, 10_000, targetBrowser);
       const response = existing && input.action === "close" ? await this.closeAndRecheck(send, existing.global, targetBrowser) : await send();
       if (!response.ok) throw new Error(response.error || `Cốc Cốc tab ${input.action} failed.`);
       if (existing && input.action === "close") this.tabOwners.release(existing.global);
@@ -2067,7 +2070,7 @@ export class CocCocBridgeService {
     const queries = descriptor ? [descriptor.name || descriptor.role || descriptor.tag] : ["textbox", "textarea", ""];
     const found = new Map<string, { text: string; distance: number }>();
     for (const query of queries) {
-      const response = await this.issue(tabId, "inspect", { query: String(query ?? "").slice(0, 500), limit: 500 }, 8000);
+      const response = await this.issue(tabId, "inspect", { query: String(query ?? "").slice(0, 500), limit: 500 }, READ_WAIT_MS);
       if (!response.ok) throw new Error(response.error || "Cốc Cốc DOM inspection failed.");
       const controls = Array.isArray((response.result as { controls?: unknown[] } | undefined)?.controls) ? (response.result as { controls: Array<Record<string, unknown>> }).controls : [];
       for (const item of controls) {
