@@ -7,6 +7,7 @@ import { DEFAULT_TOOL_CATALOG_CORE_TOOLS, type ToolCatalogSettings } from "./too
 import { DEFAULT_CONTEXT_DIET, type ContextDietSettings } from "./context-diet.js";
 import { DEFAULT_COMPOSER_DRAFT_GUARD, type ComposerDraftGuardSettings } from "./composer-draft-guard.js";
 import type { ClientProfileSettings } from "./client-profile.js";
+import { resolveWarmShell, type WarmShellSettings } from "./warm-powershell.js";
 import { resolveMachine, type MachineSettings } from "./machine.js";
 import { DEFAULT_LONG_MEMORY, resolveLongMemory, type LongMemorySettings } from "./long-memory.js";
 
@@ -55,6 +56,8 @@ export type AppConfig = {
   longMemory?: LongMemorySettings;
   /** 0.46.1: máy này là laptop hay máy bàn, và câu dặn riêng của nó. */
   machine?: MachineSettings;
+  /** 0.47.0: số PowerShell mở sẵn chờ lệnh; 0 là tắt. */
+  warmShell?: WarmShellSettings;
   composerDraftGuard?: ComposerDraftGuardSettings;
   accessMode?: AccessModeSettings;
   codeOnly?: CodeOnlySettings;
@@ -184,6 +187,7 @@ export function loadConfig(): AppConfig {
   if (!Array.isArray(config.tokenStages)) config.tokenStages = [];
   config.longMemory = resolveLongMemory(config.longMemory);
   config.machine = resolveMachine(config.machine);
+  config.warmShell = resolveWarmShell(config.warmShell);
   const projectCloudflared = resolve(process.cwd(), "runtime", "cloudflared.exe");
   const configuredCloudflared = String(config.cloudflaredPath ?? "");
   if (existsSync(projectCloudflared) && !existsSync(configuredCloudflared)) config.cloudflaredPath = projectCloudflared;

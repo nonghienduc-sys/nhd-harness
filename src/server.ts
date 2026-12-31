@@ -60,6 +60,7 @@ import { IsolatedAgentService } from "./isolated-agent.js";
 import { RuntimeIdentityService } from "./runtime-identity.js";
 import { RuntimeLifecycleService } from "./runtime-lifecycle.js";
 import { BackgroundTurboService } from "./background-turbo.js";
+import { resolveWarmShell } from "./warm-powershell.js";
 import { HealthSnapshotService } from "./health-snapshot.js";
 import { PlanStateService } from "./plan-state.js";
 import { HarnessConnectionService, type HarnessTransport } from "./harness-connections.js";
@@ -105,6 +106,7 @@ const governor = new ToolGovernorService({
 });
 const backgroundTurbo = new BackgroundTurboService(store, files, workspaceMemory);
 terminal.attachBackgroundTurbo(backgroundTurbo);
+terminal.startWarmShells();
 void backgroundTurbo.prewarm().catch((error) => console.error("Background Turbo prewarm failed:", error));
 const chatHealth = new ChatHealthService({ dataDir: config.dataDir });
 const responseSpeed = new ResponseSpeedStore(resolve(config.projectWorkspaceRoot, "Model Benchmark MCP", "ChatGPT Plus UI"));
@@ -567,7 +569,7 @@ app.get("/api/health", async (_request, response) => {
   });
 });
 app.get("/api/execution-lanes/status", (_request, response) => response.json(executionLanes.status(isolatedAgent.status())));
-app.get("/api/background-turbo/status", (_request, response) => response.json(backgroundTurbo.status()));
+app.get("/api/background-turbo/status", (_request, response) => response.json({ ...backgroundTurbo.status(), warmShells: terminal.warmShellStatus() }));
 app.get("/api/isolated-agent/status", (_request, response) => response.json(isolatedAgent.status()));
 app.post("/api/isolated-agent/start", async (request, response) => { try { if (config.emergencyStop) return response.status(409).json({ error:"Emergency Stop is active." }); response.json(await isolatedAgent.start({ memoryMb: request.body?.memoryMb, timeoutMs: request.body?.timeoutMs })); } catch(error){ response.status(409).json({ error:error instanceof Error ? error.message : String(error) }); } });
 app.post("/api/isolated-agent/stop", async (_request, response) => { try { response.json(await isolatedAgent.stop()); } catch(error){ response.status(409).json({ error:error instanceof Error ? error.message : String(error) }); } });
@@ -929,6 +931,9 @@ app.patch("/api/config", (request, response) => {
   // v0.45.0: where the shared Harness error log lives; takes effect on the next call.
   // v0.46.1: which computer this is (kind, note); shown to every AI, takes effect on the next call.
   if (request.body?.machine && typeof request.body.machine === "object" && !Array.isArray(request.body.machine)) config.machine = resolveMachine({ ...(config.machine ?? {}), ...request.body.machine });
+  // v0.47.0: how many PowerShell processes wait ready (warmShell.spare, 0 = off); takes effect at once.
+  if (request.body?.warmShell && typeof request.body.warmShell === "object" && !Array.isArray(request.body.warmShell)) config.warmShell = resolveWarmShell({ ...(config.warmShell ?? {}), ...request.body.warmShell });
+  terminal.refreshWarmShells();
   if (typeof request.body?.errorLogPath === "string") config.errorLogPath = request.body.errorLogPath.trim() ? files.resolvePath(request.body.errorLogPath.trim()) : "";
   if (typeof request.body?.openAiSecureTunnelProfile === "string" && request.body.openAiSecureTunnelProfile.trim()) config.openAiSecureTunnelProfile = request.body.openAiSecureTunnelProfile.trim().slice(0,120);
   if (typeof request.body?.openAiTunnelClientPath === "string" && request.body.openAiTunnelClientPath.trim()) config.openAiTunnelClientPath = resolve(request.body.openAiTunnelClientPath.trim());
@@ -948,6 +953,7 @@ app.patch("/api/skills/:id", (request, response) => {
 });
 app.post("/api/emergency", async (request, response) => {
   config.emergencyStop = request.body?.enabled !== false;
+  terminal.refreshWarmShells();
   if (config.emergencyStop) {
     config.tunnelEnabled = false;
     config.openAiSecureTunnelEnabled = false;

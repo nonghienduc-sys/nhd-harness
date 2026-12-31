@@ -24,6 +24,8 @@ async function start(name, options = {}) {
   writeFileSync(join(data, 'config.json'), JSON.stringify({
     roots: [root], writeEnabled: false, terminalEnabled: false, screenEnabled: false,
     desktopEnabled: false, browserEnabled: false, visualDesktopEnabled: false, intakeEnabled: false,
+    // The kind of computer is asked from Windows after start: fixed here, or two servers may describe it differently.
+    machine: { kind: 'laptop' },
     localHarnessEnabled: true, localHarnessPort: localPort, ...options
   }));
   const child = spawn(process.execPath, [join(root, 'dist/server.js')], {

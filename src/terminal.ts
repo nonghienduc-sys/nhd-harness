@@ -1,5 +1,5 @@
 import { isOpenAccess } from "./access-mode.js";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { isAbsolute as isAbsolutePath, resolve as resolvePath } from "node:path";
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
@@ -11,6 +11,7 @@ import { assessTerminalRisk, RiskAssessment } from "./risk-policy.js";
 import { TaskAuthorizationService } from "./task-authorization.js";
 import { BackgroundTurboService, isTurboSafePowerShell } from "./background-turbo.js";
 import { cleanWordProcesses, createWordProcessProvider, nativeWordProcessProvider, wordCleanupEnabled, type WordProcessProvider, type WordProcessInfo } from "./word-cleanup.js";
+import { fitsWarmShell, resolveWarmShell, WarmPowerShellPool } from "./warm-powershell.js";
 import { receiptStaleWarnings } from "./receipt-write.js";
 import { assertPaymentAction } from "./payment-policy.js";
 import { scratchRootFor, terminalFileRuleViolation } from "./housekeeping.js";
@@ -43,6 +44,8 @@ export function unwrapNestedPowerShell(command: string): string | null {
   if (inner.replace(/\x60[\s\S]|""/g, "").includes('"')) return null;
   return inner.replace(/""|\x60(["$\x60])/g, (_all: string, ch?: string) => ch ?? '"');
 }
+/** How long a process started ahead of time may take to begin the command before a new one takes over. */
+const WARM_BEGIN_MS = 15_000;
 const CODE_RUN_ADVICE = "Read-only file inspection: prefer one code_run (tools.fs_list/fs_read/fs_search), no preview/token needed.";
 const READ_ONLY_CMDLETS = new Set(["get-childitem","gci","ls","dir","get-content","gc","cat","type","select-string","sls","measure-object","measure","sort-object","sort","select-object","select","where-object","where","?","foreach-object","foreach","%","format-table","ft","format-list","fl","group-object","group","test-path","get-item","gi","resolve-path","split-path","join-path","out-string","get-filehash","convertto-json","write-output","echo"]);
 export function isReadOnlyFileInspection(command: string): boolean {
@@ -111,6 +114,8 @@ export class TerminalService {
   private readonly wordMonitoringEnabled: boolean;
   private readonly taskAuthorizations?: TaskAuthorizationService;
   private backgroundTurbo?: BackgroundTurboService;
+  private warmShells?: WarmPowerShellPool;
+  private readonly cancelledRuns = new Set<string>();
 
   constructor(readonly config: AppConfig, readonly store: Store, readonly files: FileService, options: TerminalServiceOptions = {}, taskAuthorizations?: TaskAuthorizationService) {
     this.maxConcurrentRuns = Math.min(Math.max(Math.trunc(options.maxConcurrentRuns ?? 3), 1), 16);
@@ -128,6 +133,16 @@ export class TerminalService {
     this.backgroundTurbo = service;
     if (this.wordProcessProvider === nativeWordProcessProvider) this.wordProcessProvider = createWordProcessProvider(() => service.wordPids());
   }
+
+  /** v0.47.0: keep a PowerShell process ready. Only the server calls this; tests and tools that build a TerminalService do not. */
+  startWarmShells(root?: string) {
+    if (process.platform !== "win32" || this.warmShells) return;
+    this.warmShells = new WarmPowerShellPool({ settings: () => resolveWarmShell(this.config.terminalEnabled && !this.config.emergencyStop ? this.config.warmShell : { spare: 0 }), env: () => this.safeEnvironment(), cwd: this.config.dataDir, root });
+    this.refreshWarmShells();
+  }
+  refreshWarmShells() { try { this.warmShells?.fill(); } catch (error) { console.error("Warm PowerShell failed to start:", error); } }
+  stopWarmShells() { this.warmShells?.stop(); }
+  warmShellStatus() { return this.warmShells?.status() ?? null; }
 
   /**
    * v0.41.0: a command over the limit waits its turn instead of failing at once. Promise.all over
@@ -307,13 +322,9 @@ export class TerminalService {
       this.store.audit("terminal_execute", Number(result.code) === 0 && !result.timedOut ? "success" : "error", { actionId, cwd, taskRunId: taskRunId || null, command: redact(command), ...result });
       return result;
     }
-    const result = await new Promise<Record<string, unknown>>((resolvePromise) => {
-      const standaloneScriptPath = pending.payload.standaloneScriptPath == null ? null : String(pending.payload.standaloneScriptPath);
-      const child = this.spawnProcess("powershell.exe", this.powerShellArgs(command, cwd, standaloneScriptPath), {
-        cwd,
-        windowsHide: true,
-        env: this.safeEnvironment(executionEnvironment),
-      });
+    const standaloneScriptPath = pending.payload.standaloneScriptPath == null ? null : String(pending.payload.standaloneScriptPath);
+    const body = this.powerShellBody(command, cwd, standaloneScriptPath);
+    const runIn = (child: ChildProcessWithoutNullStreams, mark = "") => new Promise<Record<string, unknown>>((resolvePromise) => {
       this.running.set(id, { pid: child.pid ?? -1, startedAt });
       releaseSlot();
       // Ghi từng dòng trọn vẹn để bộ che bí mật nhìn thấy cả dòng, không phải nửa dòng.
@@ -340,7 +351,22 @@ export class TerminalService {
         if (next.length > maxOutput) { truncated = true; return next.slice(0, maxOutput); }
         return next;
       };
-      child.stdout.on("data", (chunk: Buffer) => { const text = decoders.out.write(chunk); logLines(text); stdout = append(stdout, text); });
+      // A process started ahead of time prints its mark right before the command; until then nothing has run.
+      let begun = !mark;
+      let head = "";
+      const beginTimer = mark ? setTimeout(() => { if (!begun) child.kill(); }, WARM_BEGIN_MS) : null;
+      child.stdout.on("data", (chunk: Buffer) => {
+        let text = decoders.out.write(chunk);
+        if (!begun) {
+          head += text;
+          const at = head.indexOf(mark);
+          if (at < 0) return;
+          begun = true;
+          if (beginTimer) clearTimeout(beginTimer);
+          text = head.slice(at + mark.length);
+        }
+        logLines(text); stdout = append(stdout, text);
+      });
       child.stderr.on("data", (chunk: Buffer) => { stderr = append(stderr, decoders.err.write(chunk)); });
       if (child.pid) script?.started?.({ run_id: id, pid: child.pid });
       let timedOut = false;
@@ -351,6 +377,7 @@ export class TerminalService {
         if (timeoutTimer) clearTimeout(timeoutTimer);
         if (exitGraceTimer) clearTimeout(exitGraceTimer);
         if (forceTimer) clearTimeout(forceTimer);
+        if (beginTimer) clearTimeout(beginTimer);
         this.running.delete(id);
         if (script?.log) {
           logLines(decoders.out.end(), true);
@@ -362,7 +389,7 @@ export class TerminalService {
         // a terminal concurrency slot indefinitely.
         try { child.stdout.destroy(); } catch {}
         try { child.stderr.destroy(); } catch {}
-        resolvePromise({ runId: id, pid: child.pid, startedAt, completedAt: nowIso(), timedOut, truncated, stdout: redact(stdout), stderr: redact(cleanPowerShellStderr(stderr)), ...payload });
+        resolvePromise({ runId: id, pid: child.pid, startedAt, completedAt: nowIso(), timedOut, truncated, stdout: redact(stdout), stderr: redact(cleanPowerShellStderr(stderr)), ...payload, ...(mark ? { warm: true, begun } : {}) });
       };
 
       timeoutTimer = setTimeout(() => {
@@ -381,6 +408,16 @@ export class TerminalService {
       child.once("close", (code, signal) => finish({ code, signal }));
       child.once("error", (error) => finish({ code: -1, signal: null, error: error.message }));
     });
+    const startNew = () => this.spawnProcess("powershell.exe", this.powerShellArgs(body), { cwd, windowsHide: true, env: this.safeEnvironment(executionEnvironment) });
+    const warm = !script && Object.keys(executionEnvironment).length === 0 && fitsWarmShell(body) ? this.warmShells?.run(body, cwd) : null;
+    let result = warm ? await runIn(warm.child, warm.mark) : await runIn(startNew());
+    // The command never ran (a syntax error, or the process died while starting): run it the ordinary way, once.
+    if (warm && !result.begun && !result.timedOut && !this.cancelledRuns.has(id)) {
+      this.warmShells!.metrics.returned += 1;
+      result = await runIn(startNew());
+    }
+    this.cancelledRuns.delete(id);
+    delete result.begun;
     const officeMutationHint = Number(result.code) === 0 ? this.detectOfficeMutation(command, cwd) : null;
     if (officeMutationHint) (result as Record<string, unknown>).officeMutationHint = officeMutationHint;
     this.store.audit("terminal_execute", Number(result.code) === 0 ? "success" : "error", { actionId, cwd, taskRunId: taskRunId || null, command: redact(command), officeMutationHint, ...result });
@@ -459,7 +496,7 @@ export class TerminalService {
    * v0.41.2: always -Command. The command line is UTF-16, so Vietnamese survives as it is. Windows holds back a process
    * whose -EncodedCommand it has not seen before for 2 to 5 s, and spawn() holds all of Harness for that long.
    */
-  private powerShellArgs(command: string, cwd: string, standaloneScriptPath: string | null): string[] {
+  private powerShellBody(command: string, cwd: string, standaloneScriptPath: string | null): string {
     let body = command;
     if (standaloneScriptPath) {
       const resolved = this.files.resolvePath(isAbsolutePath(standaloneScriptPath) ? standaloneScriptPath : resolvePath(cwd, standaloneScriptPath));
@@ -467,6 +504,10 @@ export class TerminalService {
       assertPaymentAction(body, "command");
       this.assertPowerShellPolicy(body);
     }
+    return body;
+  }
+
+  private powerShellArgs(body: string): string[] {
     return ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-Command", UTF8_PREAMBLE + body];
   }
 
@@ -475,6 +516,7 @@ export class TerminalService {
     const running = this.running.get(runId);
     if (!running) throw new Error("Run is not active.");
     const pid = running.pid;
+    this.cancelledRuns.add(runId);
     const killer = spawn("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true });
     let checked = false;
     const reconcile = (taskkillCode: number | null) => {

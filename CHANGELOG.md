@@ -1,3 +1,13 @@
+## 0.47.0 (01/01/2027)
+
+Một PowerShell được mở sẵn để chờ lệnh.
+
+- Trước đây mỗi lệnh `terminal_execute` phải đợi Windows khởi động một `powershell.exe` mới rồi mới chạy. Nay một tiến trình được mở sẵn; lệnh tới thì chạy ngay, và một tiến trình khác được mở để chờ lệnh sau. Lệnh nhiều dòng cũng dùng được.
+- Mỗi tiến trình chỉ chạy đúng một lệnh rồi tắt: biến, thư mục đang đứng hay chỗ treo không lẫn sang lệnh sau. Chương trình đọc bàn phím nhận ngay "hết dữ liệu" thay vì chờ tới hết giờ.
+- Chưa có tiến trình nào sẵn, lệnh sai cú pháp, hay tiến trình chết trước khi chạy lệnh thì chạy theo cách cũ. Lệnh đã bắt đầu chạy thì không bao giờ được chạy lại.
+- Luật chặn, giới hạn giờ, hủy lệnh và nhật ký giữ nguyên. `ps_script_run` và lệnh có biến môi trường riêng vẫn mở tiến trình mới.
+- Công tắc: `warmShell.spare` (PATCH /api/config, 0 đến 3, mặc định 1, 0 là tắt), có tác dụng ngay. RAM trống dưới 600 MB thì không mở sẵn. Xem số lần dùng ở `/api/background-turbo/status`.
+
 ## 0.46.1 (31/12/2026)
 
 Mỗi bản Harness nói rõ nó nằm trên máy nào.
