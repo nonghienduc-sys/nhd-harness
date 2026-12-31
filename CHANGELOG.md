@@ -1,3 +1,12 @@
+## 0.46.1 (31/12/2026)
+
+Mỗi bản Harness nói rõ nó nằm trên máy nào.
+
+- Khi người dùng cắm Harness của hai máy, bản nào cũng tự nhận là "máy Windows của người dùng", nên AI đã in và cài lại driver trên laptop trong khi máy in cắm ở máy bàn. Nay câu đầu mô tả `code_run`, câu đầu hướng dẫn, mô tả và kết quả `brain_start` đều nêu loại máy (laptop hay máy bàn) và tên máy, kèm lời dặn: việc của máy khác thì dùng connector của máy đó, chưa rõ máy nào thì đừng in, cài hay gỡ.
+- Loại máy tự nhận từ Windows ở lần chạy đầu. Câu dặn riêng, ví dụ máy in nằm ở máy nào, đặt ở `machine.note` (PATCH /api/config), có tác dụng ngay ở lượt sau.
+- Máy in tắt hoặc không có thì báo luôn vừa hỏi trên máy nào và nhắc đừng cài lại driver khi chưa rõ máy.
+- `device_commit_files` ghi vào máy đang mở ứng dụng Claude, có thể không phải máy của Harness: hướng dẫn nay nhắc xem `get_device_info` trước.
+
 ## 0.46.0 (31/12/2026)
 
 Bốn lỗi còn lại trong sổ lỗi, đều quanh Chrome.

@@ -71,6 +71,7 @@ import { registerDocTools } from "./mcp-registries/doc-tools.js";
 import { registerDeviceTools } from "./mcp-registries/device-tools.js";
 import { registerWebTools } from "./mcp-registries/web-tools.js";
 import { registerKeToanTools } from "./mcp-registries/ke-toan-tools.js";
+import { machineLead } from "./machine.js";
 import { codeOnlyActive, codeOnlyDenial, codeOnlyExposed, codeOnlyTools } from "./code-only.js";
 import { registerLessonTools } from "./mcp-registries/lesson-tools.js";
 import { registerPlaybookTools } from "./mcp-registries/playbook-tools.js";
@@ -331,7 +332,7 @@ export function createWorkstationMcp(runtimeContext: WorkstationRuntime, request
     protocol.setRequestHandler(ListToolsRequestSchema, async (request: any, extra: any) => {
       const listed = await originalList(request, extra);
       const full = listed.tools.map(omitAdvertisedSchema);
-      if (codeOnlyNow(currentClientName())) return { ...listed, tools: codeOnlyTools(full, config.codeOnly) };
+      if (codeOnlyNow(currentClientName())) return { ...listed, tools: codeOnlyTools(full, config.codeOnly, machineLead(config)) };
       return { ...listed, tools: catalogActive() ? full.map((tool: any) => catalogueTool(tool, coreTools)) : full };
     });
   }

@@ -1,4 +1,5 @@
 import "./no-asar.js";
+import { detectMachineKind, resolveMachine } from "./machine.js";
 import { DEFAULT_CODE_ONLY, codeOnlyActive, codeOnlyExposed } from "./code-only.js";
 import { readVideoQueue } from "./video-queue.js";
 import { findBrowserProfile, cachedProfileSettings } from "./browser-profiles.js";
@@ -190,6 +191,7 @@ const healthSnapshot = new HealthSnapshotService(async () => {
   return null;
 } });
 healthSnapshot.start();
+if (!config.machine?.kind) void detectMachineKind().then(kind => { if (kind) { config.machine = { ...resolveMachine(config.machine), kind }; saveConfig(config); } });
 const longMemory = new LongMemory(() => resolveLongMemory(config.longMemory), () => config.knowledgeLocalDir, jobTrail(store.db, () => { const files = recentFilesInstance(); return files ? (from, to, limit) => files.between(from, to, limit) : undefined; }));
 // Đọc sẵn khi máy đã khởi động xong, để lượt brain_start đầu tiên không phải chờ.
 setTimeout(() => { void longMemory.refresh(); }, 20_000).unref();
@@ -925,6 +927,8 @@ app.patch("/api/config", (request, response) => {
   // v0.30.0: where the browser profile names live (an ordinary file the AIs may edit).
   if (typeof request.body?.browserProfileAliasesPath === "string") config.browserProfileAliasesPath = request.body.browserProfileAliasesPath.trim() ? resolve(request.body.browserProfileAliasesPath.trim()) : "";
   // v0.45.0: where the shared Harness error log lives; takes effect on the next call.
+  // v0.46.1: which computer this is (kind, note); shown to every AI, takes effect on the next call.
+  if (request.body?.machine && typeof request.body.machine === "object" && !Array.isArray(request.body.machine)) config.machine = resolveMachine({ ...(config.machine ?? {}), ...request.body.machine });
   if (typeof request.body?.errorLogPath === "string") config.errorLogPath = request.body.errorLogPath.trim() ? files.resolvePath(request.body.errorLogPath.trim()) : "";
   if (typeof request.body?.openAiSecureTunnelProfile === "string" && request.body.openAiSecureTunnelProfile.trim()) config.openAiSecureTunnelProfile = request.body.openAiSecureTunnelProfile.trim().slice(0,120);
   if (typeof request.body?.openAiTunnelClientPath === "string" && request.body.openAiTunnelClientPath.trim()) config.openAiTunnelClientPath = resolve(request.body.openAiTunnelClientPath.trim());

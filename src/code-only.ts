@@ -1,4 +1,5 @@
 import { isOpenAccess, type AccessModeSettings } from "./access-mode.js";
+import { machineLead } from "./machine.js";
 
 /**
  * Code-only mode: AI clients see code_run plus a few one-step reads. Every other
@@ -61,12 +62,12 @@ export function codeOnlyIndex(names: readonly string[], maxChars = MAX_INDEX_CHA
   return text;
 }
 
-export function codeOnlyTools<T extends { name: string; description?: string }>(tools: T[], settings?: CodeOnlySettings): T[] {
+export function codeOnlyTools<T extends { name: string; description?: string }>(tools: T[], settings?: CodeOnlySettings, lead = machineLead({})): T[] {
   const exposed = codeOnlyExposed(settings);
   const inner = tools.filter(tool => !exposed.has(tool.name)).map(tool => tool.name);
   return tools.filter(tool => exposed.has(tool.name)).map(tool => {
     if (tool.name === "code_run") return { ...tool, description:
-      "The only way to the user's Windows PC: files, terminal, Office, PDF, web, Chrome, Windows apps. " + (tool.description ?? "") };
+      lead + (tool.description ?? "") };
     if (tool.name === "tool_describe") {
       const head = "Parameters and results of the NHD tools that the code_run description does not show. Call them inside code_run: ";
       return { ...tool, description: head + codeOnlyIndex(inner, MAX_INDEX_CHARS - head.length) };

@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { isOpenAccess } from "./access-mode.js";
 import { DocToolError } from "./doc-python.js";
 import { isReleaseProtectedPath, isSystemProtectedPath, missingPath } from "./files.js";
+import { machineNameVi, machineNote } from "./machine.js";
 import { DuplexPrinter, type RunPrinter } from "./print-duplex.js";
 import { runPython } from "./python-run.js";
 import { openPublicUrl } from "./web-read.js";
@@ -35,7 +36,7 @@ const isDownloaded = (path: string) => {
 export class DeviceTools {
   readonly printer: DuplexPrinter;
   constructor(private config: AppConfig, private files: Files, private terminal: Pick<TerminalService, "runScript">, private deps: Deps = {}) {
-    this.printer = new DuplexPrinter(config.dataDir, deps.runPrinter, config.documentTemplateTools?.python);
+    this.printer = new DuplexPrinter(config.dataDir, deps.runPrinter, config.documentTemplateTools?.python, () => [machineNameVi(config), machineNote(config)].filter(Boolean).join(". ").replace(/\.$/, ""));
   }
 
   get inboxDir() { return join(dirname(tempRoot(this.config)), "_nhd_inbox"); }

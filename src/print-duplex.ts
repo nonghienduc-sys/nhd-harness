@@ -76,7 +76,7 @@ const defaultPrinter: RunPrinter = request => new Promise((done, fail) => execFi
 
 export class DuplexPrinter {
   private readonly busy = new Set<string>();
-  constructor(private readonly dataDir: string, private readonly run: RunPrinter = defaultPrinter, private readonly python?: string) {}
+  constructor(private readonly dataDir: string, private readonly run: RunPrinter = defaultPrinter, private readonly python?: string, private readonly where: () => string = () => "") {}
 
   private get dir() { return join(this.dataDir, "print-plans"); }
 
@@ -95,8 +95,14 @@ export class DuplexPrinter {
 
   private async ask(request: Record<string, unknown>) {
     const { ok, error_code, detail, ...rest } = await this.run(request);
-    if (!ok) throw new DocToolError(error_code ?? "PRINTER_FAILED", MESSAGES[error_code] ?? detail ?? "Máy in báo lỗi.", rest);
+    if (!ok) throw new DocToolError(error_code ?? "PRINTER_FAILED", (MESSAGES[error_code] ?? detail ?? "Máy in báo lỗi.") + this.elsewhere(error_code), rest);
     return rest;
+  }
+
+  /** Máy in vắng mặt thường là do hỏi nhầm máy, không phải do driver. */
+  private elsewhere(code?: string) {
+    const here = this.where();
+    return here && (code === "PRINTER_OFFLINE" || code === "PRINTER_NOT_FOUND") ? ` Vừa hỏi trên ${here}. Hỏi người dùng máy in đang cắm ở máy nào, cắm ở máy khác thì in bằng connector của máy đó. Đừng cài lại driver khi chưa rõ.` : "";
   }
 
   async plan(input: { path: string; printer?: string; mode?: DuplexMode; copies?: number; test_sheets?: number }) {

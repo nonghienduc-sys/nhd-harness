@@ -273,7 +273,7 @@ class View {
 
   /** brain_start: bản JSON lặp danh sách ứng viên hai lần, kèm điểm số và nhiều trường rỗng. */
   private brain(v: Row): string {
-    const { luat_nen, ung_vien, quy_trinh, memory, tri_nho, buoc_tiep_theo: _next, can_hoi_lai: _ask, quy_trinh_khac, ...rest } = v;
+    const { may_nay, luat_nen, ung_vien, quy_trinh, memory, tri_nho, buoc_tiep_theo: _next, can_hoi_lai: _ask, quy_trinh_khac, ...rest } = v;
     const best = isObject(quy_trinh) ? quy_trinh : null, flat = (x: unknown) => String(x ?? "").replace(/\s+/g, " ").trim();
     const steps = Array.isArray(best?.buoc) ? best.buoc.map((b: Row, i) => `${b?.so ?? i + 1}. ${flat(b?.viec)}${Array.isArray(b?.cong) && b.cong.length ? ` [cổng: ${b.cong.join(", ")}]` : ""}`) : [];
     const others = (ung_vien as Row[]).filter(x => x?.id !== best?.id).map(x => `- ${x.id}: ${flat(x.ten)}${x.khi_nao ? `. ${flat(x.khi_nao)}` : ""}`);
@@ -284,6 +284,7 @@ class View {
     const recalled = Array.isArray(tri_nho) ? (tri_nho as Row[]).map(m => `- ${[m.id, m.date, m.source, m.title, m.text].map(flat).filter(Boolean).join(" | ")}`) : [];
     const more = Object.fromEntries(Object.entries(rest).filter(([, x]) => x !== null && x !== undefined && x !== "" && !(isNested(x) && !Object.keys(x).length)));
     return [
+      may_nay ? `MÁY: ${flat(may_nay)}` : "",
       unixLines(String(luat_nen)).trim(),
       best ? [`QUY TRÌNH GẦN NHẤT: ${flat(best.ten)} (${best.id}). Đúng việc thì làm theo từng bước, giữ cổng và xác nhận bắt buộc; không đúng việc thì bỏ qua.`,
         ...steps, ...(best.ghi_chu ? [`Ghi chú: ${flat(best.ghi_chu)}`] : []), ...(others.length ? [`Gần giống: ${(ung_vien as Row[]).filter(x => x?.id !== best.id).map(x => x.id).join(", ")}`] : [])].join("\n")

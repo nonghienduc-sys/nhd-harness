@@ -7,6 +7,7 @@ import { DEFAULT_TOOL_CATALOG_CORE_TOOLS, type ToolCatalogSettings } from "./too
 import { DEFAULT_CONTEXT_DIET, type ContextDietSettings } from "./context-diet.js";
 import { DEFAULT_COMPOSER_DRAFT_GUARD, type ComposerDraftGuardSettings } from "./composer-draft-guard.js";
 import type { ClientProfileSettings } from "./client-profile.js";
+import { resolveMachine, type MachineSettings } from "./machine.js";
 import { DEFAULT_LONG_MEMORY, resolveLongMemory, type LongMemorySettings } from "./long-memory.js";
 
 export type AppConfig = {
@@ -52,6 +53,8 @@ export type AppConfig = {
   contextDiet?: ContextDietSettings;
   /** 0.43.0: tệp nào là trí nhớ dài hạn, và công tắc quay về cách nhớ cũ. */
   longMemory?: LongMemorySettings;
+  /** 0.46.1: máy này là laptop hay máy bàn, và câu dặn riêng của nó. */
+  machine?: MachineSettings;
   composerDraftGuard?: ComposerDraftGuardSettings;
   accessMode?: AccessModeSettings;
   codeOnly?: CodeOnlySettings;
@@ -180,6 +183,7 @@ export function loadConfig(): AppConfig {
   if (typeof config.browserProfileAliasesPath !== "string") config.browserProfileAliasesPath = "";
   if (!Array.isArray(config.tokenStages)) config.tokenStages = [];
   config.longMemory = resolveLongMemory(config.longMemory);
+  config.machine = resolveMachine(config.machine);
   const projectCloudflared = resolve(process.cwd(), "runtime", "cloudflared.exe");
   const configuredCloudflared = String(config.cloudflaredPath ?? "");
   if (existsSync(projectCloudflared) && !existsSync(configuredCloudflared)) config.cloudflaredPath = projectCloudflared;

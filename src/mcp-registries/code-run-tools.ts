@@ -7,6 +7,7 @@ import { repairToolArgs } from "../code-run-args.js";
 import { paramNames, useParamNames, type ParamNames } from "../param-names.js";
 import { CODE_RUN_LIMITS, answerWithinMs, brokenPath, codeRunToolAllowed, runCodeScript, toolOutputValue, type CodeRunEvent, type CodeRunOptions, type CodeRunResult } from "../code-run.js";
 import { replyLimit, rulesInDescription } from "../client-profile.js";
+import { machineLead } from "../machine.js";
 import { RULES_IN_DESCRIPTION, SERVER_INSTRUCTIONS_FOR } from "../server-instructions.js";
 import { cutNote, fitReply, resultSaver } from "../client-reply.js";
 import { renderRun, runningJob } from "../code-run-format.js";
@@ -241,7 +242,8 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
   const uncut = open && rulesInDescription(wiring.clientName?.());
   const saved = open ? savedScriptNames(scriptsDir).join(", ") : "";
   // Tên đủ nói việc; cách dùng lấy bằng scripts.list().
-  const room = uncut ? SAVED_CHARS_IN_FULL : SAVED_CHARS;
+  // Câu mở đầu thêm ở code-only.ts cũng tính vào mức cắt 2.048 ký tự: bớt tên lệnh cho đủ chỗ.
+  const room = uncut ? SAVED_CHARS_IN_FULL : codeOnlyActive(config, wiring.clientName?.()) ? Math.max(40, SAVED_CHARS + 12 - machineLead(config).length) : SAVED_CHARS;
   const savedNote = (saved ? ` Saved scripts first: scripts.list('word'), scripts.name(args): ${saved.length > room ? saved.slice(0, saved.lastIndexOf(",", room)) + "…" : saved}.${uncut ? USE_IN_FULL : ""}` : "") + (uncut ? KEEP_IN_FULL : "");
   ctx.server.registerTool("code_run", {
     description: open ? `${config.knowledgeLocalDir ? START : ""}${remembersLogs(config) ? RECALL : ""}${EVERYDAY}${uncut ? APPS_IN_FULL : ""} ${wiring.onTask ? TASK_NOTE : detachNote(wiring.answerMs?.())} Payments, purchases${credentialGuardActive(config) ? ", password/OTP fields" : ""} blocked.${savedNote}${uncut && codeOnlyActive(config, wiring.clientName?.()) ? "\n" + RULES_IN_DESCRIPTION(config) : ""}` : DESCRIPTION,
