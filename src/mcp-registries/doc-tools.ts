@@ -25,7 +25,7 @@ export function stepTools(server: ToolRegistryContext["server"]) {
 /** High-level Word and PDF steps. */
 export function registerDocTools(ctx: ToolRegistryContext) {
   const { server, runtime } = ctx;
-  const docs = new DocTools(runtime.config, runtime.files), add = stepTools(server);
+  const docs = new DocTools(runtime.config, runtime.files, runtime), add = stepTools(server);
   const path = z.string(), timeout_s = z.number().int().min(5).max(600).optional();
   const edit = { path, out: z.string(), count_pages: z.boolean().optional() };
 
@@ -35,7 +35,7 @@ export function registerDocTools(ctx: ToolRegistryContext) {
   }, reversibleMutation, input => docs.wordJob(input));
   add("office_word_job_status", "Status and result of a Word job; wait_s waits for it.", { job_id: z.string(), wait_s: z.number().int().min(0).max(DOC_WAIT_S).optional() }, readOnly, input => docs.jobStatus(input.job_id, input.wait_s));
   add("office_word_kill_mine", "Stop one Word job and only the Word it started.", { job_id: z.string() }, destructive, input => docs.killJob(input.job_id));
-  add("office_open_for_user", "Open a document on the user's screen; a downloaded file opens as an unblocked copy.", { path, app: z.enum(["word", "excel", "powerpoint", "foxit"]).optional() }, reversibleMutation, input => docs.openForUser(input));
+  add("office_open_for_user", "Open a document or an https:// page on the user's screen, at whichever computer they are sitting (there a file is a read-only copy); a downloaded file opens as an unblocked copy. browser: the profile for a page, by its label in coc_coc_browsers.", { path, app: z.enum(["word", "excel", "powerpoint", "foxit"]).optional(), browser: z.string().max(80).optional() }, reversibleMutation, input => docs.openForUser(input));
   add("office_fix_runts", "Find and fix paragraphs whose last line has only 1-2 words (chữ mồ côi) in a .docx, measured by Word; a fix is undone if pages grow or the signature moves. check_only:true lists them and writes nothing (no out).", {
     path, out: z.string().optional(), check_only: z.boolean().optional(), min_words: z.number().int().min(1).max(5).optional(), min_ratio: z.number().min(0).max(0.5).optional(), max_condense_pt: z.number().min(0).max(0.3).optional(),
     scope: z.enum(["body", "all"]).optional(), widow_orphan: z.boolean().optional(), render_pages: z.boolean().optional(), timeout_s,

@@ -1,27 +1,29 @@
 // Các bước ghép của nhóm tool tài liệu: kiểm đường dẫn, chạy trên bản sao, đếm trang theo Word, trả tệp về chỗ có dấu.
-import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
 import { isOpenAccess } from "./access-mode.js";
 import { DocToolError, runDocTool } from "./doc-python.js";
 import { missingPath } from "./files.js";
-import { safeProcessEnvironment } from "./terminal.js";
+import { OPENABLE, UserScreen, linkedBrowser, notSeen, webAddress } from "./user-screen.js";
+import type { UserSeat } from "./user-seat.js";
+import { currentTabOwner } from "./tab-ownership.js";
 import { copyBytes, freePath, WORD_INPUTS, WORD_JOB_LIMITS, wordJobsFor, type JobControl, type WordJobView, type WordStep } from "./word-job.js";
 import type { AppConfig } from "./config.js";
 
 type Files = { resolvePath(path: string): string };
 /** Paragraphs that open a signature block; the fix never lets it move to another page. */
 const SIGNATURE = "^(nơi nhận\\s*:|(tm\\.|kt\\.|tl\\.|tuq\\.|q\\.)\\s|(phó\\s+)?(giám đốc|chủ tịch)(\\s+(hội đồng|htx|hợp tác xã).*)?$|thư ký$|chủ tọa$|chủ toạ$|người (làm đơn|lập|đề nghị)\\b.*$|đại diện (bên|htx|hợp tác xã)|tổ trưởng.*$|trưởng ban.*$)";
-/** Formats that hold no macro, so opening one for the user runs nothing. */
-const OPENABLE = [".docx", ".doc", ".rtf", ".odt", ".xlsx", ".xls", ".csv", ".ods", ".pptx", ".ppt", ".pdf", ".txt", ".png", ".jpg", ".jpeg", ".webp"];
-const APPS: Record<string, string> = {
-  word: "winword.exe", excel: "excel.exe", powerpoint: "powerpnt.exe",
-  foxit: "C:\\Program Files (x86)\\Foxit Software\\Foxit PDF Editor\\FoxitPDFEditor.exe",
-};
+
+/** 0.48.0: người dùng đang ngồi ở đâu, và hồ sơ trình duyệt nào Harness đang nối. Thiếu thì mở ngay ở máy này như trước. */
+type Where = { userSeat?: UserSeat; cocCocBridge?: Parameters<typeof linkedBrowser>[0] };
 
 export class DocTools {
-  constructor(private config: AppConfig, private files: Files) {}
+  /** Màn hình của người dùng, ở máy này hay máy kia. */
+  readonly screen: UserScreen;
+  constructor(private config: AppConfig, private files: Files, where: Where = {}) {
+    this.screen = new UserScreen({ seat: where.userSeat, peer: () => config.peer, tempDir: () => this.jobs.options.tempDir, browser: asked => linkedBrowser(where.cocCocBridge, asked) });
+  }
 
   private get jobs() { return wordJobsFor(this.config); }
 
@@ -219,24 +221,21 @@ export class DocTools {
 
   async openForUser(input: any) {
     this.assertPrograms();
-    const from = this.source(input.path, OPENABLE);
-    let opened = from, unblocked = false;
-    if (existsSync(from + ":Zone.Identifier")) {
-      // A downloaded file opens in Protected View, which hangs on this machine. The copy is the user's from here on: never cleaned.
-      const dir = join(this.jobs.options.tempDir, "open", randomBytes(4).toString("hex"));
-      mkdirSync(dir, { recursive: true });
-      opened = freePath(join(dir, basename(from)));
-      copyBytes(from, opened, "wx");
-      unblocked = true;
-    }
-    const script = "[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false; $f=$env:NHD_OPEN_FILE; "
-      + "if($env:NHD_OPEN_APP){Start-Process -FilePath $env:NHD_OPEN_APP -ArgumentList ('\"'+$f+'\"')}else{Invoke-Item -LiteralPath $f}; "
-      + "$n=[IO.Path]::GetFileNameWithoutExtension($f); for($i=0;$i -lt 30;$i++){Start-Sleep -Milliseconds 400; $w=Get-Process|Where-Object{$_.MainWindowTitle -and $_.MainWindowTitle.Contains($n)}|Select-Object -First 1; if($w){$w.MainWindowTitle;break}}";
-    const window = await new Promise<string>((done, fail) => execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
-      { windowsHide: true, timeout: 25_000, env: { ...safeProcessEnvironment(), NHD_OPEN_FILE: opened, NHD_OPEN_APP: input.app ? APPS[input.app] : "" } },
-      (error, stdout, stderr) => error ? fail(new DocToolError("OPEN_FAILED", String(stderr || error.message).trim().slice(0, 300))) : done(stdout.trim())));
-    return { path: from, opened_path: opened, unblocked_copy: unblocked, window: window || null,
-      ...(window ? {} : { warnings: ["Đã gọi mở nhưng sau 12 giây chưa thấy cửa sổ mang tên tệp."] }) };
+    const url = webAddress(input.path), from = url ? "" : this.source(input.path, OPENABLE), task = /^viec:(.+)/.exec(currentTabOwner() ?? "")?.[1];
+    const seen = (window: string) => ({ window: window || null, ...(window ? {} : { warnings: [notSeen(Boolean(url))] }) });
+    if (url) return this.screen.show({ url, browser: input.browser, task }, async () => { const { window, ...more } = await this.screen.page(url, input.browser); return { url, ...more, ...seen(window) }; });
+    return this.screen.show({ file: from, app: input.app, task }, async () => {
+      let opened = from, unblocked = false;
+      if (existsSync(from + ":Zone.Identifier")) {
+        // A downloaded file opens in Protected View, which hangs on this machine. The copy is the user's from here on: never cleaned.
+        const dir = join(this.jobs.options.tempDir, "open", randomBytes(4).toString("hex"));
+        mkdirSync(dir, { recursive: true });
+        opened = freePath(join(dir, basename(from)));
+        copyBytes(from, opened, "wx");
+        unblocked = true;
+      }
+      return { path: from, opened_path: opened, unblocked_copy: unblocked, ...seen(await this.screen.here({ file: opened, app: input.app })) };
+    });
   }
 }
 

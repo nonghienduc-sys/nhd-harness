@@ -22,6 +22,8 @@ const vietnamese = (kind?: string) => kind === "laptop" ? "laptop" : kind === "d
 /** "laptop DESKTOP-ABC"; trống khi cấu hình chưa khai máy (bộ thử, bản cũ). */
 export const machineName = (config: Config): string => config.machine ? `${english(config.machine.kind)} ${hostname()}` : "";
 export const machineNameVi = (config: Config): string => config.machine ? `${vietnamese(config.machine.kind)} ${hostname()}` : "";
+/** "laptop", "máy bàn (PC)"; không rõ loại thì "máy". */
+export const machineKindVi = (config: Config): string => vietnamese(config.machine?.kind);
 export const machineNote = (config: Config): string => config.machine?.note ?? "";
 
 /** Câu mở đầu mô tả code_run ở chế độ chỉ thấy code_run. */
@@ -30,6 +32,9 @@ export function machineLead(config: Config): string {
   if (!name) return "The only way to the user's Windows PC: files, terminal, Office, PDF, web, Chrome, Windows apps. ";
   return `Only way to the user's ${name}, not their other computers. ${note && note.length <= NOTE_IN_DESCRIPTION ? note + " " : ""}`;
 }
+
+/** Câu mở đầu cho AI thấy mọi công cụ: có nhiều connector giống hệt nhau thì mô tả code_run phải nói đây là máy nào. */
+export const machineWhere = (config: Config): string => machineName(config) && `Runs on the user's ${machineName(config)}. `;
 
 /** Câu đầu kết quả brain_start: lượt đầu của mọi việc đều đọc tới. */
 export function machineBrief(config: Config): string {

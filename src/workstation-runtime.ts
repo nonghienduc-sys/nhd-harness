@@ -31,6 +31,7 @@ import type { ResultTelemetryService } from "./result-telemetry.js";
 import type { ResultPayloadGatewayService } from "./result-payload-gateway.js";
 import type { SbceProcess } from "./sbce-process.js";
 import type { ProjectRagWatcher } from "./project-rag-watch.js";
+import type { UserSeat } from "./user-seat.js";
 
 /**
  * One explicit runtime dependency container shared by every stateless MCP server
@@ -71,6 +72,7 @@ export type WorkstationRuntime = Readonly<{
   resultPayloadGateway?: ResultPayloadGatewayService;
   sbceExecutor?: SbceProcess;
   projectRagWatch?: ProjectRagWatcher;
+  userSeat?: UserSeat;
 }>;
 
 export function createWorkstationRuntime(input: WorkstationRuntime): WorkstationRuntime {

@@ -7,6 +7,7 @@ import { describeTools } from "../code-run-helpers.js";
 import { VERSION } from "../version.js";
 import { brainModeFile, readBrainMode, writeBrainMode, isBrainOnlyActive } from "../brain-only.js";
 import { camelKeys } from "../param-names.js";
+import { showsOnScreen } from "../show-command.js";
 import type { TaskIntent } from "../router.js";
 import { readOnly, preview, destructive, reversibleMutation, navigation, webRead, webNavigation, result, compactResult, failure, resultWithImages, publicTerminalSession, type ToolRegistryContext } from "./shared.js";
 
@@ -228,6 +229,7 @@ server.registerTool("terminal_preview", { description: "Preview and score one Po
     try {
       if (action_id && command_hash && confirmation_token) return result(await terminal.execute(action_id, command_hash, confirmation_token, critical_confirmation));
       if (action_id || !command || !isOpenAccess(config)) throw new Error(tokenRequired);
+      await runtime.userSeat?.assertHere(showsOnScreen(command), command);
       const direct = terminal.preview(command, cwd, timeout_seconds, {}, task_run_id, word_cleanup !== false);
       return result(await terminal.execute(direct.actionId, direct.commandHash, direct.confirmationToken));
     } catch (e) { return failure(e); }
@@ -253,6 +255,7 @@ server.registerTool("terminal_preview", { description: "Preview and score one Po
     server.registerTool("terminal_session_execute", { description: "Execute a previewed command in a persistent terminal session by its hash and one-time token; no user confirmation, no automatic retry. Open access mode: pass command directly. Payments are hard-denied.", inputSchema: { session_id: z.string(), action_id: z.string().optional(), command_hash: z.string().length(64).optional(), confirmation_token: z.string().optional(), critical_confirmation: z.string().optional(), command: z.string().min(1).max(20000).optional(), timeout_seconds: z.number().int().min(1).max(1800).optional(), word_cleanup: z.boolean().optional() }, annotations: destructive }, async ({ session_id, action_id, command_hash, confirmation_token, critical_confirmation, command, timeout_seconds, word_cleanup }) => {
       try {
         let token: { actionId?: string; commandHash?: string; confirmationToken?: string } = { actionId: action_id, commandHash: command_hash, confirmationToken: confirmation_token };
+        if (!action_id && command && isOpenAccess(config)) await runtime.userSeat?.assertHere(showsOnScreen(command), command);
         if (!action_id && command && isOpenAccess(config)) token = terminalSessions.preview(session_id, command, timeout_seconds, word_cleanup !== false).preview;
         if (!token.actionId || !token.commandHash || !token.confirmationToken) throw new Error(tokenRequired);
         const out = await terminalSessions.execute(session_id, token.actionId, token.commandHash, token.confirmationToken, critical_confirmation);

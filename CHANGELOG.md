@@ -1,3 +1,15 @@
+## 0.48.0 (01/01/2027)
+
+Biết người dùng đang ngồi ở máy nào, và hiện cho họ xem ở đúng máy đó.
+
+- Người dùng có hai máy, mỗi máy một Harness. Bản 0.46.1 cho AI biết nó đang làm trên máy nào, nhưng không cho biết họ ngồi ở đâu: một trang đăng nhập có mã QR đã mở ở laptop bỏ không hơn hai tiếng, trong khi họ ngồi ở máy bàn. Nay hai Harness hỏi nhau lần cuối có người chạm chuột hay bàn phím ở từng máy. Việc AI làm ngầm không đổi số này. Mỗi lần đo mất dưới 0,1 giây, không có tiến trình nào chạy nền để theo dõi.
+- `brain_start` có thêm dòng "CHỖ NGỒI": họ đang ngồi máy nào, máy kia bỏ không bao lâu, và thứ họ phải nhìn hay bấm thì mở ở đâu. Họ đổi máy giữa chừng thì kết quả script kế tiếp báo một dòng.
+- `office_open_for_user` nhận thêm địa chỉ https:// và tự mở ở máy họ đang ngồi. Tệp sang máy kia là một bản chép chỉ đọc, đi qua thư mục chung của hai máy nếu có, không thì gửi thẳng (tới 25 MB); bản chép tự dọn sau bảy ngày. Cửa sổ vừa mở được đặt lên trên mà không lấy bàn phím. Cần đúng trình duyệt đã đăng nhập thì nêu `browser` (tên hồ sơ hay tên trình duyệt); không thấy hồ sơ ấy thì báo, không mở nhầm sang hồ sơ khác.
+- Lệnh làm hiện trang web, tệp, thư mục hay cửa sổ ra một máy mà họ chắc chắn không ngồi thì dừng trước khi chạy (`WRONG_SCREEN`) và chỉ cách mở đúng chỗ. Mở trình duyệt để làm ngầm, chạy chương trình, hay lúc không chắc họ ngồi đâu thì vẫn chạy như cũ. Họ bảo cứ mở ở máy này: thêm dòng ghi chú `HIEN O MAY NAY: lý do` trong script.
+- Ghép hai máy: PATCH /api/config với `peer` ở mỗi máy (`url`, `connector`, `secret` chung từ 32 ký tự, thêm `name`, `drop`, `guard` nếu cần); `null` là bỏ ghép. Chưa ghép thì mọi thứ chạy như 0.47.0. Hai máy hỏi nhau qua địa chỉ sẵn có của connector, mỗi câu ký bằng khóa chung và chỉ dùng được một lần; sai chữ ký thì nhận 404. Xem đang nhận ra gì ở `/api/user-seat`.
+- Mô tả `code_run` nói tên máy cả khi AI thấy mọi công cụ.
+- Câu hỏi sai định dạng gửi tới địa chỉ công khai nay chỉ nhận mã lỗi. Trước đây trang lỗi in kèm đường dẫn tệp trên máy.
+
 ## 0.47.0 (01/01/2027)
 
 Một PowerShell được mở sẵn để chờ lệnh.

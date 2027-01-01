@@ -37,6 +37,8 @@ export function effectOf(name: string, args: Row, output: unknown): string {
   if (name === "video_queue") return args.op === "them" ? `đưa phim ${text(args.ten)} vào hàng đợi xuất` : "";
   if (name === "tri_thuc") return args.op === "write_memory" ? `lưu ghi nhớ ${text(args.id)}` : "";
   if (name === "ke_toan_so") return /^(?:ghi|dieu_chinh|ket_chuyen|khoa_ky|xuat_excel)$/.test(text(args.op)) ? `sổ kế toán: ${text(args.op)}` : "";
+  // Địa chỉ trang, không kèm phần sau dấu hỏi: ở đó có khi là mã phiên đăng nhập.
+  if (name === "office_open_for_user" && /^https?:\/\//i.test(text(args.path))) return `mở cho xem trang ${text(args.path).split(/[?#]/)[0].slice(0, 200)}`;
   const verb = VERBS[name];
   if (!verb || args.dry_run === true || args.check_only === true) return "";
   const made = winPath(args.out ?? args.output ?? args.destination ?? args.dest ?? args.out_dir ?? args.out_ban_sach), from = winPath(args.path ?? args.input ?? args.template ?? args.name);
@@ -52,6 +54,8 @@ const COMMIT = /^(?:(?:dang(?! (?:nhap|xuat)\b)|gui|len lich|dat lich|luu|nop|xo
 export const commits = (label: string) => !/^\s*đang(?!\p{L})/iu.test(label.normalize("NFC")) && COMMIT.test(foldText(label).replace(/[^a-z0-9]+/g, " ").trim());
 
 export class Witness {
+  /** Nguyên văn script của lượt chạy, để lệnh bên trong đọc được dòng ghi chú của AI. */
+  constructor(readonly script = "") {}
   /** Việc đã làm xong và số lần, theo thứ tự. */
   readonly did = new Map<string, number>();
   /** Lời AI tự báo qua điểm lưu của dự án hay của task. */

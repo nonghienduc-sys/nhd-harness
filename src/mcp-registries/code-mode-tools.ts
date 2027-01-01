@@ -3,6 +3,7 @@ import { isOpenAccess } from "../access-mode.js";
 import { CODE_RUN_LIMITS } from "../code-run.js";
 import { grepFile } from "../fs-grep.js";
 import { PYTHON_LIMITS, runPython } from "../python-run.js";
+import { pythonShows } from "../show-command.js";
 import { addFilm, checkDeadlines, dropFilm, startRunner, viewQueue } from "../video-queue-control.js";
 import { pythonToolCaller, type CodeRunWiring } from "./code-run-tools.js";
 import { destructive, failure, readOnly, result, reversibleMutation, type ToolRegistryContext } from "./shared.js";
@@ -30,6 +31,7 @@ export function registerCodeModeTools(ctx: ToolRegistryContext, wiring?: CodeRun
   }, async ({ code, args, cwd, timeout_ms, max_calls }: any, extra: any) => {
     try {
       assertPrograms();
+      await runtime.userSeat?.assertHere(pythonShows(code), code);
       const images: any[] = [];
       const output = result(await runPython({ code, args, timeoutMs: timeout_ms, cwd: files.resolvePath(cwd ?? config.roots.at(-1)!), signal: extra?.signal, maxCalls: max_calls,
         callTool: wiring && pythonToolCaller(ctx, wiring, extra, images) }));

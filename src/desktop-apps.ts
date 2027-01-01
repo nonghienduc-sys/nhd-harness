@@ -19,6 +19,7 @@ import { PersistentJsonWorker } from "./persistent-json-worker.js";
 import { noticed, pressed } from "./run-witness.js";
 import { currentTabOwner } from "./tab-ownership.js";
 import { safeProcessEnvironment } from "./terminal.js";
+import type { UserSeat } from "./user-seat.js";
 
 /** Tệp bộ điều khiển đặt trong thư mục tạm trong lúc nó mượn một cửa sổ của người dùng; số trong tên là mã tiến trình của nó. */
 const LOAN_MARK = /^nhd-cua-so-(\d+)\.txt$/;
@@ -107,7 +108,7 @@ export class DesktopAppService {
 
   private readonly marks: string;
 
-  constructor(private readonly config: AppConfig, private readonly store: Pick<Store, "audit">, options: { worker?: AppWorker; root?: string; marks?: string } = {}) {
+  constructor(private readonly config: AppConfig, private readonly store: Pick<Store, "audit">, private readonly options: { worker?: AppWorker; root?: string; marks?: string; seat?: Pick<UserSeat, "assertHere"> } = {}) {
     this.marks = options.marks ?? tmpdir();
     this.worker = options.worker ?? startWorker(options.root ?? process.cwd(), this.marks, () => void this.heal());
     if (!options.worker) setTimeout(() => void this.heal(), HEAL_AFTER_MS).unref();
@@ -242,6 +243,7 @@ export class DesktopAppService {
     try {
       this.take(win);
       node = await this.assertSafe(win, input);
+      if (input.op === "show") await this.options.seat?.assertHere({ kind: "window", what: `đưa cửa sổ "${short(win.title)}" ra trước` });
     } catch (error) { log("blocked", node); throw error; }
     try {
       const { label: _label, replace: _replace, ...rest } = input, own = this.opened.get(win.w);

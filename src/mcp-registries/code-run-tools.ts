@@ -7,7 +7,7 @@ import { repairToolArgs } from "../code-run-args.js";
 import { paramNames, useParamNames, type ParamNames } from "../param-names.js";
 import { CODE_RUN_LIMITS, answerWithinMs, brokenPath, codeRunToolAllowed, runCodeScript, toolOutputValue, type CodeRunEvent, type CodeRunOptions, type CodeRunResult } from "../code-run.js";
 import { replyLimit, rulesInDescription } from "../client-profile.js";
-import { machineLead } from "../machine.js";
+import { machineLead, machineWhere } from "../machine.js";
 import { RULES_IN_DESCRIPTION, SERVER_INSTRUCTIONS_FOR } from "../server-instructions.js";
 import { cutNote, fitReply, resultSaver } from "../client-reply.js";
 import { renderRun, runningJob } from "../code-run-format.js";
@@ -50,7 +50,7 @@ const MAX_IMAGES = 8, MAX_IMAGE_CHARS = 5_500_000;
 
 /** 0.41.0: tham số và hình dạng kết quả của các tool hay dùng nằm ngay đây, để script đầu tiên đúng luôn mà không tốn một lượt tool_describe. */
 // Đo 25/12/2026: 8 trên 10 việc trong ứng dụng Windows, script đầu chỉ gọi brain_start rồi hỏi cách dùng openApp, tức mất trắng một lượt AI.
-const START = "First script of a request: tools.brain_start({yeu_cau}) with the user's words (rules, procedure, notes) plus the first look at the file, page or app; return both.\n";
+const START = (seat: boolean) => `First script of a request: tools.brain_start({yeu_cau}) with the user's words (rules, ${seat ? "which computer they sit at" : "procedure"}, notes) plus the first look at the file, page or app; return both.\n`;
 /** Đo 18 đến 29/12/2026: 311 lượt đọc nhật ký để tìm một điều cũ, 2,4 triệu ký tự. */
 const RECALL = "Past work, prices, decisions: context_recall({query}) {results:[{date,text}]}\n";
 const EVERYDAY = `Only what it returns reaches you: filter, count, check inside. Paths as D:/a/b.
@@ -163,7 +163,8 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
     }
     const monitor = codeRunMonitor.begin(input.task_run_id, { task: input.task, objective, client: wiring.clientName?.(),
       session: codeRunSession(extra?._meta, extra?.requestInfo?.headers) });
-    const images: any[] = [], scriptsUsed = new Set<string>(), saw = new Witness(), began = Date.now();
+    ctx.runtime.userSeat?.warm();
+    const images: any[] = [], scriptsUsed = new Set<string>(), saw = new Witness(input.code), began = Date.now();
     let imageCount = 0, asked: string | undefined;
     const run = await runCodeScript({
       code: toScript(input), shown: input.code, whole: wiring.readsText?.(), timeoutMs: input.timeout_ms, maxCalls: input.max_calls, maxResultChars: input.max_result_chars,
@@ -237,16 +238,24 @@ export function registerCodeRunTool(ctx: ToolRegistryContext, wiring: CodeRunWir
     // Phần này chỉ để mách: sổ không đọc được hay kho trống thì thôi, không được làm hỏng câu trả lời.
     const quietly = async (find: () => string | null | Promise<string | null>) => { try { return await find(); } catch { return null; } };
     const tip = await quietly(() => commandTip(ctx.runtime.store.db, scriptsDir, key, input, run)) ?? hintFor(key, { ...input, remembers: remembersLogs(config), logs: logFiles(config) }, run) ?? await quietly(() => habitTip(ctx.runtime.store.db, key, input, run));
-    return text + (cut ? await cutNote(run.value, run.codeSha256, saveFull) : "") + (tip ? `\n[tip] ${tip}` : "");
+    return text + (cut ? await cutNote(run.value, run.codeSha256, saveFull) : "") + (tip ? `\n[tip] ${tip}` : "") + seatLine(key, run);
+  };
+  /** Người dùng đổi máy giữa chừng, hay chat này chưa gọi brain_start mà họ đang ngồi máy khác. */
+  const seatLine = (key: string, run: CodeRunResult) => {
+    const seat = ctx.runtime.userSeat;
+    if (run.calls.some(call => call.name === "brain_start" && call.status === "ok")) seat?.heard(key);
+    const line = seat?.notice(key);
+    return line ? `\n[chỗ ngồi] ${line}` : "";
   };
   const uncut = open && rulesInDescription(wiring.clientName?.());
   const saved = open ? savedScriptNames(scriptsDir).join(", ") : "";
   // Tên đủ nói việc; cách dùng lấy bằng scripts.list().
   // Câu mở đầu thêm ở code-only.ts cũng tính vào mức cắt 2.048 ký tự: bớt tên lệnh cho đủ chỗ.
-  const room = uncut ? SAVED_CHARS_IN_FULL : codeOnlyActive(config, wiring.clientName?.()) ? Math.max(40, SAVED_CHARS + 12 - machineLead(config).length) : SAVED_CHARS;
+  const alone = codeOnlyActive(config, wiring.clientName?.()), where = open && !alone ? machineWhere(config) : "", seated = Boolean(config.peer);
+  const room = (uncut ? SAVED_CHARS_IN_FULL : Math.max(40, alone ? SAVED_CHARS + 12 - machineLead(config).length : SAVED_CHARS - where.length)) - (seated ? 17 : 0);
   const savedNote = (saved ? ` Saved scripts first: scripts.list('word'), scripts.name(args): ${saved.length > room ? saved.slice(0, saved.lastIndexOf(",", room)) + "…" : saved}.${uncut ? USE_IN_FULL : ""}` : "") + (uncut ? KEEP_IN_FULL : "");
   ctx.server.registerTool("code_run", {
-    description: open ? `${config.knowledgeLocalDir ? START : ""}${remembersLogs(config) ? RECALL : ""}${EVERYDAY}${uncut ? APPS_IN_FULL : ""} ${wiring.onTask ? TASK_NOTE : detachNote(wiring.answerMs?.())} Payments, purchases${credentialGuardActive(config) ? ", password/OTP fields" : ""} blocked.${savedNote}${uncut && codeOnlyActive(config, wiring.clientName?.()) ? "\n" + RULES_IN_DESCRIPTION(config) : ""}` : DESCRIPTION,
+    description: open ? `${where}${config.knowledgeLocalDir ? START(seated) : ""}${remembersLogs(config) ? RECALL : ""}${EVERYDAY}${uncut ? APPS_IN_FULL : ""} ${wiring.onTask ? TASK_NOTE : detachNote(wiring.answerMs?.())} Payments, purchases${credentialGuardActive(config) ? ", password/OTP fields" : ""} blocked.${savedNote}${uncut && alone ? "\n" + RULES_IN_DESCRIPTION(config) : ""}` : DESCRIPTION,
     // Không ghi trần vào lược đồ: Antigravity tự kiểm tham số trước khi gửi, xin max_result_chars 60.000 thay vì 50.000 là mất trắng
     // một lượt cùng cả script vừa viết. runCodeScript tự đưa về mức cho phép.
     inputSchema: {

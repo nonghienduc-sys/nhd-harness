@@ -9,6 +9,7 @@ import { DEFAULT_COMPOSER_DRAFT_GUARD, type ComposerDraftGuardSettings } from ".
 import type { ClientProfileSettings } from "./client-profile.js";
 import { resolveWarmShell, type WarmShellSettings } from "./warm-powershell.js";
 import { resolveMachine, type MachineSettings } from "./machine.js";
+import { resolvePeer, type PeerSettings } from "./peer-link.js";
 import { DEFAULT_LONG_MEMORY, resolveLongMemory, type LongMemorySettings } from "./long-memory.js";
 
 export type AppConfig = {
@@ -56,6 +57,8 @@ export type AppConfig = {
   longMemory?: LongMemorySettings;
   /** 0.46.1: máy này là laptop hay máy bàn, và câu dặn riêng của nó. */
   machine?: MachineSettings;
+  /** 0.48.0: máy kia của cùng người dùng, để hai Harness hỏi nhau họ đang ngồi ở đâu. Trống thì chạy như chỉ có một máy. */
+  peer?: PeerSettings;
   /** 0.47.0: số PowerShell mở sẵn chờ lệnh; 0 là tắt. */
   warmShell?: WarmShellSettings;
   composerDraftGuard?: ComposerDraftGuardSettings;
@@ -187,6 +190,7 @@ export function loadConfig(): AppConfig {
   if (!Array.isArray(config.tokenStages)) config.tokenStages = [];
   config.longMemory = resolveLongMemory(config.longMemory);
   config.machine = resolveMachine(config.machine);
+  config.peer = resolvePeer(config.peer);
   config.warmShell = resolveWarmShell(config.warmShell);
   const projectCloudflared = resolve(process.cwd(), "runtime", "cloudflared.exe");
   const configuredCloudflared = String(config.cloudflaredPath ?? "");

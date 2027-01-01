@@ -73,6 +73,10 @@ import { ProjectRagService } from "./project-rag.js";
 import { ProjectRagWatcher, ragWatchStatePath } from "./project-rag-watch.js";
 import { recentFilesInstance, startRecentFiles } from "./recent-files.js";
 import { brainModeFile, isBrainOnlyTransport, readBrainMode, writeBrainMode } from "./brain-only.js";
+import { PeerLink, resolvePeer, shownPeer } from "./peer-link.js";
+import { UserSeat } from "./user-seat.js";
+import { DocTools } from "./doc-tools.js";
+import { mountPeerRoutes } from "./peer-routes.js";
 
 const config = loadConfig();
 configureMcpClientIdentityStore(resolve(config.dataDir, "telemetry", "mcp-client-identity.json"));
@@ -157,7 +161,9 @@ function broadcastChatHealth(result: unknown = null) {
 }
 const documents = new DocumentService(config, store, files, projects, office);
 const desktop = new DesktopService(config, store, taskRuns.authorizations);
-const desktopApps = new DesktopAppService(config, store);
+// v0.48.0: người dùng đang ngồi ở máy nào. Chưa ghép máy kia (config.peer) thì không đo, không hỏi, không chặn gì.
+const userSeat = new UserSeat(config, new PeerLink(() => config.peer), { audit: (what, detail) => store.audit("user_seat", what, detail) });
+const desktopApps = new DesktopAppService(config, store, { seat: userSeat });
 const browser = new BrowserService(config, store);
 const intake = new IntakeService(config, store);
 const pdf = new PdfService(config, store, files, intake);
@@ -200,11 +206,13 @@ setTimeout(() => { void longMemory.refresh(); }, 20_000).unref();
 const workstationRuntime = createWorkstationRuntime({
   config, store, files, terminal, office, skills, screen, projects, documents, desktop, desktopApps, intake, pdf, desktopIntake,
   browser, terminalSessions, taskRuns, workspaceMemory, longMemory, video, cocCocBridge, localIntelligence, executionLanes,
-  isolatedAgent, backgroundTurbo, healthSnapshot, planState: plans, governor, harnessConnections, resultTelemetry, resultPayloadGateway, sbceExecutor, projectRagWatch,
+  isolatedAgent, backgroundTurbo, healthSnapshot, planState: plans, governor, harnessConnections, resultTelemetry, resultPayloadGateway, sbceExecutor, projectRagWatch, userSeat,
 });
 const dashboardMcp = createWorkstationMcp(workstationRuntime);
 governor.setInventoryProvider(() => getWorkstationToolInventory(dashboardMcp, config));
 const app = express();
+// v0.48.0: câu hỏi sai định dạng chỉ nhận mã lỗi; trang lỗi của Express in kèm đường dẫn tệp trên máy ra địa chỉ công khai.
+app.set("env", "production");
 app.disable("x-powered-by");
 // Dedicated large image-result parser; all other routes retain the 6 MB cap.
 // Local and extension-origin checks run before reading the large body.
@@ -299,6 +307,10 @@ app.all("/mcp", async (request, response) => {
   }
   return handleMcpRequest(request, response, "remote-http", true);
 });
+
+// v0.48.0: máy kia của cùng người dùng hỏi vào đây.
+mountPeerRoutes(app, { seat: userSeat, screen: new DocTools(config, files, { userSeat, cocCocBridge }).screen, audit: (what, detail) => store.audit("user_seat", what, detail),
+  closed: () => config.emergencyStop || !config.terminalEnabled || !isOpenAccess(config) ? "Harness ở máy ấy đang khóa quyền mở chương trình" : null });
 
 const localMcpApp = express();
 localMcpApp.disable("x-powered-by");
@@ -905,8 +917,8 @@ app.patch("/api/projects/daily-progress", (request, response) => { try { const r
 app.get("/api/long-memory", async (_request, response) => { await longMemory.refresh(true); response.json({ ...longMemory.options, ...longMemory.status() }); });
 app.get("/api/activity", (_request, response) => response.json({ events: store.recentAudit(200) }));
 app.get("/api/config", (_request, response) => {
-  const { companionSecret: _omittedCompanionSecret, ...dashboardConfig } = config;
-  response.json(dashboardConfig);
+  const { companionSecret: _omittedCompanionSecret, peer, ...dashboardConfig } = config;
+  response.json({ ...dashboardConfig, ...(peer ? { peer: shownPeer(peer) } : {}) });
 });
 app.patch("/api/config", (request, response) => {
   for (const key of ["writeEnabled", "terminalEnabled", "skillsEnabled", "screenEnabled", "desktopEnabled", "browserEnabled", "visualDesktopEnabled", "intakeEnabled", "ocrEnabled", "openAiSecureTunnelEnabled"] as const) if (typeof request.body?.[key] === "boolean") config[key] = request.body[key];
@@ -931,6 +943,9 @@ app.patch("/api/config", (request, response) => {
   // v0.45.0: where the shared Harness error log lives; takes effect on the next call.
   // v0.46.1: which computer this is (kind, note); shown to every AI, takes effect on the next call.
   if (request.body?.machine && typeof request.body.machine === "object" && !Array.isArray(request.body.machine)) config.machine = resolveMachine({ ...(config.machine ?? {}), ...request.body.machine });
+  // v0.48.0: the user's other computer (url, connector, secret, name?, drop?, guard?); null unpairs. Takes effect on the next call.
+  if (request.body?.peer === null) config.peer = undefined;
+  else if (request.body?.peer && typeof request.body.peer === "object") config.peer = resolvePeer(request.body.peer, config.peer) ?? config.peer;
   // v0.47.0: how many PowerShell processes wait ready (warmShell.spare, 0 = off); takes effect at once.
   if (request.body?.warmShell && typeof request.body.warmShell === "object" && !Array.isArray(request.body.warmShell)) config.warmShell = resolveWarmShell({ ...(config.warmShell ?? {}), ...request.body.warmShell });
   terminal.refreshWarmShells();
@@ -941,6 +956,7 @@ app.patch("/api/config", (request, response) => {
   store.audit("config", "updated", { writeEnabled: config.writeEnabled, terminalEnabled: config.terminalEnabled, skillsEnabled: config.skillsEnabled, screenEnabled: config.screenEnabled, desktopEnabled: config.desktopEnabled, browserEnabled: config.browserEnabled, visualDesktopEnabled: config.visualDesktopEnabled, intakeEnabled: config.intakeEnabled, ocrEnabled: config.ocrEnabled, intakeRootCount: config.intakeRoots.length });
   response.json({ ok: true });
 });
+app.get("/api/user-seat", async (_request, response) => { if (userSeat.paired) await userSeat.find(0); response.json({ ...userSeat.status(), brief: await userSeat.brief() }); });
 app.get("/api/skills", (_request, response) => response.json({ enabled: config.skillsEnabled, skills: skills.list("", undefined, true), validation: skills.validate() }));
 app.patch("/api/skills/:id", (request, response) => {
   try {

@@ -41,7 +41,10 @@ export function registerBrainKitTools(ctx: ToolRegistryContext) {
     }, annotations: readOnly,
   }, async (input) => {
     try {
-      const brief = machineBrief(config), started = { ...(brief ? { may_nay: brief } : {}), ...brainStart(input, roots()) }, memory = runtime.longMemory;
+      // Hỏi trước rồi mới nạp luật: hai việc chạy cùng lúc, lượt đầu không phải chờ thêm.
+      const sitting = runtime.userSeat?.brief().catch(() => "");
+      const brief = machineBrief(config), kit = brainStart(input, roots()), memory = runtime.longMemory, cho_ngoi = await sitting;
+      const started = { ...(brief ? { may_nay: brief } : {}), ...(cho_ngoi ? { cho_ngoi } : {}), ...kit };
       const room = Math.min(900, (input.max_chars ?? Infinity) - JSON.stringify(started).length);
       if (!memory?.options.enabled || !memory.options.brain || room < 300) return result(started);
       // Trí nhớ chỉ là phần thêm: hỏng thì brain_start vẫn phải trả luật và quy trình.
