@@ -3,9 +3,9 @@ import { basename, dirname, isAbsolute, join, parse } from "node:path";
 import { setImmediate as breathe } from "node:timers/promises";
 import { foldText } from "./brain-rank.js";
 import { jobEntry, readEntries, type MemoryEntry } from "./memory-entries.js";
-import { LIVING, MemoryIndex, plainName, samePlace, type Look, type MemoryHit } from "./memory-index.js";
+import { LIVING, MemoryIndex, plainName, samePlace, type Look, type MemoryAnswer, type MemoryHit } from "./memory-index.js";
 import { isLogFile, type Job, type JobTrail } from "./memory-jobs.js";
-import { readQuery } from "./memory-text.js";
+import { clausesOf, isUnaccented, readQuery, tokenize } from "./memory-text.js";
 
 /**
  * Trí nhớ dài hạn: nhật ký chung, trang luật, ghi nhớ và quy trình, đọc thẳng từ tệp đang có. Tệp là bản gốc duy nhất, ở đây chỉ
@@ -142,7 +142,7 @@ export class LongMemory {
     if (!this.trail || Date.now() < (this.jobs.retry ?? 0)) return;
     const on = this.settings().sources.length > 0, now = Date.now(), stamp = on ? this.trail.stamp() : "off";
     if (this.logs && stamp === this.jobs.stamp && now < this.jobs.due) return;
-    const all = on ? await this.trail.jobs() : [], logs = this.logs ??= new LogWords(this.index.all().filter(e => e.kind === "log"));
+    const all = on ? await this.trail.jobs() : [], logs = this.logs ??= new LogWords(this.index.all().filter(tellsOfWork));
     const known = new Map((this.index.file(JOBS) ?? []).map(e => [e.key, e])), entries: MemoryEntry[] = [];
     // Nhật ký, trang luật, quy trình: việc nào cũng mở ra đọc, không nói lên việc ấy làm gì.
     const plain = (path: string) => path.replace(/\//g, "\\").toLowerCase(), read = new Set([...this.seen.keys()].map(plain)), home = plain(this.knowledgeDir());
@@ -178,14 +178,23 @@ export class LongMemory {
     const answers = asked.map(({ line, looks }) => ({ line, ...this.index.answer(looks, { limit, maxChars: room, now }) }));
     const sure = answers.filter(a => a.sure), shown = sure.length ? sure : answers.slice().sort((a, b) => b.coverage - a.coverage).slice(0, 1);
     // Dòng chưa chắc vẫn được đưa một mục gần nhất, đứng sau cùng, và nói rõ là chưa chắc.
-    const others = answers.filter(a => !shown.includes(a)), hits = together([...shown.map(a => a.hits), ...others.map(a => a.hits.slice(0, 1))]);
+    const others = answers.filter(a => !shown.includes(a)), parts = lines.length === 1 && !sure.length ? this.byPart(lines[0], entries, now) : [];
+    const none = !sure.length && shown[0].none, hits = together([...none && parts.length ? [] : shown.map(a => a.hits), ...others.map(a => a.none ? [] : a.hits.slice(0, 1)), ...parts.map(a => a.hits)]);
     const absent = answers.some(a => a.missing.length) ? ` Not found anywhere: ${[...new Set(answers.flatMap(a => a.missing))].slice(0, 8).join(", ")}.` : "";
     const retry = "Try other words, one phrasing per line, or pass root for one project's saved chats";
-    const names = (list: typeof answers) => list.map(a => `"${a.line}"`).join(", "), empty = others.filter(a => !a.hits.length), weak = others.filter(a => a.hits.length);
+    const names = (list: { line: string }[]) => list.map(a => `"${a.line}"`).join(", "), empty = others.filter(a => a.none || !a.hits.length), weak = others.filter(a => !empty.includes(a));
     const left = [empty.length ? `Nothing about ${names(empty)}.` : "", weak.length ? `Not certain for ${names(weak)}: only the nearest entry, listed last.` : ""].filter(Boolean).join(" ");
-    const note = sure.length ? left : hits.length ? `Not certain, these may not answer it.${absent} ${retry}.`
-      : `Nothing about this in ${this.index.stats().entries} remembered entries.${absent} ${retry}; otherwise say it is not recorded.`;
+    const note = sure.length ? left : parts.length ? `Not certain: no entry covers the whole question, only ${names(parts)}.${absent} ${retry}.` : hits.length && !none ? `Not certain, these may not answer it.${absent} ${retry}.`
+      : `Nothing about this in ${this.index.stats().entries} remembered entries${hits.length ? ", the nearest is most likely something else" : ""}.${absent} ${retry}; otherwise say it is not recorded.`;
     return { ...(note ? { note } : {}), results: hits.map(hit => row(hit, now)) };
+  }
+
+  /** Một chuỗi từ khóa gom nhiều điều thì không mục nào có đủ cả. Hỏi riêng từng khúc; khúc nào khớp chắc thì lấy một mục đứng đầu. */
+  private byPart(line: string, entries: MemoryEntry[], now: number): (MemoryAnswer & { line: string })[] {
+    return clausesOf(line, now).flatMap(part => {
+      const look = this.index.look(part, entries, now), answer = look && this.index.answer([look], { limit: 1, perEntry: 2, maxChars: 450, now });
+      return answer && answer.coverage >= this.index.options.enough ? [{ line: part, ...answer }] : [];
+    });
   }
 
   /**
@@ -219,7 +228,7 @@ export class LongMemory {
   }
 
   private recent(source: string, since: number | undefined, limit: number, room: number, now: number): RecallAnswer {
-    const list = this.index.all().filter(e => e.time <= now + 86_400_000 && (source ? plainName(e.source).includes(source) : e.kind === "log" || e.kind === "job") && (since === undefined || e.time >= since))
+    const list = this.index.all().filter(e => e.time <= now + 86_400_000 && (source ? plainName(e.source).includes(source) : tellsOfWork(e) || e.kind === "job") && (since === undefined || e.time >= since))
       .sort((a, b) => b.time - a.time || b.line - a.line).slice(0, limit), each = Math.max(120, Math.floor(room / Math.max(1, list.length)) - 60);
     return { ...(list.length ? {} : { note: "No entries." }), results: list.map(e => {
       const open = e.units.find(u => u.told) ?? e.units.find(u => OPEN.test(u.text)), first = e.units[0];
@@ -228,24 +237,53 @@ export class LongMemory {
   }
 }
 
-/** Chữ của mọi mục nhật ký, để biết một việc đã được ghi lại chưa. */
-class LogWords {
-  private readonly rows: { time: number; words: Set<string> }[];
-  private readonly count = new Map<string, number>();
-  constructor(logs: MemoryEntry[]) {
-    this.rows = logs.map(e => ({ time: e.time, words: new Set(wordsIn(`${e.title} ${e.units.map(u => u.text).join(" ")}`)) })).sort((a, b) => a.time - b.time);
-    for (const { words } of this.rows) for (const w of words) this.count.set(w, (this.count.get(w) ?? 0) + 1);
+/** Mục kể về việc đã làm. Một dòng trong sổ lỗi chỉ chép tên việc làm chỗ gặp lỗi, không kể việc ấy ra sao. */
+export const tellsOfWork = (e: MemoryEntry) => e.kind === "log" && !(e.row && /so_?loi|error/i.test(basename(e.file)));
+/** Giờ trong tiêu đề không bao giờ sớm hơn lúc việc bắt đầu quá 5 phút (404 mục thật, 15/12/2026 đến 01/01/2027): mục ghi trước lúc ấy là của việc khác. */
+const EARLY_MS = 10 * 60_000, LATE_MS = 8 * HOUR;
+/** Mỗi chữ trong một mục nằm ở những ý nào (-1 là tiêu đề). Chữ có dấu thì so cả dấu: "chân đế" không phải "chân để". Tên tệp và đoạn viết không dấu thì so dạng không dấu, đánh dấu bằng "~". */
+type Spoken = { words: Map<string, number[]>; folds: Map<string, number[]>; units: number };
+const spoken = new WeakMap<MemoryEntry, Spoken>();
+function spokenIn(e: MemoryEntry): Spoken {
+  let known = spoken.get(e);
+  if (!known) {
+    known = { words: new Map(), folds: new Map(), units: e.units.length };
+    const put = (map: Map<string, number[]>, word: string, at: number) => { const had = map.get(word); if (!had) map.set(word, [at]); else if (had[had.length - 1] !== at) had.push(at); };
+    const parts = [e.title, ...e.units.map(u => u.text)].map(tokenize), plain = isUnaccented(parts.flat());
+    parts.forEach((tokens, i) => tokens.forEach(t => { put(known!.words, plain || t.loose ? `~${t.fold}` : t.acc, i - 1); put(known!.folds, t.fold, i - 1); }));
+    spoken.set(e, known);
   }
-  /** Có mục ghi quanh lúc ấy mang gần đủ chữ trong tên việc, chữ hiếm tính nặng hơn. Thà giữ thừa một dấu vết còn hơn mất một việc. */
-  tell({ task, first, last }: Job): boolean {
-    const words = [...new Set(wordsIn(task))].map(word => ({ word, worth: Math.log(1 + this.rows.length / ((this.count.get(word) ?? 0) + 0.5)) })), all = words.reduce((n, w) => n + w.worth, 0);
+  return known;
+}
+/** Một mục dài kể nhiều việc thì gom từ cả mục cũng đủ chữ của một việc nó không hề nhắc tới: chữ trong tên việc phải nằm ở tiêu đề hay trong chừng này ý liền nhau. */
+const SPAN = 2;
+/** Chữ của mọi mục nhật ký, để biết một việc đã được ghi lại chưa. */
+export class LogWords {
+  private readonly rows: (Spoken & { time: number; clock: boolean })[];
+  private readonly count = new Map<string, number>();
+  constructor(logs: MemoryEntry[], private readonly span = SPAN) {
+    this.rows = logs.map(e => ({ time: e.time, clock: !!e.clock, ...spokenIn(e) })).sort((a, b) => a.time - b.time);
+    for (const { folds } of this.rows) for (const w of folds.keys()) this.count.set(w, (this.count.get(w) ?? 0) + 1);
+  }
+  /** Có mục ghi từ lúc ấy trở đi mang gần đủ chữ trong tên việc, chữ hiếm tính nặng hơn. Thà giữ thừa một dấu vết còn hơn mất một việc. */
+  tell({ task, first, last }: Pick<Job, "task" | "first" | "last">): boolean {
+    const plain = foldText(task) === task.toLowerCase(), all = new Map(tokenize(task.normalize("NFC")).filter(t => t.fold.length > 1 && !/^[\d@#]/.test(t.fold)).map(t => [plain ? t.fold : t.acc, t.fold]));
+    const words = [...all].map(([word, fold]) => ({ word, fold, worth: Math.log(1 + this.rows.length / ((this.count.get(fold) ?? 0) + 0.5)) })), need = words.reduce((n, w) => n + w.worth, 0) * 0.85;
+    if (!words.length) return false;
+    const day = new Date(first).setHours(0, 0, 0, 0);
     let at = 0, end = this.rows.length;
-    while (at < end) { const mid = at + end >> 1; if (this.rows[mid].time < first - 2 * HOUR) at = mid + 1; else end = mid; }
-    for (; at < this.rows.length && this.rows[at].time <= last + 8 * HOUR; at++) if (words.reduce((n, w) => this.rows[at].words.has(w.word) ? n + w.worth : n, 0) >= all * 0.85) return true;
+    while (at < end) { const mid = at + end >> 1; if (this.rows[mid].time < day) at = mid + 1; else end = mid; }
+    for (; at < this.rows.length && this.rows[at].time <= last + LATE_MS; at++) {
+      const row = this.rows[at];
+      // Tiêu đề không ghi giờ thì chỉ biết là cùng ngày.
+      if (row.clock && row.time < first - EARLY_MS) continue;
+      const found = words.map(w => ({ worth: w.worth, at: plain ? row.folds.get(w.fold) ?? [] : [...row.words.get(w.word) ?? [], ...row.words.get(`~${w.fold}`) ?? []] })).filter(w => w.at.length);
+      if (found.reduce((n, w) => n + w.worth, 0) < need) continue;
+      for (let from = 0; from < Math.max(1, row.units - this.span + 1); from++) if (found.reduce((n, w) => w.at.some(i => i < 0 || i >= from && i < from + this.span) ? n + w.worth : n, 0) >= need) return true;
+    }
     return false;
   }
 }
-const wordsIn = (text: string) => foldText(text).split(/[^a-z0-9]+/).filter(word => word.length > 1 && !/^\d+$/.test(word));
 
 const row = ({ entry, units, alike }: MemoryHit, now: number): RecallRow => ({ id: entry.id, date: dateOf(entry, now), source: entry.source, title: entry.title,
   text: `${units.map(u => u.text).join(" // ")}${alike ? ` (+${alike} similar)` : ""}` });

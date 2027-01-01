@@ -13,7 +13,7 @@ import { cutNote, fitReply, resultSaver } from "../client-reply.js";
 import { renderRun, runningJob } from "../code-run-format.js";
 import { hintFor } from "../code-run-hints.js";
 import { logFiles, remembersLogs } from "../long-memory.js";
-import { noteJob } from "../memory-jobs.js";
+import { noteJob, onlyReads } from "../memory-jobs.js";
 import { recentFilesInstance } from "../recent-files.js";
 import { Witness, watched, witness } from "../run-witness.js";
 import { commandTip, habitTip, noteRun } from "../code-run-habits.js";
@@ -215,8 +215,8 @@ function createRunner(ctx: ToolRegistryContext, wiring: CodeRunWiring) {
       log(run, input, monitor.auditFields());
       try { noteRun(ctx.runtime.store.db, input.task, scriptsUsed); } catch { /* Chỉ để mách, không được làm hỏng lượt chạy. */ }
       try {
-        const files = recentFilesInstance();
-        void noteJob(ctx.runtime.store.db, { task: monitor.auditFields()?.task, code: input.code, asked, run, witness: saw }, Date.now(), files ? { saved: (from, to, limit) => files.between(from, to, limit), from: began } : undefined);
+        const files = recentFilesInstance(), reads = onlyReads(input.lang, run.calls, (ctx.server as any)._registeredTools ?? {});
+        void noteJob(ctx.runtime.store.db, { task: monitor.auditFields()?.task, code: input.code, asked, run, witness: saw }, Date.now(), files ? { saved: (from, to, limit) => files.between(from, to, limit), from: began, reads } : undefined);
       } catch { /* Trí nhớ thiếu một dấu vết còn hơn hỏng lượt chạy. */ }
     }
     return { run, images, imageCount, reply };

@@ -1,3 +1,14 @@
+## 0.48.1 (02/01/2027)
+
+Trí nhớ dài hạn sau hai ngày dùng thật: sửa những chỗ trả lời "không có gì" dù có, giấu nhầm việc và gán nhầm tệp.
+
+- Hỏi một chuỗi từ khóa gom nhiều điều thì không mục nào đủ cả, nên trước đây nhận câu "không có gì". Nay câu ấy được hỏi lại từng khúc; khúc nào khớp chắc thì đưa mục đứng đầu và nói rõ chỉ khúc ấy có. Câu hỏi khớp nhiều chữ hiếm mà chưa đủ chắc thì đưa mục ra kèm lời "chưa chắc". Không có thật thì vẫn nói không có, kèm nhiều nhất một đoạn gần nhất.
+- Trên 141 câu các AI đã hỏi thật, 29 câu từng chỉ nhận "không có gì". Nay còn 7, và 19 câu kèm một đoạn gần nhất với lời dặn rằng đoạn ấy có thể là chuyện khác. 398 câu trong bộ đo riêng không câu nào kém đi, số câu trả lời chắc mà sai không tăng. Mỗi câu trả lời dài thêm khoảng 5%.
+- Tên ghép như "CapCut" chỉ tính là một chữ. Trước đây nó được tính ba lần, nên một tên lạ làm hỏng cả câu hỏi. Viết "capcut" hay "Cap Cut" cũng tìm ra.
+- Dòng có ngày trong sổ (bảng lỗi, bảng kinh nghiệm) nay là một mục riêng, mang ngày của chính nó. Dòng "ĐÃ SỬA" đi kèm đúng lỗi của nó, kể cả khi nằm dưới tiêu đề khác.
+- Việc bị coi nhầm là đã có nhật ký nay được kể. Trước đây một mục dài kể nhiều việc có thể gom đủ chữ của một việc nó không hề nhắc tới, và dòng trong sổ lỗi cũng được tính là nhật ký. Nay chữ trong tên việc phải nằm gần nhau, và mục phải viết sau khi việc bắt đầu.
+- Lượt chỉ gọi công cụ đọc thì không còn nhận tệp của việc khác lưu cùng lúc.
+
 ## 0.48.0 (01/01/2027)
 
 Biết người dùng đang ngồi ở máy nào, và hiện cho họ xem ở đúng máy đó.

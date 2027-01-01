@@ -98,11 +98,14 @@ const keepSeen = (db: DatabaseSync, id: number, seen: Seen | undefined, { settle
   open(db).edits++;
 };
 
+/** Script JS chỉ chạm tới ổ đĩa qua lệnh nó gọi: lệnh nào cũng chỉ đọc thì lượt ấy không tự lưu tệp nào. Python và PowerShell thì ghi thẳng được. */
+export const onlyReads = (lang: string | undefined, calls: { name: string }[], tools: Record<string, { annotations?: { readOnlyHint?: boolean } } | undefined>): boolean =>
+  (!lang || lang === "js") && calls.every(call => tools[call.name]?.annotations?.readOnlyHint === true);
 /**
  * Một lượt code_run vừa xong. Chưa lấy xong sổ cũ thì thôi: phần ấy đọc thẳng từ sổ, kể cả lượt này.
  * `from` là lúc lượt ấy bắt đầu: tệp nào lưu từ lúc ấy mà script hay kết quả nhắc tới thì ghi vào sau vài giây, khi chỉ mục tệp đã kịp thấy.
  */
-export function noteJob(db: DatabaseSync, run: JobRun, now = Date.now(), files?: { saved: SavedFiles; from: number; waitMs?: number }): Promise<void> | undefined {
+export function noteJob(db: DatabaseSync, run: JobRun, now = Date.now(), files?: { saved: SavedFiles; from: number; /** Lượt này chỉ gọi công cụ đọc. */ reads?: boolean; waitMs?: number }): Promise<void> | undefined {
   const key = keyOf(run.task ?? "");
   if (key.length < 6 || key === OWN || !filled(db)) return;
   const had = db.prepare("SELECT * FROM memory_jobs WHERE key = ? AND last > ? ORDER BY last DESC LIMIT 1").get(key, now - GAP_MS) as Row | undefined;
@@ -113,7 +116,8 @@ export function noteJob(db: DatabaseSync, run: JobRun, now = Date.now(), files?:
   if (!files) return;
   const link = linkText(run.code, run.run?.value), named = linkText(run.code, undefined), began = files.from - 1_000, since = had ? Math.min(began, Math.max(had.last, began - BETWEEN_MS)) : began;
   const find = () => {
-    const all = files.saved(since, now + FLUSH_MS / 2, 800), during = all.filter(f => f.t >= began), before = all.filter(f => f.t < began && !HANDED_IN.test(f.path));
+    // Lượt chỉ đọc không tự lưu được tệp nào: tệp hiện ra đúng lúc ấy phải được gọi tên trong mã mới tính, không thì là của việc chạy cùng lúc.
+    const own = files.reads ? Infinity : began, all = files.saved(since, now + FLUSH_MS / 2, 800), during = all.filter(f => f.t >= own), before = all.filter(f => f.t < own && !HANDED_IN.test(f.path));
     addFiles(db, id, [...savedBy(during, link), ...savedBy(before, named, true)]);
   };
   return new Promise(done => { setTimeout(() => { try { find(); } catch { /* Thiếu một tệp còn hơn hỏng lượt chạy. */ } done(); }, files.waitMs ?? FLUSH_MS).unref(); });

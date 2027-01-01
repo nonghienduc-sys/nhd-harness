@@ -128,7 +128,7 @@ const BEFORE_DATE = new Set(["ngay", "hom", "sang", "trua", "chieu", "toi", "dem
 export const SYLLABLE = /^(?:ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdghklmnpqrstvx])?(?:uyê|uye|uya|uyu|oai|oao|oay|oeo|uay|uoi|uou|ieu|yeu|ai|ao|au|ay|eo|eu|ia|ie|iu|oa|oe|oi|oo|ua|ue|ui|uo|uu|uy|ye|a|e|i|o|u|y)(?:ch|ng|nh|c|m|n|p|t)?$/;
 
 export type Intent = { now: boolean; why: boolean; where: boolean; count: boolean; when: boolean; who: boolean; open: boolean; how: boolean };
-export type Slot = { fold: string; acc: string; loose: boolean; weight: number; /** Viết đúng như người hỏi gõ, và chỗ nó đứng trong câu: để báo lại chữ nào không thấy trong trí nhớ. */ shown: string; at: number };
+export type Slot = { fold: string; acc: string; loose: boolean; weight: number; /** Viết đúng như người hỏi gõ, và chỗ nó đứng trong câu: để báo lại chữ nào không thấy trong trí nhớ. */ shown: string; at: number; /** Phần của một tên ghép: `weight` chỉ còn chừng này so với khi đứng một mình. */ share?: number };
 export type Expansion = { phrase: Phrase; slots: number[]; weight: number };
 /** `counted` là danh từ đứng sau "bao nhiêu", "mấy": câu trả lời thường viết con số ngay trước nó ("08 hộ", "6 khách"). */
 export type Query = { counted?: number; part?: [number, number]; slots: Slot[]; pairs: [number, number][]; expansions: Expansion[]; days: { day: number; month: number; year?: number }[]; range?: [number, number]; intent: Intent; plain: boolean; long: boolean };
@@ -170,6 +170,18 @@ const PART: [RegExp, [number, number]][] = [[/\bsang (?:nay|qua|hom|ngay|\d)/, [
 const startsAt = (list: Token[], at: number, phrase: Phrase, plain: boolean) =>
   phrase.every((p, k) => { const t = list[at + k]; return !!t && (plain || t.loose ? t.fold === p.fold : t.acc === p.acc); });
 
+/** Tên ghép ("CapCut") được tách ra cả cụm lẫn từng mảnh: cụm đứng ở `first`, mảnh cuối ở `last`. */
+function compound(all: Token[], i: number): { first: number; last: number } | undefined {
+  if (!all[i].part) return undefined;
+  const same = (j: number) => all[j]?.part === true && all[j].at === all[i].at;
+  let first = i, last = i;
+  while (same(first - 1)) first--;
+  while (same(last + 1)) last++;
+  return last - first < 2 ? undefined : { first, last };
+}
+/** Cả cụm và các mảnh của một tên ghép cộng lại chỉ đáng giá bằng một chữ, không thì một tên lạ nặng gấp ba mọi chữ khác. */
+const WHOLE = 0.6;
+
 /** Câu hỏi hay yêu cầu thành các ý cần tìm. `max` là số chữ tối đa giữ lại: yêu cầu dài thì phần đầu nói việc cần làm. */
 export function readQuery(input: string, now = Date.now(), max = 48): Query {
   const text = plainTelex(input.normalize("NFC")).normalize("NFC");
@@ -197,9 +209,9 @@ export function readQuery(input: string, now = Date.now(), max = 48): Query {
     const place = slots.length < 14 ? 1 : slots.length < 28 ? 0.6 : 0.35, shown = text.slice(t.at, t.end);
     // Tên riêng viết hoa giữa câu và ngày tháng là thứ phân biệt mục này với mục khác, không phải chữ đi kèm.
     const name = !day && /^[a-z]{4,}$/.test(t.fold) && !SYLLABLE.test(t.fold) || i > 0 && !shouting && /^\p{Lu}\p{Ll}/u.test(shown) && !/[.!?:\n]\s*["“(]?$/.test(text.slice(0, t.at));
-    const weight = place * (day ? 1.8 : name ? 1.4 : ASKED_NOUN.has(t.acc) && drop[i] ? 0.5 : 1);
+    const group = compound(all, i), share = !group ? 1 : i === group.first ? WHOLE : (1 - WHOLE) / (group.last - group.first), weight = place * (day ? 1.8 : name ? 1.4 : ASKED_NOUN.has(t.acc) && drop[i] ? 0.5 : 1) * share;
     seen.set(key, slots.length); slotAt.set(i, slots.length);
-    slots.push({ fold: t.fold, acc: t.acc, loose: plain || t.loose, weight, shown, at: t.at });
+    slots.push({ fold: t.fold, acc: t.acc, loose: plain || t.loose, weight, shown, at: t.at, ...(share < 1 ? { share } : {}) });
   });
   const counted = all.findIndex((t, i) => t.acc === "mấy" || t.fold === "nhieu" && all[i - 1]?.fold === "bao");
   const noun = counted < 0 ? undefined : [counted + 1, counted + 2].map(i => slotAt.get(i)).find(i => i !== undefined);
@@ -207,10 +219,19 @@ export function readQuery(input: string, now = Date.now(), max = 48): Query {
   const pairs: [number, number][] = [], had = new Set<string>();
   for (let i = 0; i + 1 < all.length; i++) {
     const a = slotAt.get(i), b = slotAt.get(i + 1);
-    if (a === undefined || b === undefined || a === b || slots[a].fold[0] === "@" || slots[b].fold[0] === "@" || had.has(`${a},${b}`)) continue;
+    // "CapCut" và "Cut" nằm trong cùng một tên: không phải hai chữ đứng cạnh nhau.
+    if (a === undefined || b === undefined || a === b || all[i].part && all[i].at === all[i + 1].at || slots[a].fold[0] === "@" || slots[b].fold[0] === "@" || had.has(`${a},${b}`)) continue;
     had.add(`${a},${b}`); pairs.push([a, b]);
   }
   const expansions: Expansion[] = [];
+  all.forEach((_, i) => {
+    const group = compound(all, i);
+    if (group?.first !== i) return;
+    // "CapCut", "capcut" và "Cap Cut" là một: gặp kiểu viết nào cũng coi như đủ cả tên.
+    const whole = slotAt.get(i), parts = all.slice(i + 1, group.last + 1), slotsOf = parts.flatMap((_, k) => slotAt.get(i + 1 + k) ?? []);
+    if (whole === undefined) return;
+    expansions.push({ phrase: [{ fold: all[i].fold, acc: all[i].acc }], slots: slotsOf, weight: 1 }, { phrase: parts.map(p => ({ fold: p.fold, acc: p.acc })), slots: [whole, ...slotsOf], weight: 0.9 });
+  });
   for (const group of sameGroups()) for (const phrase of group) {
     for (let i = 0; i + phrase.length <= all.length; i++) {
       if (!startsAt(all, i, phrase, plain)) continue;
@@ -221,6 +242,13 @@ export function readQuery(input: string, now = Date.now(), max = 48): Query {
   }
   const part = PART.find(([name]) => name.test(folded))?.[1];
   return { counted: noun, part, slots, pairs, expansions, days, range: relativeDays(folded, now), intent: intentOf(text, plain), plain, long: slots.length > 14 };
+}
+
+/** Câu hỏi gom nhiều điều, chia tại dấu phẩy, dấu chấm và chữ nối. Khúc chỉ có một từ ("máy bàn") thì quá rộng, không hỏi riêng; hai tên riêng thì được. */
+export function clausesOf(line: string, now = Date.now(), most = 6): string[] {
+  const size = (part: string) => readQuery(part, now).slots.reduce((n, s) => n + (s.share && s.share < WHOLE ? 0 : s.weight / (s.share ?? 1) > 1.2 ? 1.5 : 1), 0);
+  const parts = line.split(/\s*[;!?\n]+\s*|\s*[,.:]\s+|\s+(?:và|hoặc|hay|[-–|/+&])\s+/iu).map(x => x.trim()).filter(x => x && size(x) >= 3);
+  return parts.length > 1 ? [...new Set(parts)].slice(0, most) : [];
 }
 
 // "token: 2.954" là số token đã tốn, không phải khóa: khóa thật dài và có cả chữ lẫn số.

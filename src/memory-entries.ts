@@ -19,6 +19,8 @@ export type MemoryEntry = {
   /** `log`: việc đã xảy ra, chỉ thêm. `page`: trang được sửa tại chỗ (luật, thông tin, tình hình). `note`: ghi nhớ hay quy trình. `job`: dấu vết của việc không có mục nhật ký. */
   kind: "log" | "page" | "note" | "job";
   units: MemoryUnit[];
+  /** Một dòng trong sổ, không phải một mục viết dưới tiêu đề riêng. */
+  row?: true;
 };
 
 const DAY = 86_400_000;
@@ -107,25 +109,52 @@ function unitsOf(lines: string[], max: number): string[] {
   return out;
 }
 
+/** Sổ ghi mỗi việc một dòng, như sổ lỗi chung: "- 31/12/2026 12:55 | t.upload | trang có nhiều ô tệp | Tạm: gọi đúng ô | #L77a902". */
+const ROW = /^ {0,3}(?:[-*+•]\s+)?((?:\d{1,2}\/\d{1,2}(?:\/\d{4})?|\d{4}-\d{1,2}-\d{1,2})[\s,]+\d{1,2}\s*[:hg]\s*\d{2})\s*\|\s*(\S.*)$/i;
+const ONLY_MODEL = new RegExp(`^${MODEL}$`, "iu"), FIXED = /^ĐÃ SỬA((?:[\s,]*#L[0-9a-f]{6})+)$/, CODE = /#(L[0-9a-f]{6})\s*$/;
+/**
+ * Mỗi dòng như thế là một mục riêng, mang ngày giờ và tên của chính nó. Để chung thì cả sổ thành một mục khổng lồ mang tên và ngày của tiêu đề đứng trên:
+ * ngày 01/01/2027 một mục như vậy nhận vơ tên của ba việc chưa ai ghi nhật ký, và lỗi nào trong sổ cũng hiện dưới cái tên không dính gì tới nó.
+ * Dòng "ĐÃ SỬA #L…" đi theo lỗi nó nói tới, để hỏi lỗi ấy là biết luôn đã sửa hay chưa.
+ */
+function splitRows(d: Draft, year: number, now: number, byCode: Map<string, Draft>): Draft[] {
+  const rows: Draft[] = [], rest: string[] = [];
+  let open: Draft | undefined, fence = false;
+  d.body.forEach((line, i) => {
+    if (/^\s*```/.test(line)) fence = !fence;
+    const m = fence ? null : ROW.exec(line), stamp = m ? stampOf(m[1], year, now) : undefined;
+    if (!m || !stamp?.clock) { if (open && /^\s{2,}\S/.test(line)) open.body.push(line); else { open = undefined; rest.push(line); } return; }
+    const cells = m[2].split(/\s*\|\s*/).filter(Boolean), fixed = FIXED.exec(cells[0]), known = fixed ? [...fixed[1].matchAll(/#(L[0-9a-f]{6})/g)].flatMap(x => byCode.get(x[1]) ?? []) : [];
+    if (known.length) { for (const row of known) (row.after ??= []).push({ text: `ĐÃ SỬA ${m[1].trim()}: ${cells.slice(1).join(" | ")}`, time: stamp.time }); open = undefined; return; }
+    if (cells.length > 1 && ONLY_MODEL.test(cells[0])) cells.shift();
+    const title = cells.length > 1 && cells[0].length <= 110 ? cells.shift()! : "", code = CODE.exec(m[2])?.[1];
+    open = { heading: `${m[1].trim()} | ${title}`, line: d.line + i + (d.heading ? 1 : 0), body: [`- ${cells.join(" | ")}`], stamp: { ...stamp, rest: title }, row: true };
+    rows.push(open); if (code) byCode.set(code, open);
+  });
+  if (!rows.length) return [d];
+  return [...(rest.some(line => line.trim()) || !d.heading ? [{ ...d, body: rest }] : []), ...rows];
+}
+
 /** Phần chỉ dẫn cách ghi nhật ký: lặp ở mọi tệp, không phải điều đã xảy ra. */
 const BOILERPLATE = /^(?:mau mot muc|mau nhat ky|huong dan ghi nhat ky|cach ghi nhat ky|quy tac ghi)/;
 const hash = (text: string, length: number) => createHash("sha1").update(text).digest("base64url").replace(/[-_]/g, "").toLowerCase().slice(0, length);
 
-type Draft = { heading: string; line: number; body: string[]; stamp?: Stamp };
+type Draft = { heading: string; line: number; body: string[]; stamp?: Stamp; /** Một dòng trong sổ, không phải một tiêu đề. */ row?: true; /** Điều xảy ra sau đó với chính mục này. */ after?: MemoryUnit[] };
 export type ReadOptions = { /** Lúc sửa tệp lần cuối. */ mtime: number; now?: number; /** Các mục đã đọc lần trước, tra theo `key`. */ reuse?: Map<string, MemoryEntry>; unitChars?: number };
 export function readEntries(file: string, source: string, input: string, opts: ReadOptions): MemoryEntry[] {
   const now = opts.now ?? Date.now(), mtime = opts.mtime, max = opts.unitChars ?? 320;
   const text = input.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n"), year = new Date(Math.min(mtime, now)).getFullYear();
   const make = (d: Draft, kind: MemoryEntry["kind"], time: number, title: string, keys = ""): MemoryEntry | undefined => {
-    const body = d.body.join("\n"), key = hash(`${kind}\n${time}\n${d.heading}\n${keys}\n${body}`, 24), had = opts.reuse?.get(key);
+    const body = d.body.join("\n"), after = d.after ?? [], key = hash(`${kind}\n${time}\n${d.heading}\n${keys}\n${body}${after.map(u => `\n${u.text}`).join("")}`, 24), had = opts.reuse?.get(key);
     if (had) { had.line = d.line; return had; }
-    const units = unitsOf(d.body, max).map(value => {
-      const own = kind === "log" ? /^\W*(?:sáng |chiều |tối |ngày )?\d{1,2}\/\d{1,2}/i.test(value) ? stampOf(value.slice(0, 40), year, now)?.time : undefined : lastDay(value, year, now);
+    const units: MemoryUnit[] = unitsOf(d.body, max).map(value => {
+      const own = d.row ? undefined : kind === "log" ? /^\W*(?:sáng |chiều |tối |ngày )?\d{1,2}\/\d{1,2}/i.test(value) ? stampOf(value.slice(0, 40), year, now)?.time : undefined : lastDay(value, year, now);
       return { text: value, time: own ?? time };
     });
+    for (const { text: said, time: at } of after) units.push({ text: clean(said), time: at, told: true });
     if (!units.length && !title) return undefined;
     if (!units.length) units.push({ text: title, time });
-    return { id: hash(`${source}\n${d.heading}\n${body.slice(0, 300)}`, 6), key, file, source, line: d.line, title: title.slice(0, 160), keys, time, clock: d.stamp?.clock ?? "", kind, units };
+    return { id: hash(`${source}\n${d.heading}\n${body.slice(0, 300)}`, 6), key, file, source, line: d.line, title: title.slice(0, 160), keys, time, clock: d.stamp?.clock ?? "", kind, units, ...(d.row ? { row: true as const } : {}) };
   };
   if (/^---\n/.test(text)) {
     const close = text.indexOf("\n---", 4), head = close > 0 ? text.slice(4, close) : "", field = (name: string) => new RegExp(`^${name}:\\s*(.+)$`, "m").exec(head)?.[1]?.trim() ?? "";
@@ -146,15 +175,18 @@ export function readEntries(file: string, source: string, input: string, opts: R
     if (!stamp && cur.stamp && head[1].length > level) { cur.body.push(line); return; }
     cur = { heading: head[2], line: i + 1, body: [], stamp }; level = head[1].length; drafts.push(cur);
   });
-  const dated = drafts.filter(d => d.stamp).length, isLog = dated >= 3 && dated * 2 >= drafts.length - 1 || dated >= 12;
+  const byCode = new Map<string, Draft>(), parts = drafts.flatMap(draft => splitRows(draft, year, now, byCode));
+  // Sổ chỉ gồm những dòng có ngày giờ, không có tiêu đề nào ngoài tên sổ, cũng là nhật ký.
+  const dated = drafts.filter(d => d.stamp).length, isLog = dated >= 3 && dated * 2 >= drafts.length - 1 || dated >= 12 || drafts.length <= 2 && parts.filter(d => d.row).length >= 12;
   const first = drafts.find(d => d.stamp)?.stamp?.time;
   let asOf: number | undefined;
   const out: MemoryEntry[] = [];
-  for (const d of drafts) {
+  for (const d of parts) {
     if (BOILERPLATE.test(foldText(d.heading).replace(/[^a-z0-9]+/g, " ").trim())) continue;
-    const title = d.stamp ? titleOf(d.stamp.rest) : clean(d.heading);
+    const title = d.row ? clean(d.stamp!.rest) : d.stamp ? titleOf(d.stamp.rest) : clean(d.heading);
     // Phần tóm tắt đầu nhật ký thường cũ hơn các mục bên dưới: lấy ngày "cập nhật" ghi trong nó hay trong phần ngay trên.
-    if (d.stamp) asOf = undefined;
+    if (d.row) { /* Dòng trong sổ có ngày của nó, không nói gì về phần đứng dưới. */ }
+    else if (d.stamp) asOf = undefined;
     else { const said = [d.heading, ...d.body.slice(0, 4)].find(line => /cập nhật|cap nhat|updated/i.test(line)); if (said) asOf = lastDay(said, year, now) ?? asOf; }
     const entry = make(d, isLog ? "log" : "page", d.stamp?.time ?? (isLog ? asOf ?? first ?? mtime : mtime), title);
     if (entry) out.push(entry);

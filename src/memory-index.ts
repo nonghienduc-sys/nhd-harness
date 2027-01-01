@@ -13,6 +13,8 @@ export type MemoryAnswer = {
   sure: boolean;
   /** Chữ được hỏi mà cả kho không có. */
   missing: string[];
+  /** Kho coi như không có điều được hỏi: `hits` chỉ còn một đoạn ngắn gần nhất, để người hỏi tự thấy nó có dính gì không. */
+  none?: true;
 };
 export type SearchOptions = { limit?: number; maxChars?: number; now?: number; source?: string; since?: number; perEntry?: number; keepWeak?: boolean; /** Chỉ tìm trong những mục này. */ among?: (entry: MemoryEntry) => boolean };
 
@@ -39,6 +41,10 @@ export type IndexOptions = {
   whole: number;
   /** Độ phủ từ `enough` là chắc; dưới `floor` coi như trong trí nhớ không có; ở giữa thì chỉ đưa vài mục gần nhất kèm lời báo. */
   enough: number; floor: number; weak: number;
+  /** Dưới `floor` mà còn từ chừng này thì vẫn đưa một đoạn gần nhất. */
+  hint: number;
+  /** Dưới `floor` mà những chữ đã khớp cộng lại đáng giá từ chừng này (ba bốn chữ hiếm) thì vẫn coi như có thể có điều được hỏi. */
+  plenty: number;
   /** Như `weak`, cho mục thứ hai: một mình mục đứng đầu thì chưa biết có đúng điều được hỏi không. */
   second: number;
   /** Mục mới hơn mọi mục đã chọn, phủ ít nhất chừng này so với mục đứng đầu, thì được thêm vào. */
@@ -58,7 +64,7 @@ export type IndexOptions = {
 export const INDEX_DEFAULTS: IndexOptions = {
   head: 0.92, near: 0.3, label: 0.25, part: 0.7, pair: 0.57, alone: 0.65, loosePair: 0.4, newPair: 0.5, aloneCover: 0.6, newCover: 1,
   k: 0.6, b: 0.3, cover: 0.75, recent: 0.2, recentNow: 0.7, days: 15, page: 1.1, note: 1, other: 0.75, state: 1.6, pageAge: 1, noteAge: 0.5, job: 0.7, top: 0.7,
-  project: 0.05, whole: 650, enough: 0.42, floor: 0.3, weak: 0.57, second: 0.5, fresh: 0.75, onDay: 1.9, offDay: 0.6, counted: 1.35, told: 700, machine: 0.25, named: 0.8,
+  project: 0.05, whole: 650, enough: 0.42, floor: 0.3, hint: 0.2, plenty: 2.2, weak: 0.57, second: 0.5, fresh: 0.75, onDay: 1.9, offDay: 0.6, counted: 1.35, told: 700, machine: 0.25, named: 0.8,
 };
 
 const DAY = 86_400_000;
@@ -80,7 +86,7 @@ type Want = { slot: number; acc: number; loose: boolean; weight: number };
 type Phrase = { folds: number[]; accs: number[]; slots: number[]; weight: number };
 /** Số chữ được hỏi có trong từng ý, từng tiêu đề, từng tên nguồn; và mỗi chữ, mỗi cặp có mặt ở bao nhiêu ý. */
 export type Counts = { q: Query; entries: MemoryEntry[]; heads: Row[]; rows: Row[][]; tags: Map<string, Row>; df: Float32Array; dfPair: Float32Array; units: number; words: number };
-type Scored = { n: number; at: number; score: number; cover: number };
+type Scored = { n: number; at: number; score: number; cover: number; /** Giá trị của những chữ đã khớp, không trừ khi hai chữ tình cờ đứng cạnh nhau trong câu hỏi mà ở đây thì không. */ got: number };
 /** Một câu hỏi đã chấm xong với mọi ý trong kho, chưa chọn ý nào để trả. */
 export type Look = { counts: Counts; scored: Scored[]; worth: number[] };
 
@@ -199,7 +205,7 @@ export class MemoryIndex {
     // Chữ lẻ của một từ ghép thật thì mất nghĩa; chữ lẻ của hai chữ tình cờ cạnh nhau thì không.
     const aloneAt = paired.map(list => 1 - (1 - o.alone) * list.reduce((m, p) => dfPair[p] ? Math.max(m, bonds[p]) : m, 0));
     // Yêu cầu dài có nhiều chữ chung chung: đo độ phủ trên những chữ đáng giá nhất thôi.
-    const best = [...worth.keys()].sort((a, b) => worth[b] - worth[a]).slice(0, q.long ? 8 : S);
+    const order = [...worth.keys()].sort((a, b) => worth[b] - worth[a]), best = order.slice(0, q.long ? 8 : S), heard = new Set(order.filter(s => df[s]).slice(0, q.long ? 8 : S));
     // Độ phủ khắt khe hơn điểm: cặp chữ chưa từng có trong kho và chữ lẻ của một cặp là dấu hiệu kho không có điều được hỏi.
     const pairCover = q.long ? pairWorth.map(() => 0) : q.pairs.map(([a, b], p) => Math.min(q.slots[a].weight, q.slots[b].weight) * rare(dfPair[p]) * (dfPair[p] ? Math.max(bonds[p], o.loosePair) : o.newCover) / 2);
     const total = best.reduce((n, s) => n + worth[s], 0) + pairCover.reduce((n, w) => n + w, 0) || 1;
@@ -224,7 +230,7 @@ export class MemoryIndex {
         const row = rows[n][at];
         if (!row && !head) return;
         const field = this.fields.get(u)!, size = 1 - o.b + o.b * field.fold.length / average;
-        let score = 0, cover = 0;
+        let score = 0, cover = 0, got = 0;
         for (let p = 0; p < P; p++) {
           const has = row && row.pf[p] > 0 ? 1 : head && head.pf[p] > 0 ? o.head : aroundPair[p] > 0 ? o.near : 0;
           score += o.pair * pairWorth[p] * has;
@@ -237,6 +243,7 @@ export class MemoryIndex {
           const lone = v > 0 && paired[s].length > 0 && !paired[s].some(p => (row && row.pf[p] > 0) || (head && head.pf[p] > 0) || (tag && tag.pf[p] > 0));
           score += worth[s] * v * (lone ? aloneAt[s] : 1);
           if (!q.long || best.includes(s)) cover += worth[s] * Math.min(1, v) * (lone ? o.aloneCover : 1);
+          if (heard.has(s)) got += worth[s] * Math.min(1, v) * (lone ? aloneAt[s] : 1);
         }
         cover /= total;
         score *= (1 - o.cover + o.cover * cover) * kind;
@@ -246,7 +253,7 @@ export class MemoryIndex {
         if (q.part && e.clock && (sameDay || q.range)) { const hour = day.getHours() + day.getMinutes() / 60; score *= hour >= q.part[0] && hour < q.part[1] ? 1.25 : 0.8; }
         if (q.range) score *= u.time >= q.range[0] && u.time <= q.range[1] ? 1.8 : 0.5;
         score *= typeBoost(q, field.marks);
-        if (score > 0) scored.push({ n, at, score, cover });
+        if (score > 0) scored.push({ n, at, score, cover, got });
       });
     });
     scored.sort((a, b) => b.score - a.score || entries[b.n].time - entries[a.n].time);
@@ -254,14 +261,19 @@ export class MemoryIndex {
   }
 
   /** Chọn những ý đáng trả: mục đứng đầu trả rộng, các mục sau mỗi mục vài ý, bỏ ý trùng, dừng khi đủ chữ. */
-  pick(c: Counts, scored: Scored[], worth: number[], opts: SearchOptions = {}, o: IndexOptions = this.options): MemoryAnswer {
+  pick({ counts: c, scored, worth }: Look, opts: SearchOptions = {}, o: IndexOptions = this.options): MemoryAnswer {
     const { q, entries } = c, coverage = scored.slice(0, 5).reduce((m, x) => Math.max(m, x.cover), 0);
     const missing = absentIn(c);
     const inRange = !q.range || scored.length > 0 && entries[scored[0].n].units[scored[0].at].time >= q.range[0];
     const sure = coverage >= o.enough && !missing.length && inRange;
-    if (!scored.length || coverage < o.floor && !opts.keepWeak) return { hits: [], coverage, sure: false, missing };
+    // Câu hỏi càng dài, càng nhiều tên lạ thì càng khó có mục nào đủ mọi chữ: dưới mức thì xem mục gần nhất đã khớp được bao nhiêu chữ đáng giá.
+    const near = coverage < o.floor, nearest = scored.slice(0, 5).reduce<Scored | undefined>((a, b) => a && a.got >= b.got ? a : b, undefined);
+    if (!nearest || near && nearest.got < o.plenty && !opts.keepWeak) {
+      const x = coverage >= o.hint ? nearest : undefined;
+      return { hits: x ? [{ entry: entries[x.n], score: x.score, coverage: x.cover, units: [{ at: x.at, score: x.score, text: focus(entries[x.n].units[x.at], q, 220, worth) }], alike: 0 }] : [], coverage, sure: false, missing, none: true };
+    }
 
-    const limit = opts.limit ?? 5, per = opts.perEntry ?? 3, room = opts.maxChars ?? 1800;
+    const limit = Math.min(opts.limit ?? 5, near ? 3 : Infinity), per = opts.perEntry ?? 3, room = Math.min(opts.maxChars ?? 1800, near ? 900 : Infinity);
     const hits = new Map<number, MemoryHit>(), shown: { set: Set<number>; n: number }[] = [];
     let used = 0;
     // Hai lượt chạy định kỳ chỉ khác nhau con số: là một khi hỏi chung, là hai khi hỏi đúng một ngày hay một con số.
@@ -281,7 +293,7 @@ export class MemoryIndex {
       return true;
     };
     // Dấu vết của một việc: điều nó để lại đi kèm lời nhờ, vì người ta hỏi "xong chưa" mà kết quả thì không trùng chữ nào với câu hỏi.
-    const tell = (n: number, most: number) => { const stop = Math.min(room, used + Math.min(most, room / 2)); entries[n].units.forEach((u, at) => { if (u.told) put({ n, at, score: 0, cover: 0 }, 420, stop); }); };
+    const tell = (n: number, most: number) => { const stop = Math.min(room, used + Math.min(most, room / 2)); entries[n].units.forEach((u, at) => { if (u.told) put({ n, at, score: 0, cover: 0, got: 0 }, 420, stop); }); };
     let lead = scored[0];
     // Dấu vết việc chỉ có lời nhờ, mà lời nhờ thì giống câu hỏi hơn mọi câu trả lời: không lấy nó làm mốc để loại các mục khác.
     const told = entries[lead.n].kind === "job" && scored.find(x => entries[x.n].kind !== "job");
@@ -292,7 +304,7 @@ export class MemoryIndex {
     // Quanh ý khớp nhất: ưu tiên ý cũng khớp hay có chữ mà ý ấy còn thiếu, rồi ý ngay sau, rồi ý có đúng loại điều được hỏi (số, ngày, đường dẫn).
     const mine = new Map(scored.filter(x => x.n === lead.n).map(x => [x.at, x.score])), rows = c.rows[lead.n], all = worth.reduce((n, w) => n + w, 0) || 1;
     const adds = (at: number) => worth.reduce((n, w, s) => n + ((rows[at]?.tf[s] ?? 0) >= 0.5 && (rows[lead.at]?.tf[s] ?? 0) < 0.5 ? w : 0), 0) / all;
-    const beside = entry.units.map((u, at) => ({ n: lead.n, at, cover: 0, score: mine.get(at) ?? 0, rank: (mine.get(at) ?? 0) / lead.score + 1.5 * adds(at) + (typeBoost(q, this.fields.get(u)!.marks) - 1) * 2 + (at === lead.at + 1 ? 0.25 : at === lead.at - 1 ? 0.1 : 0) })).filter(x => x.at !== lead.at);
+    const beside = entry.units.map((u, at) => ({ n: lead.n, at, cover: 0, got: 0, score: mine.get(at) ?? 0, rank: (mine.get(at) ?? 0) / lead.score + 1.5 * adds(at) + (typeBoost(q, this.fields.get(u)!.marks) - 1) * 2 + (at === lead.at + 1 ? 0.25 : at === lead.at - 1 ? 0.1 : 0) })).filter(x => x.at !== lead.at);
     for (const x of beside.sort((a, b) => b.rank - a.rank)) if (used < o.whole) put(x, 300, Math.min(room, o.whole + 120));
     const asked = askedMarks(q), marks = (x: Scored) => this.fields.get(entries[x.n].units[x.at])!.marks;
     for (const x of scored) {
@@ -332,7 +344,7 @@ export class MemoryIndex {
   answer(looks: Look[], opts: SearchOptions = {}): MemoryAnswer {
     // Chỉ một cách dùng chữ kho không có thì chưa phải là không có điều ấy: lấy cách mà kho biết đủ chữ làm chính.
     const main = looks.length > 1 && looks.find(look => !absentIn(look.counts).length) || looks[0];
-    return main ? this.pick(main.counts, looks.length > 1 ? fuse(looks) : main.scored, main.worth, opts) : { hits: [], coverage: 0, sure: false, missing: [] };
+    return main ? this.pick(looks.length > 1 ? { ...main, scored: fuse(looks) } : main, opts) : { hits: [], coverage: 0, sure: false, missing: [] };
   }
   search(input: string | Query, opts: SearchOptions = {}): MemoryAnswer {
     const look = this.look(input, this.scope(opts), opts.now ?? Date.now());
@@ -345,15 +357,15 @@ function absentIn({ q, df }: Counts): string[] {
   // Tên ghép ("QuanLyKho") mà kho có từng phần của nó thì không coi là thiếu.
   const known = new Set(q.slots.flatMap((s, i) => df[i] ? [s.at] : []));
   // Một tiếng đứng lẻ ("chi") không nói lên gì: kèm tiếng sau nó ("chi nhánh").
-  const named = (i: number) => { const next = SYLLABLE.test(q.slots[i].fold) && q.pairs.find(([a]) => a === i); return next ? `${q.slots[i].shown} ${q.slots[next[1]].shown}` : q.slots[i].shown; };
-  return [...new Set(q.slots.flatMap((s, i) => !known.has(s.at) && s.weight >= 1 && s.shown.length > 2 && !/^\d/.test(s.shown) ? [named(i)] : []))];
+  const named = (i: number) => { const next = !q.slots[i].share && SYLLABLE.test(q.slots[i].fold) && q.pairs.find(([a]) => a === i); return next ? `${q.slots[i].shown} ${q.slots[next[1]].shown}` : q.slots[i].shown; };
+  return [...new Set(q.slots.flatMap((s, i) => !known.has(s.at) && s.weight / (s.share ?? 1) >= 1 && s.shown.length > 2 && !/^\d/.test(s.shown) ? [named(i)] : []))];
 }
 /** Vài cách hỏi cho một điều: điểm tính theo ý đứng đầu của từng cách rồi lấy trung bình, nên ý nào nhiều cách cùng tìm ra thì lên trên. */
 function fuse(looks: Look[]): Scored[] {
   const sum = new Map<string, Scored>();
   for (const { scored } of looks) for (const x of scored) {
-    const key = `${x.n}.${x.at}`, had = sum.get(key), score = x.score / scored[0].score / looks.length, cover = x.cover / looks.length;
-    if (had) { had.score += score; had.cover += cover; } else sum.set(key, { ...x, score, cover });
+    const key = `${x.n}.${x.at}`, had = sum.get(key), score = x.score / scored[0].score / looks.length, cover = x.cover / looks.length, got = x.got / looks.length;
+    if (had) { had.score += score; had.cover += cover; had.got += got; } else sum.set(key, { ...x, score, cover, got });
   }
   return [...sum.values()].sort((a, b) => b.score - a.score);
 }
