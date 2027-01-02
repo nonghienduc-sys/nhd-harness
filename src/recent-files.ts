@@ -3,7 +3,7 @@
 // thời gian trong một SQLite riêng, để AI hỏi một lệnh fs_recent là ra ngay, không quét ổ.
 // Chỉ đọc tên và thời gian tệp, không đọc nội dung, không sửa gì trên đĩa ngoài CSDL của chính nó.
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, mkdirSync, statSync, watch, type FSWatcher, type Stats } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync, watch, type FSWatcher, type Stats } from "node:fs";
 import { opendir } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 
@@ -40,6 +40,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export class RecentFiles {
   readonly db: DatabaseSync;
   readonly roots: string[];
+  /** 0.48.2: nơi thật của những gốc đã dời sang ổ khác (Downloads trỏ sang D:). Chỗ ấy cũng nằm trong gốc D:, nên chỉ ghi một lần, theo chỗ cũ mà người dùng biết. */
+  private readonly moved: string[];
   private readonly watchers = new Map<string, FSWatcher>();
   private readonly pending = new Set<string>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -58,13 +60,22 @@ export class RecentFiles {
       dir INTEGER NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, t INTEGER NOT NULL, gen INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS files_t ON files(t DESC);
       CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
-    this.roots = [...new Set(roots.map((r) => resolve(r)))];
+    const given = [...new Set(roots.map((r) => resolve(r)))];
+    this.moved = given.flatMap((root) => {
+      try { const real = realpathSync.native(root).replace(/^\\\\\?\\/, ""); return real.toLowerCase() === root.toLowerCase() ? [] : [real.toLowerCase()]; } catch { return []; }
+    });
+    this.roots = given.filter((root) => !this.moved.includes(root.toLowerCase()));
   }
 
   static skipDir(full: string, name: string): boolean {
     if (RECENT_SKIP_DIR.test(name)) return true;
     const parent = dirname(full);
     return /^[A-Za-z]:\\?$/.test(parent) && SKIP_TOP.test(name);
+  }
+
+  private movedTo(full: string): boolean {
+    const path = full.toLowerCase();
+    return this.moved.some((real) => path === real || path.startsWith(real + sep));
   }
 
   /** Đường dẫn có nằm trong vùng bỏ qua không (dùng cho sự kiện theo dõi). Chỉ xét phần dưới gốc theo dõi. */
@@ -109,7 +120,7 @@ export class RecentFiles {
         const w = watch(root, { recursive: true }, (_e, filename) => {
           if (!filename) return;
           const full = resolve(root, typeof filename === "string" ? filename : String(filename));
-          if (this.skipped(full, root)) return;
+          if (this.skipped(full, root) || this.movedTo(full)) return;
           this.stats.events++;
           this.stats.lastEventAt = new Date().toISOString();
           if (this.pending.size < 50_000) this.pending.add(full);
@@ -202,7 +213,7 @@ export class RecentFiles {
             if (ent.isSymbolicLink()) continue;
             const full = join(dir, ent.name);
             const isDir = ent.isDirectory();
-            if (isDir ? RecentFiles.skipDir(full, ent.name) : (SKIP_FILE.test(ent.name) || SECRET_NAME.test(ent.name))) continue;
+            if (isDir ? RecentFiles.skipDir(full, ent.name) || this.movedTo(full) : (SKIP_FILE.test(ent.name) || SECRET_NAME.test(ent.name))) continue;
             if (!isDir && !ent.isFile()) continue;
             let st: Stats;
             try { st = statSync(full); } catch { continue; }

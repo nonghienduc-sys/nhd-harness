@@ -33,7 +33,7 @@ export function registerFilesTools(ctx: ToolRegistryContext) {
     try {
       const inner = isCodeRunInnerExtra(extra), root = path ?? config.roots[0];
       if (recursive === true || name !== undefined)
-        return result(await files.find(root, name ?? "*", { limit: limit ?? (inner ? 5_000 : undefined), type, maxMs: Math.round((max_s ?? 40) * 1000), recursive: recursive === true }));
+        return result(await files.find(root, name ?? "*", { limit: limit ?? (inner ? 5_000 : undefined), type, maxMs: Math.round((max_s ?? 40) * 1000), recursive: recursive === true, moved: true }));
       const most = limit ?? (inner ? 5_000 : 500), found = files.list(root, most + 1);
       return result({ entries: found.slice(0, most), ...(found.length > most ? { truncated: true, note: `Đủ ${most} mục thì dừng, còn nữa: tăng limit.` } : {}) });
     } catch (e) { return failure(e); }

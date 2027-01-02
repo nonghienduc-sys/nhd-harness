@@ -1,5 +1,11 @@
-## Chưa ra bản
+## 0.48.2 (02/01/2027)
 
+Thư mục đã dời sang ổ khác thì dùng như chưa hề dời.
+
+- Windows cho dời cả Downloads sang ổ khác và để lại một lối tắt (junction) ở chỗ cũ. Harness từng coi nơi thật của nó là chỗ lạ, nên không tải lên được gì từ Downloads và không lưu ảnh vào đó được (`path_not_allowed`), dù đó đúng là thư mục được phép. Nay nơi thật của Downloads và Videos cũng được tính. Lối tắt nằm bên trong mà dẫn ra ngoài thì vẫn bị chặn.
+- `fs_list` liệt kê cả thư mục đã dời sang ổ khác, và tìm theo tên thì tìm cả trong đó. Trước đây nó bỏ qua mà không nói gì, nên AI tưởng máy không có Downloads. Lối tắt cùng ổ của chính Windows vẫn được giấu, và `fs_delete_many` gom tệp để xóa thì không đi theo lối tắt nào.
+- `fs_recent` nêu tệp trong thư mục đã dời đúng một lần, theo chỗ cũ mà người dùng biết, thay vì hai lần.
+- Mở ứng dụng trên máy đã kết nối thì vào thẳng bảng điều khiển, không hiện trang kết nối ChatGPT.
 - Thiếu thư mục của một quy trình (skill) thì các quy trình khác vẫn liệt kê và tìm được. Trước đây `skills_registry` hỏng hết cả danh mục, và máy cài từ bộ Lite gặp đúng chuyện này vì bộ cài bỏ ra `van-ban-theo-mau`. Nay bộ Lite có đủ mọi quy trình, bước kiểm gói so lại với danh mục, và trạng thái "degraded" nêu tên quy trình đang thiếu.
 - `van-ban-theo-mau`: bước kiểm tệp Word gọi theo `rootPath` của chính quy trình thay vì thư mục của một máy, nên chạy được ở mọi máy. Thiếu thư viện Python thì nó in ra đúng lệnh cài.
 

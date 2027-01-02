@@ -1,4 +1,4 @@
-import { appendFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, copyFileSync, watch, type FSWatcher } from "node:fs";
+import { appendFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, copyFileSync, watch, type FSWatcher } from "node:fs";
 import { createHash } from "node:crypto";
 import { opendir, stat as fsStat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
@@ -59,6 +59,8 @@ const SECRET_NAME = /(^|[._-])(env|ssh|credential|credentials|secret|secrets|pas
 const EXCLUDED_DIR = /(^|\\|\/)(\$RECYCLE\.BIN|System Volume Information|node_modules|\.git|AppData-Moved|WebView2|browser|cache)(\\|\/|$)/i;
 /** Tệp giữ bí mật, hay thư mục không được đụng tới dù nằm trong vùng cho phép. */
 export const isBlockedPath = (path: string) => SECRET_NAME.test(win32.basename(path)) || EXCLUDED_DIR.test(path);
+/** Hai cây thư mục có phần chung: trùng nhau, hay cây này nằm trong cây kia. */
+const overlaps = (a: string, b: string) => { const [x, y] = [a, b].map(path => path.replace(/[\\/]+$/, "").toLowerCase() + sep); return x.startsWith(y) || y.startsWith(x); };
 const TEXT_EXT = new Set([".txt", ".md", ".json", ".toml", ".yaml", ".yml", ".xml", ".html", ".css", ".js", ".jsx", ".ts", ".tsx", ".py", ".ps1", ".psm1", ".cs", ".java", ".go", ".rs", ".sql", ".csv"]);
 const OFFICE_TEMP_NAME = /^~\$/;
 
@@ -148,17 +150,34 @@ export class FileService {
     return candidate;
   }
 
+  /**
+   * 0.48.2: thư mục đã dời sang ổ khác và để lại lối tắt ở chỗ cũ (Downloads trỏ sang D:) thì coi như vẫn ở chỗ cũ; trả nơi thật của nó.
+   * Lối tắt cùng ổ là của Windows ("Application Data", "My Documents"), còn lối tắt ra ngoài vùng cho phép thì không được theo: trả null, vẫn giấu như trước.
+   */
+  private movedFolder(path: string): string | null {
+    try {
+      const target = readlinkSync(path).replace(/^\\\\\?\\/, "");
+      if (!/^[A-Za-z]:/.test(target) || target[0].toLowerCase() === path[0].toLowerCase()) return null;
+      this.resolvePath(path);
+      const real = realpathSync.native(path).replace(/^\\\\\?\\/, "");
+      return statSync(real).isDirectory() ? real : null;
+    } catch { return null; }
+  }
+
   list(path: string, limit = 500) {
     const target = this.resolvePath(path);
-    return readdirSync(target, { withFileTypes: true }).filter((entry) => !entry.isSymbolicLink()).slice(0, limit).map((entry) => {
+    return readdirSync(target, { withFileTypes: true }).filter((entry) => !entry.isSymbolicLink() || this.movedFolder(resolve(target, entry.name)) !== null).slice(0, limit).map((entry) => {
       const full = resolve(target, entry.name);
       const stat = statSync(full);
-      return { name: entry.name, path: full, type: entry.isDirectory() ? "directory" : "file", size: stat.size, modifiedAt: stat.mtime.toISOString() };
+      return { name: entry.name, path: full, type: stat.isDirectory() ? "directory" : "file", size: stat.size, modifiedAt: stat.mtime.toISOString() };
     });
   }
 
-  /** v0.28.2: tìm tệp/thư mục theo tên trong cả cây, có hạn giờ. Hết giờ thì trả phần đã thấy (timed_out) thay vì để code_run quá thời gian. */
-  async find(root: string, name: string, options: { limit?: number; maxMs?: number; type?: "file" | "directory" | "any"; recursive?: boolean } = {}) {
+  /**
+   * v0.28.2: tìm tệp/thư mục theo tên trong cả cây, có hạn giờ. Hết giờ thì trả phần đã thấy (timed_out) thay vì để code_run quá thời gian.
+   * moved: tìm cả trong thư mục đã dời sang ổ khác. Chỗ gom tệp để xóa thì không bật.
+   */
+  async find(root: string, name: string, options: { limit?: number; maxMs?: number; type?: "file" | "directory" | "any"; recursive?: boolean; moved?: boolean } = {}) {
     const start = this.resolvePath(root);
     if (!statSync(start).isDirectory()) throw new Error("path phải là một thư mục.");
     const limit = Math.min(Math.max(Math.trunc(options.limit ?? 200), 1), FIND_LIMIT);
@@ -168,6 +187,7 @@ export class FileService {
     const type = options.type ?? "any";
     const entries: Array<{ name: string; path: string; type: "file" | "directory"; size?: number; modifiedAt?: string }> = [];
     const queue: string[] = [start];
+    const trees = options.moved ? [realpathSync.native(start).replace(/^\\\\\?\\/, "")] : [];
     let next = 0, scanned = 0, skipped = 0, unreadable = 0, seen = 0, timedOut = false;
     outer: while (next < queue.length) {
       if (Date.now() >= until) { timedOut = true; break; }
@@ -177,9 +197,15 @@ export class FileService {
         scanned++;
         for await (const entry of handle) {
           if ((++seen & 511) === 0 && Date.now() >= until) { timedOut = true; break outer; }
-          if (entry.isSymbolicLink() || SECRET_NAME.test(entry.name)) continue;
+          if (SECRET_NAME.test(entry.name)) continue;
           const path = join(dir, entry.name);
-          const isDir = entry.isDirectory();
+          let isDir = entry.isDirectory();
+          if (entry.isSymbolicLink()) {
+            const real = options.moved ? this.movedFolder(path) : null;
+            if (real === null || trees.some(tree => overlaps(tree, real))) continue; // mỗi chỗ chỉ quét một lần, và không đi vòng
+            trees.push(real);
+            isDir = true;
+          }
           if (isDir && (FIND_SKIP_DIR.test(entry.name) || EXCLUDED_DIR.test(path))) { skipped++; continue; }
           if (want.test(entry.name.normalize("NFC")) && (type === "any" || (type === "directory") === isDir)) {
             const stat = await fsStat(path).catch(() => null);

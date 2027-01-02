@@ -125,16 +125,28 @@ function localAbsoluteUploadPath(value: string) {
     && (process.platform !== "win32" || (/^[A-Za-z]:[\\/]/.test(value) && !value.slice(2).includes(":")));
 }
 
+/**
+ * 0.48.2: mỗi thư mục được phép, kèm nơi thật của nó. Windows cho dời cả Downloads sang ổ khác và để lại lối tắt (junction) ở chỗ cũ:
+ * nơi thật ấy vẫn là thư mục của người dùng. Lối tắt nằm bên trong mà dẫn ra ngoài nơi thật thì vẫn bị chặn.
+ */
+async function mediaRoots() {
+  const roots = mediaFolders().filter(localAbsoluteUploadPath).map(root => path.resolve(root));
+  return Promise.all(roots.map(async root => {
+    const real = await realpath(root).catch(() => root);
+    return { root, real: localAbsoluteUploadPath(real) ? real : root };
+  }));
+}
+
 /** anyType: tệp gửi qua ứng dụng nhắn tin (Zalo...) được mọi định dạng; tải lên web vẫn chỉ ảnh và video. */
 export async function validateUploadPath(input: string, method: UploadMethod = "auto", anyType = false) {
   const fail = (error: string) => ({ ok: false as const, error });
   if (!localAbsoluteUploadPath(input)) return fail("path_not_allowed");
-  const roots = mediaFolders().filter(localAbsoluteUploadPath).map(root => path.resolve(root));
+  const roots = await mediaRoots();
   const requested = path.resolve(input);
-  if (!roots.some(root => uploadPathInside(requested, root))) return fail("path_not_allowed");
+  if (!roots.some(({ root, real }) => uploadPathInside(requested, root) || uploadPathInside(requested, real))) return fail("path_not_allowed");
   let canonical: string;
   try { canonical = await realpath(requested); } catch { return fail("file_not_found"); }
-  if (!localAbsoluteUploadPath(canonical) || !roots.some(root => uploadPathInside(canonical, root))) return fail("path_not_allowed");
+  if (!localAbsoluteUploadPath(canonical) || !roots.some(({ real }) => uploadPathInside(canonical, real))) return fail("path_not_allowed");
   if (!anyType && (!UPLOAD_EXTENSIONS.has(path.extname(requested).toLowerCase()) || !UPLOAD_EXTENSIONS.has(path.extname(canonical).toLowerCase()))) return fail("extension_not_allowed");
   let info;
   try { info = await stat(canonical); } catch { return fail("file_not_found"); }
@@ -150,9 +162,8 @@ const insideOrSame = (candidate: string, root: string) => path.relative(root, ca
 export async function validateSaveImagePath(input: string, overwrite = false) {
   const fail = (error: string) => ({ ok: false as const, error });
   if (!localAbsoluteUploadPath(input) || (process.platform === "win32" && input.split(/[\\/]/).slice(1).some(part => /[. ]$/.test(part)))) return fail("path_not_allowed");
-  const roots = mediaFolders().filter(localAbsoluteUploadPath).map(root => path.resolve(root));
   const requested = path.resolve(input);
-  const allowed = roots.find(root => uploadPathInside(requested, root));
+  const allowed = (await mediaRoots()).find(({ root, real }) => uploadPathInside(requested, root) || uploadPathInside(requested, real));
   if (!allowed) return fail("path_not_allowed");
   const mime = SAVE_IMAGE_MIME[path.extname(requested).toLowerCase()];
   if (!mime) return fail("extension_not_allowed");
@@ -160,25 +171,26 @@ export async function validateSaveImagePath(input: string, overwrite = false) {
   try {
     // Check each existing ancestor before creating anything: recursive mkdir alone
     // would follow a junction to an outside directory.
-    const canonicalRoot = await realpath(allowed);
-    if (!localAbsoluteUploadPath(canonicalRoot) || !insideOrSame(canonicalRoot, allowed)) return fail("path_not_allowed");
-    let current = allowed;
-    for (const segment of path.relative(allowed, parent).split(path.sep).filter(Boolean)) {
+    const canonicalRoot = await realpath(allowed.root);
+    if (!localAbsoluteUploadPath(canonicalRoot)) return fail("path_not_allowed");
+    const base = uploadPathInside(requested, allowed.root) ? allowed.root : allowed.real;
+    let current = base;
+    for (const segment of path.relative(base, parent).split(path.sep).filter(Boolean)) {
       current = path.join(current, segment);
       try { await lstat(current); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return fail("path_not_allowed"); await mkdir(current, { recursive: true }); }
       const actual = await realpath(current);
-      if (!localAbsoluteUploadPath(actual) || !insideOrSame(actual, allowed) || !(await stat(actual)).isDirectory()) return fail("path_not_allowed");
+      if (!localAbsoluteUploadPath(actual) || !insideOrSame(actual, canonicalRoot) || !(await stat(actual)).isDirectory()) return fail("path_not_allowed");
     }
     const canonicalParent = await realpath(parent);
-    if (!localAbsoluteUploadPath(canonicalParent) || !insideOrSame(canonicalParent, allowed) || !(await stat(canonicalParent)).isDirectory()) return fail("path_not_allowed");
+    if (!localAbsoluteUploadPath(canonicalParent) || !insideOrSame(canonicalParent, canonicalRoot) || !(await stat(canonicalParent)).isDirectory()) return fail("path_not_allowed");
     const canonical = path.join(canonicalParent, path.basename(requested));
-    if (!uploadPathInside(canonical, allowed)) return fail("path_not_allowed");
+    if (!uploadPathInside(canonical, canonicalRoot)) return fail("path_not_allowed");
     try {
       const existing = await lstat(canonical);
       if (!existing.isFile() || existing.isSymbolicLink()) return fail("path_not_allowed");
       if (!overwrite) return fail("file_exists");
-      if (!uploadPathInside(await realpath(canonical), allowed)) return fail("path_not_allowed");
+      if (!uploadPathInside(await realpath(canonical), canonicalRoot)) return fail("path_not_allowed");
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return fail("path_not_allowed"); }
     return { ok: true as const, canonical, canonicalParent, mime };
   } catch { return fail("path_not_allowed"); }
