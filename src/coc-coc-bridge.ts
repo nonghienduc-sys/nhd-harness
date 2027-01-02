@@ -192,7 +192,9 @@ export async function validateSaveImagePath(input: string, overwrite = false) {
       if (!overwrite) return fail("file_exists");
       if (!uploadPathInside(await realpath(canonical), canonicalRoot)) return fail("path_not_allowed");
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return fail("path_not_allowed"); }
-    return { ok: true as const, canonical, canonicalParent, mime };
+    // 0.48.3: thư mục đã dời mà AI gọi theo chỗ cũ thì nêu lại chỗ cũ, chỗ người dùng biết.
+    const moved = base === allowed.root && canonicalRoot.toLowerCase() !== allowed.root.toLowerCase();
+    return { ok: true as const, canonical, canonicalParent, mime, shown: moved ? path.join(allowed.root, path.relative(canonicalRoot, canonical)) : canonical };
   } catch { return fail("path_not_allowed"); }
 }
 
@@ -1222,7 +1224,7 @@ export class CocCocBridgeService {
         size = saved.length;
         const sha256 = createHash("sha256").update(saved).digest("hex");
         success = true;
-        return { ok: true as const, path: confirmed.canonical, size, sha256, mime, width, height, candidates };
+        return { ok: true as const, path: confirmed.shown, size, sha256, mime, width, height, candidates };
       } catch (error) {
         return fail((error as NodeJS.ErrnoException).code === "EEXIST" ? "file_exists" : "image_read_failed");
       }

@@ -1,3 +1,11 @@
+## 0.48.3 (02/01/2027)
+
+Hỏi tệp vừa lưu bằng tên nào của thư mục cũng ra.
+
+- `fs_recent` với `root` là một lối tắt trỏ sang ổ khác, là nơi thật của thư mục đã dời, hay gõ khác chữ hoa thì trước đây trả về không có tệp nào, dù tệp vẫn còn đủ. Nay nó tìm đúng chỗ chỉ mục đã ghi, và nêu tệp theo đúng tên thư mục được hỏi. Hỏi cả ổ thì có cả tệp trong thư mục đã dời sang ổ ấy.
+- Thư mục không nằm trong các nơi được theo dõi, như ổ mạng, thì `fs_recent` nói thẳng như vậy thay vì khuyên bớt chữ.
+- Lưu ảnh từ trang web vào thư mục đã dời thì kết quả nêu chỗ cũ mà người dùng biết, không nêu nơi thật ở ổ kia.
+
 ## 0.48.2 (02/01/2027)
 
 Thư mục đã dời sang ổ khác thì dùng như chưa hề dời.

@@ -36,12 +36,20 @@ function agoVi(ms: number): string {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** "D:\" thành "D:", để ghép và so phần đầu của đường dẫn. */
+const bare = (path: string) => path.replace(/[\\/]+$/, "");
+const realOf = (path: string) => { try { return realpathSync.native(path).replace(/^\\\\\?\\/, ""); } catch { return path; } };
+const within = (path: string, folder: string) => (path + sep).toLowerCase().startsWith(folder.toLowerCase() + sep);
+/** Đường dẫn nằm trong thư mục X là mọi chuỗi từ X + sep tới trước X + AFTER_SEP. */
+const AFTER_SEP = String.fromCharCode(sep.charCodeAt(0) + 1);
 
 export class RecentFiles {
   readonly db: DatabaseSync;
   readonly roots: string[];
   /** 0.48.2: nơi thật của những gốc đã dời sang ổ khác (Downloads trỏ sang D:). Chỗ ấy cũng nằm trong gốc D:, nên chỉ ghi một lần, theo chỗ cũ mà người dùng biết. */
   private readonly moved: string[];
+  /** 0.48.3: các gốc đang theo dõi, kèm nơi thật của từng gốc. */
+  private readonly places: { root: string; real: string }[];
   private readonly watchers = new Map<string, FSWatcher>();
   private readonly pending = new Set<string>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -60,11 +68,11 @@ export class RecentFiles {
       dir INTEGER NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, t INTEGER NOT NULL, gen INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS files_t ON files(t DESC);
       CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
-    const given = [...new Set(roots.map((r) => resolve(r)))];
-    this.moved = given.flatMap((root) => {
-      try { const real = realpathSync.native(root).replace(/^\\\\\?\\/, ""); return real.toLowerCase() === root.toLowerCase() ? [] : [real.toLowerCase()]; } catch { return []; }
-    });
-    this.roots = given.filter((root) => !this.moved.includes(root.toLowerCase()));
+    const given = [...new Set(roots.map((r) => resolve(r)))].map((root) => ({ root, real: realOf(root) }));
+    this.moved = given.map(({ root, real }) => real.toLowerCase() === root.toLowerCase() ? "" : real.toLowerCase()).filter(Boolean);
+    const kept = given.filter(({ root }) => !this.moved.includes(root.toLowerCase()));
+    this.roots = kept.map(({ root }) => root);
+    this.places = kept.map(({ root, real }) => ({ root: bare(root), real: bare(real) }));
   }
 
   static skipDir(full: string, name: string): boolean {
@@ -159,7 +167,7 @@ export class RecentFiles {
         let st: Stats | null = null;
         try { st = statSync(full); } catch { st = null; }
         if (!st) {
-          del.run(full); delTree.run(full + sep, full + String.fromCharCode(sep.charCodeAt(0) + 1));
+          del.run(full); delTree.run(full + sep, full + AFTER_SEP);
           this.stats.removed++;
           continue;
         }
@@ -250,6 +258,26 @@ export class RecentFiles {
   }
 
   /**
+   * 0.48.3: một thư mục có khi mang nhiều tên (lối tắt, nơi thật sau khi dời, khác chữ hoa), còn chỉ mục chỉ ghi một tên.
+   * Trả về những chỗ phải tìm trong chỉ mục (at) và tên để nêu ra (as), luôn nằm dưới đúng thư mục được hỏi.
+   */
+  private lookIn(asked: string): { at: string; as: string }[] {
+    const given = bare(resolve(asked)), drive = (path: string) => path.slice(0, 2).toLowerCase();
+    // Chỉ hỏi Windows tên thật trên ổ đang theo dõi: ổ mạng của một máy đã tắt làm lệnh hỏi đứng hàng chục giây.
+    const local = process.platform !== "win32" || this.places.some((w) => drive(w.root) === drive(given));
+    const real = local ? bare(realOf(resolve(asked))) : given;
+    // Gốc chứa nó là gốc có nơi thật dài nhất: Downloads đã dời nằm trong cả gốc Downloads lẫn gốc D:.
+    const home = this.places.filter((w) => within(real, w.real)).sort((a, b) => b.real.length - a.real.length)[0];
+    const found = home ? [{ at: home.root + real.slice(home.real.length), as: given }] : [];
+    for (const w of this.places) {
+      if (w === home) continue;
+      if (within(w.root, given)) found.push({ at: w.root, as: given + w.root.slice(given.length) });
+      else if (within(w.real, real)) found.push({ at: w.root, as: given + w.real.slice(real.length) });
+    }
+    return found;
+  }
+
+  /**
    * Tìm tệp. Không có query: tệp lưu trong `hours` giờ gần đây (mặc định 48), mới nhất trước.
    * Có query: mọi chữ (không dấu cũng được) phải có trong tên tệp hoặc tên thư mục chứa nó; có * ? thì so cả tên.
    */
@@ -273,22 +301,28 @@ export class RecentFiles {
       const exts = String(input.ext).split(/[\s,;|]+/).map((e) => e.replace(/^\*?\./, "").toLowerCase()).filter(Boolean);
       if (exts.length) { where.push("ext IN (" + exts.map(() => "?").join(",") + ")"); args.push(...exts); }
     }
-    if (input.root) {
-      const root = resolve(input.root).replace(/\\$/, "");
-      where.push("path >= ? AND path < ?"); args.push(root + "\\", root + "]");
+    const places = input.root ? this.lookIn(input.root) : undefined;
+    if (places) {
+      where.push(places.length ? "(" + places.map(() => "path >= ? AND path < ?").join(" OR ") + ")" : "0");
+      for (const { at } of places) args.push(at + sep, at + AFTER_SEP);
     }
+    const named = (path: string) => {
+      const place = places?.filter(({ at }) => path.startsWith(at + sep)).sort((a, b) => b.at.length - a.at.length)[0];
+      return place ? place.as + path.slice(place.at.length) : path;
+    };
     const rankArgs: string[] = [];
     if (q && !/[*?]/.test(q)) for (const w of foldVi(q).split(/[\s_\-.,;:/\\]+/).filter(Boolean).slice(0, 8)) rankArgs.push("%" + w.replace(/[!%_]/g, "!$&") + "%");
     const sql = `SELECT path,name,dir,size,mtime,t FROM files ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY ${rank === "0" ? "" : "(" + rank + ") DESC, "}t DESC LIMIT ?`;
     const rows = this.db.prepare(sql).all(...args, ...rankArgs, limit + 1) as Array<{ path: string; name: string; dir: number; size: number; mtime: number; t: number }>;
     const now = Date.now();
     const hits: RecentRow[] = rows.slice(0, limit).map((r) => ({
-      path: r.path, name: r.name, type: r.dir ? "directory" : "file", size: Number(r.size),
+      path: named(r.path), name: r.name, type: r.dir ? "directory" : "file", size: Number(r.size),
       modifiedAt: new Date(Number(r.mtime)).toISOString(), savedAt: new Date(Number(r.t)).toISOString(), ago: agoVi(now - Number(r.t)),
     }));
     const live = hits.filter((h) => existsSync(h.path));
     const st = this.status();
-    const note = !st.running ? "Chỉ mục chưa chạy (harness cũ hoặc đang khởi động): dùng fs_list name+recursive." :
+    const note = places?.length === 0 ? "Thư mục này không nằm trong các nơi được theo dõi: dùng fs_list name+recursive ở đó." :
+      !st.running ? "Chỉ mục chưa chạy (harness cũ hoặc đang khởi động): dùng fs_list name+recursive." :
       live.length === 0 ? (st.scanning ? "Chưa thấy; chỉ mục đang quét lại " + st.scanning + ", thử lại sau ít phút hoặc dùng fs_list name+recursive trên thư mục hẹp." : "Không thấy trong các nơi theo dõi. Thử bỏ bớt chữ, bỏ ext/hours, hoặc fs_list name+recursive ở thư mục khác.") :
       rows.length > limit ? "Còn nữa: tăng limit hoặc thêm chữ/ext." : undefined;
     return { hits: live, indexed_files: st.indexed_files, scanning: st.scanning, ...(note ? { note } : {}) };
