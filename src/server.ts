@@ -191,7 +191,7 @@ const healthSnapshot = new HealthSnapshotService(async () => {
     localAi:localIntelligence.status(), executionLanes:executionLanes.status(isolatedStatus), isolatedAgent:isolatedStatus, backgroundTurbo:backgroundTurbo.status(), governor:governor.status(), resultTelemetry:resultTelemetry.status(), resultPayloadGateway:resultPayloadGateway.status(), connections:connectionStatus, clientMcpGuard,
   };
 }, { refreshIntervalMs:15_000, staleAfterMs:45_000, isDegraded:(data:any) => {
-  if (data?.skills && Number(data.skills.valid) !== Number(data.skills.total)) return "Skill validation is degraded.";
+  if (data?.skills && Number(data.skills.valid) !== Number(data.skills.total)) return `Skill validation is degraded: ${(data.skills.skills ?? []).filter((skill:any) => !skill.valid).map((skill:any) => skill.id).join(", ") || "unknown"}.`;
   if (data?.context?.bindingModel && data.context.bindingModel !== "conversation-project-task") return "Context binding model is unexpected.";
   if (data?.localAi?.modelInvocationEnabled !== false || data?.localAi?.localModelRuntime !== "disabled") return "Local-AI safety/runtime contract is unexpected.";
   const turbo=data?.backgroundTurbo; if (!turbo?.available || !turbo?.workers?.python?.online || !Array.isArray(turbo?.workers?.powershell) || turbo.workers.powershell.some((w:any)=>!w.online)) return "Background Turbo worker is offline.";

@@ -1646,7 +1646,7 @@
         "verifiedExecutable": false
       },
       "instructionFile": "skills/van-ban-theo-mau/SKILL.md",
-      "instructionSha256": "691a1768f009a954b28bca2ba1d4e8c35e0b36cce118a736082751762c151cb4",
+      "instructionSha256": "2ea88c8fe7215c4915501d8832064dac694260bf17d0188184f98e3864e58884",
       "fileCount": 2,
       "classificationProvenance": "curated_from_skill_description_and_inventory"
     },

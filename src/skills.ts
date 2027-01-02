@@ -91,9 +91,14 @@ export class SkillService {
 
   constructor(readonly config: AppConfig) {}
 
+  /** Catalogue entries whose folder is on this computer: one missing folder must not hide the other skills. */
+  private installed() {
+    return SKILL_CATALOG.filter((entry) => existsSync(resolve(this.root, entry.id, "SKILL.md")));
+  }
+
   list(query = "", category?: SkillCategory, includeDisabled = false) {
     const normalizedQuery = query.trim().toLowerCase();
-    return SKILL_CATALOG.map((entry) => this.metadata(entry.id)).filter((skill) => {
+    return this.installed().map((entry) => this.metadata(entry.id)).filter((skill) => {
       if (!includeDisabled && !skill.enabled) return false;
       if (category && skill.category !== category) return false;
       return !normalizedQuery || `${skill.id} ${skill.name} ${skill.description}`.toLowerCase().includes(normalizedQuery);
@@ -103,7 +108,7 @@ export class SkillService {
   search(query: string, limit = 10) {
     const normalized = query.trim().toLowerCase();
     if (!normalized) return [];
-    return SKILL_CATALOG.map((entry) => {
+    return this.installed().map((entry) => {
       const skill = this.get(entry.id, true);
       const instructions = skill.instructions ?? "";
       const haystack = `${skill.name}\n${skill.description}\n${instructions}`.toLowerCase();

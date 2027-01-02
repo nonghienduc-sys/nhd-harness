@@ -15,6 +15,10 @@ if (process.argv.includes('--verify')) {
   const app = join(root,'release-lite','win-unpacked','resources','app');
   assert(existsSync(app), 'Packaged application not found: '+app);
   for (const file of ['workers/background-powershell-worker.ps1','workers/background-python-worker.py','dist/server.js','dashboard/setup.html']) assert(existsSync(join(app,file)), 'Missing payload: '+file);
+  // A skill left out of the package once hid every other skill on the computer that installed it.
+  const catalogue = [...readFileSync(join(root,'src','skills.ts'),'utf8').matchAll(/\{\s*id:\s*"([^"]+)",\s*category:/g)].map(match=>match[1]);
+  assert(catalogue.length > 0, 'Skill catalogue not found in src/skills.ts');
+  assert.deepEqual(catalogue.filter(id=>!existsSync(join(app,'skills',id,'SKILL.md'))), [], 'Skills missing from the payload');
   const runtime = join(app, 'runtime');
   const banned = ['memory','paddleocr-venv','vietocr-venv','vietocr-models','semantic-memory-venv','markitdown-venv','pymupdf4llm-venv','test-artifacts','release-state.json','cloudflared-2026.9.1-stage.exe'];
   for (const name of banned) assert(!existsSync(join(runtime,name)), 'Sensitive/optional runtime in payload: '+name);

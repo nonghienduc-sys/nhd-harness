@@ -1,3 +1,8 @@
+## Chưa ra bản
+
+- Thiếu thư mục của một quy trình (skill) thì các quy trình khác vẫn liệt kê và tìm được. Trước đây `skills_registry` hỏng hết cả danh mục, và máy cài từ bộ Lite gặp đúng chuyện này vì bộ cài bỏ ra `van-ban-theo-mau`. Nay bộ Lite có đủ mọi quy trình, bước kiểm gói so lại với danh mục, và trạng thái "degraded" nêu tên quy trình đang thiếu.
+- `van-ban-theo-mau`: bước kiểm tệp Word gọi theo `rootPath` của chính quy trình thay vì thư mục của một máy, nên chạy được ở mọi máy. Thiếu thư viện Python thì nó in ra đúng lệnh cài.
+
 ## 0.48.1 (02/01/2027)
 
 Trí nhớ dài hạn sau hai ngày dùng thật: sửa những chỗ trả lời "không có gì" dù có, giấu nhầm việc và gán nhầm tệp.
