@@ -10,6 +10,7 @@ const path = require("path");
 const { createDesktopCapabilityPolicy } = require("./desktop-capability-policy.cjs");
 const { createLiteUpdater } = require("./lite-updater.cjs");
 const { HEALTH_TIMEOUT_MS, decideBackendAction } = require("./watchdog-policy.cjs");
+const { needsFirstRunSetup } = require("./first-page.cjs");
 
 let win;
 let tray;
@@ -242,7 +243,7 @@ async function loadDashboard(maxWaitMs = 30000) {
     return;
   }
   try {
-    await win.loadURL(app.isPackaged && !fs.existsSync(path.join(app.getPath("userData"),"bridge-data","setup-complete.json")) ? dashboardUrl+"setup.html" : dashboardUrl);
+    await win.loadURL(needsFirstRunSetup({ packaged: app.isPackaged, dataDir: packagedDataDir }) ? dashboardUrl+"setup.html" : dashboardUrl);
     bridgeLog("info", "Dashboard loaded");
   } catch (error) {
     bridgeLog("warn", "Dashboard load failed", error?.message || String(error));

@@ -23,7 +23,7 @@ Output: `release-lite/NHD-Harness-Lite-Setup.exe`, with verified payload in `rel
 To publish, create a **separate, reviewed GitHub repository** and inspect source/history for credentials. The configured GitHub connector had no accessible repository at first audit; no public repository/release was created automatically. `.github/workflows/release-lite.yml` supports manual Windows builds, stores a verified build artifact, and creates a *draft* GitHub release only for a deliberate `lite-v*` tag.
 
 ## Onboarding new Windows computers
-1. Run the Lite installer. On fresh installation the application loads `/setup.html` rather than the regular dashboard.
+1. Run the Lite installer. On fresh installation the application loads `/setup.html` rather than the regular dashboard. Once the machine has its own tunnel (`cloudflare/config.yml`) it opens the dashboard; the button to the setup page is hidden for now, the address still works.
 2. With an existing Cloudflare-managed domain, enter the zone and subdomain. Click login, select the zone, verify the cert is present, tick the DNS-change consent, and click provision. NHD runs `cloudflared tunnel create` then `route dns` with validated arguments. If DNS exists, fail closed; no overwrite.
 3. NHD automatically requests tunnel startup. If unavailable, click **Bật lại tunnel**; then verify OAuth resource metadata over HTTPS. No app restart is normally needed.
 4. In ChatGPT Web, go to Plugins → plus → Add custom MCP server. Enter the HTTPS `/mcp` URL, select OAuth, authorize, and test one safe read operation.
