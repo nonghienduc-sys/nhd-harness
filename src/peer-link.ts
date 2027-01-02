@@ -3,6 +3,7 @@
 // Mỗi máy đã có sẵn một địa chỉ cố định cho AI gọi vào. Hai máy dùng lại chính đường đó: máy này hỏi được máy kia thì AI cũng gọi được máy kia.
 // Câu hỏi và câu trả lời đều ký bằng một khóa chung chỉ nằm trong cấu hình của hai máy. Sai chữ ký thì nhận 404, y như đường dẫn không có.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Request, Response } from "express";
 
 export type PeerSettings = {
@@ -22,6 +23,8 @@ export type PeerSettings = {
 
 const MIN_SECRET = 32, SKEW_MS = 5 * 60_000, NONCES_KEPT = 5_000;
 const HEADER = "x-nhd-peer", BODY = "x-nhd-body";
+/** Mạng di động hay rơi gói, làm một kết nối kẹt mấy giây. Chờ tới phần này của thời hạn mà chưa có lời đáp thì hỏi thêm một câu qua kết nối khác. */
+const ASK_AT = [0, 0.3, 0.6];
 
 /** Thiếu địa chỉ hay khóa thì coi như không có máy kia: mọi thứ chạy như trước 0.48.0. Khóa không gửi lại thì giữ khóa cũ. */
 export function resolvePeer(value: unknown, old?: PeerSettings): PeerSettings | undefined {
@@ -59,15 +62,36 @@ export class PeerLink {
 
   private now() { return (this.options.now ?? Date.now)(); }
 
-  /** Hỏi máy kia một câu. Lỗi nào cũng là "không hỏi được"; câu từ chối của máy kia nằm trong kết quả. */
+  /**
+   * Hỏi máy kia một câu. Lỗi nào cũng là "không hỏi được"; câu từ chối của máy kia nằm trong kết quả.
+   * Lời đáp nào về trước thì dùng. Câu có phần thân làm hiện một thứ ở máy kia, nên chỉ gửi đúng một lần.
+   */
   async ask<T = Record<string, unknown>>(path: string, { body, timeoutMs }: { body?: Buffer; timeoutMs: number }): Promise<T> {
     const peer = this.settings();
     if (!peer) throw new PeerUnreachable("chưa ghép hai máy");
+    const stop = new AbortController(), late = setTimeout(() => stop.abort(Object.assign(new Error("late"), { name: "TimeoutError" })), timeoutMs);
+    try {
+      const said = await Promise.any((body ? [0] : ASK_AT).map(async part => {
+        if (part) await sleep(part * timeoutMs, undefined, { signal: stop.signal });
+        return this.once(peer, path, body, stop.signal, timeoutMs);
+      }));
+      if (said instanceof PeerUnreachable) throw said;
+      return JSON.parse(said) as T;
+    } catch (error) {
+      throw error instanceof AggregateError ? error.errors[0] : error;
+    } finally {
+      clearTimeout(late);
+      stop.abort();
+    }
+  }
+
+  /** Một lượt hỏi. Có lời đáp, kể cả lời từ chối, thì trả về; không có lời đáp nào thì ném lỗi. */
+  private async once(peer: PeerSettings, path: string, body: Buffer | undefined, signal: AbortSignal, timeoutMs: number): Promise<string | PeerUnreachable> {
     const method = body ? "POST" : "GET", time = String(this.now()), nonce = randomBytes(16).toString("hex"), hash = digest(body ?? "");
     let status = 0, text = "", signed = "";
     try {
       const reply = await (this.options.fetch ?? fetch)(peer.url + path, {
-        method, redirect: "error", signal: AbortSignal.timeout(timeoutMs),
+        method, redirect: "error", signal,
         headers: { [HEADER]: [time, nonce, sign(peer.secret, "ask", method, path, time, nonce, hash)].join("."), [BODY]: hash, ...(body ? { "content-type": "application/octet-stream" } : {}) },
         ...(body ? { body: new Uint8Array(body) } : {}),
       });
@@ -78,10 +102,10 @@ export class PeerLink {
       const name = error instanceof Error ? error.name : "";
       throw new PeerUnreachable(name === "TimeoutError" || name === "AbortError" ? `máy ấy không trả lời trong ${Math.round(timeoutMs / 100) / 10} giây` : "không nối được tới máy ấy");
     }
+    if (signed && same(signed, sign(peer.secret, "answer", nonce, digest(text)))) return text;
     // 5xx không có chữ ký là lời của đường hầm: phía sau nó không còn máy nào.
-    if (!signed || !same(signed, sign(peer.secret, "answer", nonce, digest(text)))) throw status >= 500 ? new PeerUnreachable("máy ấy đang tắt, ngủ hoặc mất mạng", true)
+    return status >= 500 ? new PeerUnreachable("máy ấy đang tắt, ngủ hoặc mất mạng", true)
       : new PeerUnreachable(status === 404 ? "máy ấy chưa ghép với máy này, hoặc giờ hai máy lệch nhau" : `câu trả lời lạ (HTTP ${status})`);
-    return JSON.parse(text) as T;
   }
 
   /** Cổng vào, chạy trước khi đọc phần thân: đúng khóa, đúng giờ, chưa dùng lần nào. */

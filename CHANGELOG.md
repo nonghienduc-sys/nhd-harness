@@ -1,3 +1,10 @@
+## 0.48.4 (02/01/2027)
+
+Mạng hay rơi gói thì hai máy vẫn hỏi được nhau người dùng đang ngồi ở đâu.
+
+- Mạng di động có lúc làm một kết nối kẹt mấy giây. Trước đây câu hỏi sang máy kia gặp đúng lúc ấy thì chờ hết 4 giây rồi bỏ, và AI phải dựa vào lần chạm cũ. Nay sau 1,2 giây chưa có lời đáp thì Harness hỏi thêm một câu qua kết nối khác, tối đa ba câu, lời đáp nào về trước thì dùng. Mạng tốt thì vẫn đúng một câu, máy kia tắt thì vẫn biết ngay.
+- Câu mở một thứ cho người dùng xem ở máy kia vẫn chỉ gửi đúng một lần, để họ không thấy hai cửa sổ.
+
 ## 0.48.3 (02/01/2027)
 
 Hỏi tệp vừa lưu bằng tên nào của thư mục cũng ra.

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { copyFile, mkdir, rm } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
+import { connect, createServer } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
@@ -126,6 +127,40 @@ test("máy kia không trả lời: nói là chưa hỏi được, và vẫn dùn
   assert.equal((await laptop.seat.find()).place, "unknown");
   const gone = new PeerLink(() => laptop.config.peer, { fetch: async () => { throw Object.assign(new Error("x"), { name: "TimeoutError" }); } });
   await assert.rejects(gone.ask("/peer/presence", { timeoutMs: 4_000 }), error => error instanceof PeerUnreachable && /không trả lời trong 4 giây/.test(error.message));
+});
+
+test("mạng rơi gói: câu hỏi kẹt thì hỏi thêm qua kết nối khác, lời đáp nào về trước thì dùng", async t => {
+  const { laptop, desk, pass } = await twoComputers(t), live = laptop.at.fetch, { port } = new URL(desk.url);
+  // Kết nối đầu tiên được nhận rồi im luôn, như khi gói tin rơi dọc đường. Những kết nối sau tới được máy bàn.
+  const held = [], lossy = createServer(socket => { held.push(socket.on("error", () => {})); if (held.length > 1) socket.pipe(connect(Number(port), "127.0.0.1").on("error", () => {})).pipe(socket); });
+  await new Promise(done => lossy.listen(0, "127.0.0.1", done));
+  t.after(() => new Promise(done => { for (const socket of held) socket.destroy(); lossy.close(done); }));
+  laptop.config.peer = { ...laptop.config.peer, url: `http://127.0.0.1:${lossy.address().port}` };
+  laptop.touch.idle = 3 * HOUR; desk.touch.idle = SECOND;
+  let began = Date.now();
+  assert.equal((await laptop.seat.find()).place, "there", "một kết nối kẹt không làm mất dấu họ");
+  assert.ok(Date.now() - began < 3_000, `phải chờ ${Date.now() - began} ms`);
+  assert.equal(held.length, 2, "chỉ hỏi thêm khi cần");
+  assert.match(await laptop.seat.brief(), /^Người dùng đang ngồi ở máy bàn \(PC\) \S+ \(chạm 1 giây trước\), KHÔNG ngồi ở laptop này/);
+
+  const asked = [], stuck = (_url, { signal }) => new Promise((_, fail) => { asked.push(signal); signal.addEventListener("abort", () => fail(signal.reason), { once: true }); });
+  // Mạng tốt thì vẫn đúng một câu.
+  let calls = 0; laptop.at.fetch = (...args) => { calls++; return live(...args); };
+  laptop.config.peer = { ...laptop.config.peer, url: desk.url }; pass(MINUTE);
+  assert.equal((await laptop.seat.find()).place, "there"); assert.equal(calls, 1);
+  // Câu đầu kẹt, đường hầm trả lời câu sau là phía sau nó không còn máy nào: biết ngay, và bỏ câu đang kẹt.
+  laptop.at.fetch = (...args) => asked.length ? Promise.resolve(new Response("error code: 1033", { status: 530 })) : stuck(...args);
+  pass(MINUTE); began = Date.now();
+  assert.match(await laptop.seat.brief(), /laptop này 3 giờ.*máy ấy đang tắt, ngủ hoặc mất mạng/);
+  assert.ok(Date.now() - began < 3_000); assert.equal(asked[0].aborted, true);
+  // Kẹt hết thì dừng đúng hạn, không hỏi mãi.
+  asked.length = 0; laptop.at.fetch = stuck; began = Date.now();
+  await assert.rejects(laptop.link.ask("/peer/presence", { timeoutMs: 500 }), error => error instanceof PeerUnreachable && !error.off && /không trả lời trong 0\.5 giây/.test(error.message));
+  assert.ok(Date.now() - began < 2_000); assert.equal(asked.length, 3);
+  // Câu làm hiện một thứ ở máy kia thì không bao giờ gửi hai lần, kẻo họ thấy hai cửa sổ.
+  asked.length = 0;
+  await assert.rejects(laptop.link.ask("/peer/show?m=e30", { body: Buffer.alloc(0), timeoutMs: 500 }), /không trả lời trong 0\.5 giây/);
+  assert.equal(asked.length, 1);
 });
 
 test("laptop gập lại là chuyện thường ngày: không ai ngồi đó nữa, việc theo lịch ở máy bàn vẫn chạy", async t => {
